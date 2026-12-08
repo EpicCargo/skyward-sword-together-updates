@@ -9,6 +9,8 @@ typedef struct {
     char name[SST_STR];
     SstPose pose;
     uint32_t presence_generation; // local incarnation, never a wire field
+    uint32_t tick_a, tick_c; // displayed bracket of wire ticks (streamed skeleton interpolation)
+    float tick_t;
 } SstRemote;
 // Drop stale/invalid poses, reset interpolation on scene changes and reclaim departed slots.
 int sst_remote_sample(const SstScene *local, const SstPlayer *players, int count, double now_ms,

@@ -7,6 +7,7 @@
 #include "sst_props.h"
 #include "sst_pickup.h"
 #include "sst_debug.h"
+#include "sst_rig.h"
 
 #include <errno.h>
 #include <stdatomic.h>
@@ -20,7 +21,7 @@
 
 enum {
     T_HELLO = 0x01, T_WELCOME = 0x02, T_PLAYER_JOIN = 0x03, T_PLAYER_LEAVE = 0x04, T_ERROR = 0x05,
-    T_PING = 0x06, T_PONG = 0x07, T_SCENE = 0x10, T_POSE = 0x11, T_FLAG = 0x20, T_WORLD_REQUEST = 0x21,
+    T_PING = 0x06, T_PONG = 0x07, T_SCENE = 0x10, T_POSE = 0x11, T_SKEL = 0x12, T_FLAG = 0x20, T_WORLD_REQUEST = 0x21,
     T_RESYNC = 0x22, T_CHEST = 0x23, T_WORLD_DONE = 0x24, T_ENEMY = 0x30, T_MOTION = 0x31, T_PROP = 0x32,
     T_PICKUP = 0x33, T_PROPS_ALL = 0x34,
 };
@@ -158,9 +159,9 @@ static void getstr(Rd *r, char *out, size_t cap) {
 }
 
 // Queue a frame for the network thread. Caller holds mu.
-static bool queue_frame(uint8_t type, const Buf *body) {
-    if(!body || body->n>sizeof body->b || send_len>(4u<<20)-5-body->n)return false;
-    size_t need = send_len + 5 + body->n;
+static bool queue_bytes(uint8_t type, const uint8_t *bytes, size_t count) {
+    if((!bytes && count) || count>65535 || send_len>(4u<<20)-5-count)return false;
+    size_t need = send_len + 5 + count;
     if (need > send_cap) {
         size_t capacity=need*2;
         uint8_t *next=realloc(sendbuf,capacity);
@@ -173,12 +174,15 @@ static bool queue_frame(uint8_t type, const Buf *body) {
         }
         send_cap=capacity;sendbuf=next;
     }
-    uint32_t len = (uint32_t)body->n + 1;
+    uint32_t len = (uint32_t)count + 1;
     memcpy(sendbuf + send_len, &len, 4);
     sendbuf[send_len + 4] = type;
-    memcpy(sendbuf + send_len + 5, body->b, body->n);
+    if (count) memcpy(sendbuf + send_len + 5, bytes, count);
     send_len = need;
     return true;
+}
+static bool queue_frame(uint8_t type, const Buf *body) {
+    return body && body->n <= sizeof body->b && queue_bytes(type, body->b, body->n);
 }
 
 static void udp_clear_live(void) {
@@ -476,7 +480,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
         uint16_t id=get16(&r);
         if(r.bad || r.o!=n || !id || id==my_id)break;
         SstPlayer *p = player(id, false);
-        if (p) { forget_props(p->id); p->active = false;
+        if (p) { forget_props(p->id); sst_rig_remote_forget(p->id); p->active = false;
             sst_debug_log(SST_DBG_PLAYER,"player %u left",p->id);sst_debug_enemies_clear(); }
         break;
     }
@@ -515,6 +519,12 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
             p->has_pose = true;
             p->pose_time_ms = sst_now_ms();
         }
+        break;
+    }
+    case T_SKEL: {
+        uint16_t id = get16(&r);
+        SstPlayer *p = player(id, false);
+        if (p && !r.bad && n > 2) sst_rig_remote_receive(id, p->presence_generation, body + 2, n - 2, sst_now_ms());
         break;
     }
     case T_FLAG: {
@@ -1012,6 +1022,16 @@ void sst_net_send_pose(const SstPose *p) {
         ((udp_active && udp_scene) || send_len < 64 * 1024)) {
         Buf b = {.n = 0}; put_pose(&b, p); queue_live(T_POSE, &b,0);
     }
+    pthread_mutex_unlock(&mu);
+}
+
+// Live/droppable streamed skeleton (TCP only; too large for movement datagrams).
+// Skipped under backpressure so it can never delay reliable gameplay frames.
+void sst_net_send_skeleton(const uint8_t *body, size_t count) {
+    if (!body || !count || count > SST_RIG_SEGMENT_MAX) return;
+    pthread_mutex_lock(&mu);
+    if (sock != SST_INVALID_SOCKET && status == SST_ONLINE && send_len < 16 * 1024)
+        queue_bytes(T_SKEL, body, count);
     pthread_mutex_unlock(&mu);
 }
 

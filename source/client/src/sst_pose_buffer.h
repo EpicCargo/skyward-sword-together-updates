@@ -34,6 +34,9 @@ typedef struct {
     bool cadence_processed;
     int64_t processed_tick;
     double processed_ms;
+    // Bracket of the last sample (wire ticks, fraction) for streamed skeleton interpolation.
+    uint32_t shown_a, shown_c;
+    float shown_t;
 } SstPoseBuffer;
 
 void sst_pose_buffer_reset(SstPoseBuffer *b);

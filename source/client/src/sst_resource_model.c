@@ -98,6 +98,35 @@ static bool program(const SstMdl0 *v,const float (*joints)[12],float (*slots)[12
     }
     r=reader(v);for(unsigned i=0;i<v->world_matrices;i++){int mapped=map(&r,v,i);if(!r.ok||owners[i]!=(mapped<0?-3:mapped))return false;}return true;
 }
+// Linear structure of every world slot: a direct slot copies one node world;
+// an envelope slot is sum(weight*world(node)*inverse_bind(node)). Mirrors program().
+bool sst_mdl0_influences(const SstMdl0 *v,SstMdl0Slot *slots,unsigned capacity){
+    if(!v||!slots||capacity<v->world_matrices||!program(v,NULL,NULL))return false;
+    memset(slots,0,(size_t)capacity*sizeof *slots);R r=reader(v);
+    int16_t owners[SST_MDL0_MAX_MATRICES];for(unsigned i=0;i<v->world_matrices;i++)owners[i]=-2;
+    size_t at=v->tree;r.lo=at;r.hi=v->tree_end;
+    for(unsigned step=0;step<SST_MDL0_MAX_OPS;step++){
+        unsigned op=r8(&r,at++);if(!r.ok)return false;if(op==1)break;
+        unsigned a=r16(&r,at),b=r16(&r,at+2);at+=4;
+        if(op==2){SstModelNode n;if(!node(v,a,&n))return false;owners[n.matrix]=(int16_t)a;slots[n.matrix]=(SstMdl0Slot){.direct=true,.count=1,.node={(uint16_t)a},.weight={1}};}
+        else if(op==6){owners[a]=owners[b];slots[a]=slots[b];}
+        else return false;
+    }
+    if(v->mix){
+        bool enveloped[SST_MDL0_MAX_MATRICES]={0};r=reader(v);at=v->mix;r.lo=at;r.hi=v->mix_end;
+        for(unsigned step=0;step<SST_MDL0_MAX_OPS;step++){
+            unsigned op=r8(&r,at++);if(!r.ok)return false;if(op==1)break;
+            unsigned dst=r16(&r,at);at+=2;
+            if(op==5){at+=2;enveloped[dst]=true;}
+            else if(op==3){
+                unsigned count=r8(&r,at++);SstMdl0Slot s={.direct=false,.count=(uint8_t)count};
+                for(unsigned i=0;i<count;i++){unsigned src=r16(&r,at);float w=rf(&r,at+2);at+=6;if(!r.ok||!enveloped[src]||owners[src]<0)return false;s.node[i]=(uint16_t)owners[src];s.weight[i]=w;}
+                slots[dst]=s;
+            }else return false;
+        }
+    }
+    return r.ok;
+}
 bool sst_mdl0_open(const void *data,size_t bytes,size_t offset,SstMdl0 *out){
     if(!out)return false;*out=(SstMdl0){0};if(!data||bytes>SST_CHR0_MAX_BYTES||offset>bytes||bytes-offset<0x90)return false;
     R r={data,bytes,offset,bytes,true};if(r32(&r,offset)!=UINT32_C(0x4d444c30)||r32(&r,offset+8)!=11)return false;

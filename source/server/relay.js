@@ -18,7 +18,7 @@ const containerScenes = new Set(require('./reward-catalogue.json').filter(([i]) 
 const MAX_FRAME = 65536;
 const T = {
   HELLO: 0x01, WELCOME: 0x02, PLAYER_JOIN: 0x03, PLAYER_LEAVE: 0x04, ERROR: 0x05, PING: 0x06, PONG: 0x07,
-  SCENE: 0x10, POSE: 0x11, FLAG: 0x20, WORLD_REQUEST: 0x21, RESYNC: 0x22, CHEST: 0x23, WORLD_DONE: 0x24, ENEMY: 0x30, MOTION: 0x31,
+  SCENE: 0x10, POSE: 0x11, SKEL: 0x12, FLAG: 0x20, WORLD_REQUEST: 0x21, RESYNC: 0x22, CHEST: 0x23, WORLD_DONE: 0x24, ENEMY: 0x30, MOTION: 0x31,
 };
 const regularEnemies = new Set([
   0x14f, 0x156, 0x158, 0x15a, 0x15c, 0x15f, 0x162, 0x163, 0x164, 0x166,
@@ -141,6 +141,10 @@ function createRelay({ log = () => {} } = {}) {
         if (body.length !== 36) throw new Error('invalid pose');
         p.pose = body; p.poseTime = Date.now();
         for (const o of others(p)) if (o.scene.stage === p.scene.stage) send(o, forwarded(T.POSE, p, body));
+        break;
+      case T.SKEL: // optional streamed skeleton segment, opaque; same area, dropped under backpressure
+        if (body.length < 7 || body.length > 510 || !p.pose) break;
+        for (const o of others(p)) if (sameArea(o.scene, p.scene) && o.sock.writableLength < 32768) send(o, forwarded(T.SKEL, p, body));
         break;
       case T.FLAG: {
         const kind = r.u8(), index = r.u16(), value = r.u8();

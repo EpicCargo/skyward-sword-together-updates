@@ -1,7 +1,7 @@
 CC ?= clang
 CFLAGS ?= -O2 -g -Wall -Wextra -std=c11 -D_GNU_SOURCE
 B := build
-LIB := src/sst_origin.c src/sst_net.c src/sst_host.c src/sst_pose_buffer.c src/sst_remote.c src/sst_avatar.c src/sst_hand.c src/sst_animation.c src/sst_pose_probe.c src/sst_resource_pose.c src/sst_resource_model.c src/sst_resource_world.c src/sst_flags.c src/sst_backup.c src/sst_world.c src/sst_enemy_motion.c src/sst_chest.c src/sst_game.c src/sst_scene_history.c src/sst_props.c src/sst_pickup.c src/sst_census.c src/sst_debug.c src/sst_dev_tools.c src/sst_destinations.c src/sst_teleport.c
+LIB := src/sst_origin.c src/sst_net.c src/sst_host.c src/sst_pose_buffer.c src/sst_remote.c src/sst_avatar.c src/sst_hand.c src/sst_animation.c src/sst_pose_probe.c src/sst_resource_pose.c src/sst_resource_model.c src/sst_resource_world.c src/sst_skeleton.c src/sst_rig.c src/sst_flags.c src/sst_backup.c src/sst_world.c src/sst_enemy_motion.c src/sst_chest.c src/sst_game.c src/sst_scene_history.c src/sst_props.c src/sst_pickup.c src/sst_census.c src/sst_debug.c src/sst_dev_tools.c src/sst_destinations.c src/sst_teleport.c
 HDR := $(wildcard src/*.h) $(wildcard src/*.inc)
 LDLIBS ?= -lpthread -lm
 
@@ -70,7 +70,10 @@ $(B)/resource_model_test: tests/resource_model_test.c src/sst_resource_model.c s
 $(B)/resource_world_test: tests/resource_world_test.c src/sst_resource_world.c $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/resource_world_test.c src/sst_resource_world.c -lm
 
-test: $(B)/resource_pose_test $(B)/resource_model_test $(B)/resource_world_test
+$(B)/rig_test: tests/rig_test.c src/sst_rig.c src/sst_skeleton.c src/sst_resource_model.c src/sst_resource_pose.c $(HDR) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/rig_test.c src/sst_rig.c src/sst_skeleton.c src/sst_resource_model.c src/sst_resource_pose.c -lpthread -lm
+
+test: $(B)/resource_pose_test $(B)/resource_model_test $(B)/resource_world_test $(B)/rig_test
 
 $(B)/carry_transport_test: tests/carry_transport_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/carry_transport_test.c $(filter-out src/sst_net.c,$(LIB)) $(LDLIBS)
@@ -156,6 +159,7 @@ test: $(B)/prop_roster_test $(B)/origin_test $(B)/geometry_only_test $(B)/phase_
 	./$(B)/resource_pose_test
 	./$(B)/resource_model_test
 	./$(B)/resource_world_test
+	./$(B)/rig_test
 	./$(B)/probe_tracks_test
 	python3 -c 'import subprocess,tempfile; d=tempfile.TemporaryDirectory(prefix="sst-probe-"); subprocess.run(["./$(B)/pose_probe_test",d.name],check=True); d.cleanup()'
 	./$(B)/carry_transport_test

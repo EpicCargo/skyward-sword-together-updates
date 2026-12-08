@@ -1,0 +1,297 @@
+From 673f956df143ac118ae334a56cdd6d7961453838 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Tue, 8 Dec 2026 12:40:28 -0500
+Subject: [PATCH] Render remote Links from streamed skeletons and keep them
+ visible in first person
+
+---
+ runtime/nvn/vulkan/exec.c | 179 ++++++++++++++++++++++++++++++++++----
+ 1 file changed, 164 insertions(+), 15 deletions(-)
+
+diff --git a/runtime/nvn/vulkan/exec.c b/runtime/nvn/vulkan/exec.c
+index d2c4f28..3ff0cdc 100644
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -29,6 +29,9 @@
+ #include "../../sst/sst_census.h"
+ #include "../../sst/sst_origin.h"
+ #include "../../sst/sst_hand.h"
++#include "../../sst/sst_rig.h"
++#include <pthread.h>
++#include <unistd.h>
+ 
+ // Only the replay's descriptors use transformed copies. Guest memory and the local draw stay intact.
+ static const float *sst_replay_transform;
+@@ -36,6 +39,39 @@ static const SstAnimationPose *sst_replay_animation;
+ static const SstPose *sst_replay_pose;
+ static const float *sst_replay_view;
+ static bool sst_replay_failed;
++static SstRigPose *sst_replay_rig;
++static uint16_t sst_replay_rig_mesh;
++
++// Streamed remote skeletons need this client's own Link models. Load them once from
++// romfs off the render thread; until then the legacy replay path stays in use.
++extern bool romfs_find_file(const char *rel, int *out_fd, uint64_t *out_off, uint64_t *out_size);
++static atomic_int sst_rig_load_state; // 0 idle, 1 loading, 2 done
++static void *sst_rig_load_thread(void *unused) {
++    (void)unused;
++    int fd = -1; uint64_t off = 0, size = 0;
++    bool ok = false;
++    if (romfs_find_file("Object/NX/ObjectPack.arc.LZ", &fd, &off, &size) && fd >= 0 && size && size < (128u << 20)) {
++        uint8_t *data = malloc((size_t)size);
++        size_t got = 0;
++        while (data && got < size) {
++            ssize_t r = pread(fd, data + got, (size_t)(size - got), (off_t)(off + got));
++            if (r <= 0) break;
++            got += (size_t)r;
++        }
++        ok = data && got == size && sst_rig_load_objectpack(data, (size_t)size);
++        free(data);
++    }
++    LOG("[sst-rig] Link models %s\n", ok ? "loaded: remote players use streamed skeletons" : "unavailable: legacy replay only");
++    atomic_store(&sst_rig_load_state, 2);
++    return NULL;
++}
++static void sst_rig_begin_load(void) {
++    int idle = 0;
++    if (!atomic_compare_exchange_strong(&sst_rig_load_state, &idle, 1)) return;
++    pthread_t t;
++    if (pthread_create(&t, NULL, sst_rig_load_thread, NULL) == 0) pthread_detach(t);
++    else atomic_store(&sst_rig_load_state, 2);
++}
+ // Exact gameplay view used by both verified replay and the opt-in census.
+ static void sst_camera_view(const SstCamera *camera,float view[12]) {
+     for(int row=0;row<3;row++) {
+@@ -993,8 +1029,10 @@ static inline bool ss_need(uint32_t bit, bool same) {
+ static void vk_end_pass_at(int line);
+ void vk_end_pass(void) { vk_end_pass_at(0); }
+ #define vk_end_pass() vk_end_pass_at(__LINE__)
++static void sst_fp_maybe_replay(void);
+ static void vk_end_pass_at(int line) {
+     if (!in_pass) return;
++    sst_fp_maybe_replay(); // first person: remote puppets still need a source draw in this pass
+     if (prof && line < 4096) prof_end_line[line]++;
+     vkCmdEndRendering(vk_cmd());
+     in_pass = false;
+@@ -1012,9 +1050,12 @@ static void vk_end_pass_at(int line) {
+ 
+ static uint32_t level_extent(uint32_t v, uint32_t lv) { v >>= lv; return v ? v : 1; }
+ 
++static RtState sst_fp_pass_rt;
++static void sst_fp_note_pass_rt(void) { sst_fp_pass_rt = st.rt; }
+ static void begin_pass(void) {
+     if (in_pass && !st.rt_dirty) return;
+     vk_end_pass();
++    sst_fp_note_pass_rt();
+     if (dl_on == 2) renderer_flush();  // (LARECOMP_VK_DEVLOST_TRACE=2: each pass its own submission)
+     st.rt_dirty = false;
+     VkCommandBuffer cb = vk_cmd();
+@@ -2064,7 +2105,10 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
+         // Vulkan upload allocation for every matrix element stalls discrete GPUs badly.
+         float m[0x10000 / sizeof(float)];
+         memcpy(m, (const void *)(uintptr_t)r.addr, size);
+-        if (sst_replay_animation && sst_animation_uniform(sst_replay_animation, sst_replay_pose,
++        if (sst_replay_rig && sst_rig_uniform(sst_replay_rig, sst_replay_rig_mesh, sst_replay_pose,
++                                              sst_replay_view, idx, m, size))
++            return ubo_span(vk_transient_copy(m, size, 256), size);
++        if (!sst_replay_rig && sst_replay_animation && sst_animation_uniform(sst_replay_animation, sst_replay_pose,
+                                                         sst_replay_view, idx, m, size))
+             return ubo_span(vk_transient_copy(m, size, 256), size);
+         // A verified replay must provide every model/palette uniform it uses.
+@@ -2807,8 +2851,86 @@ static void draw(CmdRec *r, bool indexed,SstOriginMarker invocation) {
+     PROF_ADD(prof_draw);
+ }
+ static uint64_t prof_tp_;
++static bool sst_fp_replaying;
++static void sst_fp_save(uint16_t mesh, const CmdRec *r, bool indexed, const SstLocal *local);
++// ---- First-person fallback: re-issue cached Link source draws for remote puppets only.
++#define SST_FP_MESHES 32
++typedef struct {
++    bool valid; uint16_t mesh; bool indexed; CmdRec rec; __typeof__(st) state;
++    void *ubo[6][18]; uint64_t frame; SstScene scene; uint64_t player; uint32_t instance;
++} SstFpEntry;
++static SstFpEntry sst_fp_cache[SST_FP_MESHES];
++static uint64_t sst_fp_link_frame = ~0ull, sst_fp_done_frame = ~0ull;
++static struct { uint64_t saved, replay_frames, replay_draws; } sst_fp_stats;
++static void sst_fp_clear(SstFpEntry *e) {
++    for (unsigned s = 0; s < 6; s++) for (unsigned i = 0; i < 18; i++) { free(e->ubo[s][i]); e->ubo[s][i] = NULL; }
++    e->valid = false;
++}
++static void sst_fp_save(uint16_t mesh, const CmdRec *r, bool indexed, const SstLocal *local) {
++    uint64_t frame = renderer_present_count();
++    sst_fp_link_frame = frame;
++    if (!sst_rig_ready() || !r) return;
++    SstFpEntry *e = NULL, *empty = NULL;
++    for (unsigned i = 0; i < SST_FP_MESHES; i++) {
++        if (sst_fp_cache[i].valid && sst_fp_cache[i].mesh == mesh) { e = &sst_fp_cache[i]; break; }
++        if (!sst_fp_cache[i].valid && !empty) empty = &sst_fp_cache[i];
++    }
++    if (e && frame - e->frame < 8 && !strcmp(e->scene.stage, local->scene.stage) && e->instance == local->player_instance) return;
++    if (!e) e = empty;
++    if (!e) return;
++    sst_fp_clear(e);
++    e->state = st;
++    for (unsigned s = 0; s < 6; s++)
++        for (unsigned i = 0; i < 18; i++) {
++            Range u = st.ubuf[s][i];
++            if (!u.addr || !u.size) continue;
++            uint64_t n = u.size > 0x10000 ? 0x10000 : u.size;
++            void *copy = malloc((size_t)n);
++            if (!copy) { sst_fp_clear(e); return; }
++            memcpy(copy, (const void *)(uintptr_t)u.addr, (size_t)n);
++            e->ubo[s][i] = copy;
++            e->state.ubuf[s][i] = (Range){(uint64_t)(uintptr_t)copy, n};
++        }
++    e->rec = *r; e->indexed = indexed; e->mesh = mesh; e->frame = frame;
++    e->scene = local->scene; e->player = local->player_address; e->instance = local->player_instance;
++    e->valid = true;
++    sst_fp_stats.saved++;
++}
++static void sst_fp_maybe_replay(void) {
++    if (sst_fp_replaying || !g_is_skyward || !g_sst.show_avatars || !sst_rig_ready()) return;
++    uint64_t frame = renderer_present_count();
++    if (sst_fp_link_frame == frame || sst_fp_done_frame == frame) return;
++    if (sst_fp_link_frame == ~0ull || frame - sst_fp_link_frame < 2) return; // brief gaps: one stale frame is fine
++    SstLocal local = sst_game_local();
++    if (!local.valid || !local.pose.max_health) return;
++    bool any = false;
++    for (unsigned i = 0; i < SST_FP_MESHES; i++) {
++        SstFpEntry *e = &sst_fp_cache[i];
++        if (!e->valid) continue;
++        if (strcmp(e->scene.stage, local.scene.stage) || e->scene.room != local.scene.room || e->scene.layer != local.scene.layer ||
++            e->player != local.player_address || e->instance != local.player_instance) { sst_fp_clear(e); continue; }
++        if (!memcmp(&e->state.rt, &sst_fp_pass_rt, sizeof(RtState))) any = true;
++    }
++    if (!any) return;
++    sst_fp_done_frame = frame;
++    __typeof__(st) saved = st;
++    sst_fp_replaying = true;
++    for (unsigned i = 0; i < SST_FP_MESHES; i++) {
++        SstFpEntry *e = &sst_fp_cache[i];
++        if (!e->valid || memcmp(&e->state.rt, &sst_fp_pass_rt, sizeof(RtState))) continue;
++        st = e->state; st.rt_dirty = false;
++        CmdRec rec = e->rec;
++        SstOriginMarker none = {{0}};
++        draw_(&rec, e->indexed, none);
++        sst_fp_stats.replay_draws++;
++    }
++    sst_fp_replaying = false;
++    st = saved;
++    ss_forget();
++    sst_fp_stats.replay_frames++;
++}
+ static void draw_(CmdRec *r, bool indexed,SstOriginMarker origin) {
+-    bool forced=sst_origin_is_forced(origin);bool hide_native=false;SstOriginProof source_proof={0};SstLocal forced_local={0};
++    bool forced=sst_origin_is_forced(origin);bool hide_native=sst_fp_replaying;SstOriginProof source_proof={0};SstLocal forced_local={0};
+     if(forced) {
+         sst_source74_render_stats.forced_draws++;
+         if(!source74_resolve(origin,&source_proof,&forced_local)){sst_source74_render_stats.forced_invalid++;sst_source74_render_stats.native_suppressed++;return;}
+@@ -3295,13 +3417,20 @@ static void draw_(CmdRec *r, bool indexed,SstOriginMarker origin) {
+             static uint64_t sampled_frame = ~0ull;
+             static SstRemote remote[SST_MAX_PLAYERS];
+             static SstAnimationReplay replay[SST_MAX_PLAYERS];
++            static SstRigPose rig[SST_MAX_PLAYERS];
+             static int nremote;
+             uint64_t frame = renderer_present_count();
+-            sst_animation_source_frame(&local.scene,&local.pose,frame,!forced);
+-            if(!forced)sst_animation_set_length(local.pose.anim_id,local.animation_length);
++            bool fp = sst_fp_replaying;
++            sst_rig_begin_load();
++            if (!forced && !fp) sst_rig_local_frame(frame);
++            if(!fp)sst_animation_source_frame(&local.scene,&local.pose,frame,!forced);
++            if(!forced && !fp)sst_animation_set_length(local.pose.anim_id,local.animation_length);
++            if(!forced && !fp)sst_fp_save(avatar_mesh,r,indexed,&local);
+             if (sampled_frame != frame) {
+                 nremote = sst_remote_network_sample(&local.scene, remote, SST_MAX_PLAYERS);
+                 for (int peer = 0; peer < nremote; peer++) {
++                    sst_rig_remote_prepare(remote[peer].id, remote[peer].presence_generation, remote[peer].tick_a,
++                                           remote[peer].tick_c, remote[peer].tick_t, sst_now_ms(), &rig[peer]);
+                     sst_animation_replay_prepare(&remote[peer].pose, &replay[peer]);
+                     if(!replay[peer].ready || (replay[peer].pose.equip_flags & SST_POSE_IDENTITY_MASK)!=SST_POSE_CONTEXT_SMALL_CARRY)
+                         sst_remote_carry_drawn(&local.scene,&remote[peer],NULL);
+@@ -3313,16 +3442,20 @@ static void draw_(CmdRec *r, bool indexed,SstOriginMarker origin) {
+             Range positions = st.ubuf[0][3], normals = st.ubuf[0][4];
+             if (!(pr->vi->cbuf_mask & (1u << 6))) positions = (Range){0};
+             if (!(pr->vi->cbuf_mask & (1u << 7))) normals = (Range){0};
+-            if (sst_avatar_local_skin(&local.pose, view, uniform + 16,
++            if (fp || sst_avatar_local_skin(&local.pose, view, uniform + 16,
+                     (const void *)(uintptr_t)positions.addr, positions.size)) {
+-                if(!forced)sst_avatar_note_local(avatar_mesh,frame);
++                if(!forced && !fp)sst_avatar_note_local(avatar_mesh,frame);
++                // Recover this client's own genuine skeleton for streaming (never from forced/recorded draws).
++                if(!forced && !fp)sst_rig_local_draw(avatar_mesh,&local.pose,view,uniform+16,
++                    (const void *)(uintptr_t)positions.addr,positions.size);
+                 // Own equipment still gets reported when this viewer hides peer avatars.
+                 if(g_sst.show_avatars && (!sst_avatar_equipment(avatar_mesh) || (!positions.size && !normals.size))) {
+                     uint16_t pose_mesh = sst_avatar_pose_mesh(avatar_mesh, positions.size, normals.size);
+                     if(sst_avatar_equipment(avatar_mesh))
+                         pose_mesh=sst_avatar_equipment_pose(avatar_mesh,
+                             sst_game_equipment_flags(&local,forced?0:sst_avatar_local_equipment()) & SST_EQUIP_SWORD_DRAWN);
+-                    if(forced)sst_animation_declare_part(pose_mesh,positions.size,normals.size);
++                    if(fp){}
++                    else if(forced)sst_animation_declare_part(pose_mesh,positions.size,normals.size);
+                     else sst_animation_capture(pose_mesh,&local.pose,view,uniform+16,
+                         (const void *)(uintptr_t)positions.addr,positions.size,
+                         (const void *)(uintptr_t)normals.addr,normals.size);
+@@ -3330,19 +3463,27 @@ static void draw_(CmdRec *r, bool indexed,SstOriginMarker origin) {
+                         float transform[12];
+                         if (!sst_avatar_transform(&local.pose, &remote[peer].pose, view, transform)) continue;
+                         SstAnimationPose animation;
+-                        uint16_t peer_mesh=sst_avatar_remote_pose_mesh(avatar_mesh,pose_mesh,remote[peer].pose.equip_flags);
+-                        if(!peer_mesh)continue;
+-                        bool animated = sst_animation_replay_select(peer_mesh, &replay[peer],
+-                            positions.size, normals.size, &animation);
+-                        if (!animated) continue;
++                        bool streamed = rig[peer].ready;
++                        if (fp && !streamed) continue; // the legacy cache needs a live local source
++                        const SstPose *placement = streamed ? &remote[peer].pose : &replay[peer].pose;
++                        if (!streamed) {
++                            uint16_t peer_mesh=sst_avatar_remote_pose_mesh(avatar_mesh,pose_mesh,remote[peer].pose.equip_flags);
++                            if(!peer_mesh)continue;
++                            bool animated = sst_animation_replay_select(peer_mesh, &replay[peer],
++                                positions.size, normals.size, &animation);
++                            if (!animated) continue;
++                        }
+                         sst_replay_transform = transform;
+-                        sst_replay_animation = &animation;
+-                        sst_replay_pose = &replay[peer].pose;
++                        sst_replay_animation = streamed ? NULL : &animation;
++                        sst_replay_rig = streamed ? &rig[peer] : NULL;
++                        sst_replay_rig_mesh = avatar_mesh;
++                        sst_replay_pose = placement;
+                         sst_replay_view = view;
+                         sst_replay_failed = false;
+                         VkDescriptorSet puppet = stage_set(pr, pr->set_layout[0], 0, 0, pr->vi, NULL, NULL, 0, 0, 0, NULL);
+                         sst_replay_transform = NULL;
+                         sst_replay_animation = NULL;
++                        sst_replay_rig = NULL;
+                         sst_replay_pose = NULL;
+                         sst_replay_view = NULL;
+                         if (sst_replay_failed) continue;
+@@ -3361,7 +3502,7 @@ static void draw_(CmdRec *r, bool indexed,SstOriginMarker origin) {
+                         if (!use_index) vkCmdDraw(cb, count, 1, first, base_inst);
+                         else vkCmdDrawIndexed(cb, icount, 1, 0, base_vertex, base_inst);
+                         if(positions.size && (use_index?icount:count))
+-                            sst_remote_carry_drawn(&local.scene,&remote[peer],&replay[peer].pose);
++                            sst_remote_carry_drawn(&local.scene,&remote[peer],placement);
+                         if(depth77_index!=UINT32_MAX)vkCmdEndQuery(cb,depth77_queries[cur_sub].pool,depth77_index);
+                         if(depth77_override){vkCmdSetDepthTestEnable(cb,dt);vkCmdSetDepthWriteEnable(cb,dw);sst_depth77_stats.restores++;}
+                         if(forced)sst_source74_render_stats.remote_draws++;
+@@ -3376,6 +3517,14 @@ static void draw_(CmdRec *r, bool indexed,SstOriginMarker origin) {
+                             (unsigned long long)a.sword_captures, (unsigned long long)a.sword_hits, nremote,
+                             (unsigned long long)a.resumes, (unsigned long long)a.attachments, (unsigned long long)a.attachment_hits,
+                             (unsigned long long)a.rigid_skips, (unsigned long long)a.skinned_hits, (unsigned long long)a.skinned_misses);
++                        SstRigStats rs = sst_rig_stats();
++                        LOG("[sst-fp] saved=%llu replay_frames=%llu replay_draws=%llu\n", (unsigned long long)sst_fp_stats.saved,
++                            (unsigned long long)sst_fp_stats.replay_frames, (unsigned long long)sst_fp_stats.replay_draws);
++                        LOG("[sst-rig] ready=%d solved=%llu solve_failed=%llu packets=%llu received=%llu rejected=%llu prepared=%llu uniform_ok=%llu denied=%llu streamed_peers=%d\n",
++                            sst_rig_ready(), (unsigned long long)rs.solved, (unsigned long long)rs.solve_failed,
++                            (unsigned long long)rs.packets, (unsigned long long)rs.received, (unsigned long long)rs.rejected,
++                            (unsigned long long)rs.prepared, (unsigned long long)rs.uniform_ok, (unsigned long long)rs.uniform_denied,
++                            (int)(nremote > 0 && rig[0].ready) + (int)(nremote > 1 && rig[1].ready) + (int)(nremote > 2 && rig[2].ready));
+                         SstAnimationReplayStats replay_stats = sst_animation_replay_stats();
+                         LOG("[sst-replay] exact=%llu neutral=%llu carry=%llu unavailable=%llu suppressed=%llu neutral_parts=%zu carry_parts=%zu\n",
+                             (unsigned long long)replay_stats.exact_frames, (unsigned long long)replay_stats.neutral_frames,
+-- 
+2.43.0
+

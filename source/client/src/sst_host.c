@@ -14,7 +14,7 @@
 #include <string.h>
 #include <unistd.h>
 
-enum { HELLO = 1, WELCOME, JOIN, LEAVE, HOST_ERROR, PING, PONG, SCENE = 0x10, POSE,
+enum { HELLO = 1, WELCOME, JOIN, LEAVE, HOST_ERROR, PING, PONG, SCENE = 0x10, POSE, SKEL,
        FLAG = 0x20, WORLD_REQUEST, RESYNC, CHEST, WORLD_DONE, ENEMY = 0x30, MOTION = 0x31, PROP = 0x32,
        PICKUP = 0x33, PROPS_ALL = 0x34 };
 #define CONNECTIONS 8 // includes pending handshakes and a reconnect replacing an old socket
@@ -154,7 +154,8 @@ static void forward(Host *h, Peer *from, unsigned type, const uint8_t *body, siz
         if (to == from || !to->id || to->fd == SST_INVALID_SOCKET)
             continue;
         if (type == MOTION && to->tx_n >= TX_MAX / 2 && !udp_live(to,sst_now_ms())) continue;
-        if ((type == POSE || type == ENEMY || type == MOTION || type == PROP || type == PROPS_ALL) && (strcmp(to->scene.stage, from->scene.stage) ||
+        if (type == SKEL && to->tx_n >= TX_MAX / 4) continue; // replaceable; never delays reliable frames
+        if ((type == POSE || type == SKEL || type == ENEMY || type == MOTION || type == PROP || type == PROPS_ALL) && (strcmp(to->scene.stage, from->scene.stage) ||
                              to->scene.room != from->scene.room || to->scene.layer != from->scene.layer))
             continue;
         if ((type == PROP || type == PROPS_ALL) && strcmp(to->team, from->team)) continue;
@@ -430,6 +431,9 @@ static void receive_frame(Host *h, Peer *p, unsigned type, const uint8_t *b, siz
         p->has_pose = true;
         p->last_pose = sst_now_ms();
         forward(h, p, type, b, n);
+        break;
+    case SKEL: // optional streamed skeleton segment; opaque to the host, area scoped like POSE
+        if (n >= 7 && n <= 510 && p->has_pose) forward(h, p, type, b, n);
         break;
     case FLAG:
         if (n != 4 || b[0] >= 16) {

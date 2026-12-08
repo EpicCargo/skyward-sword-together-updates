@@ -187,6 +187,7 @@ bool sst_pose_buffer_sample(SstPoseBuffer *b, double now_ms, SstPose *out) {
     if ((double)time_at(b,age) >= b->clock_tick || age == 0) {
         // before the oldest sample, or at/after the newest: hold (no extrapolation of animation state)
         *out = *a;
+        b->shown_a = b->shown_c = a->tick; b->shown_t = 0;
         if (age == 0 && n > 1 && b->clock_tick > (double)time_at(b,0)) {
             // short positional extrapolation from the last velocity
             const SstPose *p = at(b, 1);
@@ -206,6 +207,7 @@ bool sst_pose_buffer_sample(SstPoseBuffer *b, double now_ms, SstPose *out) {
     float t = (float)((b->clock_tick - (double)time_at(b,age)) / span);
     float dx = c->pos[0] - a->pos[0], dy = c->pos[1] - a->pos[1], dz = c->pos[2] - a->pos[2];
     *out = t < 0.5f ? *a : *c;  // discrete fields (animation id, action, equipment) from the nearer sample
+    b->shown_a = a->tick; b->shown_c = c->tick; b->shown_t = t;
     if (dx * dx + dy * dy + dz * dz > SNAP_DIST * SNAP_DIST) return true;
     for (int i = 0; i < 3; i++) out->pos[i] = lerpf(a->pos[i], c->pos[i], t);
     for (int i = 0; i < 3; i++) out->rot[i] = lerp_angle(a->rot[i], c->rot[i], t);

@@ -1,5 +1,6 @@
 // See sst_game.h.
 #include "sst_game.h"
+#include "sst_rig.h"
 #include "sst_host.h"
 #include "sst_world.h"
 #include "sst_enemy_motion.h"
@@ -486,7 +487,18 @@ void sst_frame(uint64_t frame) {
         g_last_scene = l.scene;
         sst_net_send_scene(&l.scene);
     }
-    if (l.valid) sst_net_send_pose(&l.pose);
+    if (l.valid) {
+        sst_net_send_pose(&l.pose);
+        // Newest genuine local skeleton recovered by the renderer (absent until Link models load).
+        static uint64_t rig_sent_ms;
+        if (now - rig_sent_ms >= 66) { // ~15 Hz; receivers interpolate between skeleton ticks
+            uint8_t rig[2][SST_RIG_SEGMENT_MAX];
+            size_t sizes[2];
+            unsigned segments = sst_rig_local_packets(rig, sizes);
+            for (unsigned i = 0; i < segments; i++) sst_net_send_skeleton(rig[i], sizes[i]);
+            if (segments) rig_sent_ms = now;
+        }
+    }
 }
 
 bool sst_settings_load(const char *key, const char *val) {

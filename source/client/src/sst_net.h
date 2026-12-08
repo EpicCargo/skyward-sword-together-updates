@@ -3,6 +3,7 @@
 // non-blocking functions below. Everything here is thread safe.
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -115,6 +116,7 @@ void sst_net_set_offline_error(SstNetFailure failure, const char *text);
 
 void sst_net_send_scene(const SstScene *s);
 void sst_net_send_pose(const SstPose *p);  // droppable: skipped while offline
+void sst_net_send_skeleton(const uint8_t *body, size_t count); // optional SKEL 0x12, live/droppable
 void sst_net_send_flag(uint8_t kind, uint16_t index, uint8_t value);  // queued while offline, sent on (re)connect
 
 // Copies the current remote players into out (up to max); returns how many.

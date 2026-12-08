@@ -64,6 +64,12 @@ typedef struct {uint16_t target,source;} SstModelJointLink;
 bool sst_model_linked_pose(const SstMdl0 *model,const float (*source)[12],unsigned source_count,
                            const SstModelJointLink *links,unsigned link_count,float (*joints)[12],
                            unsigned joint_capacity,float (*positions)[12],float (*normals)[12],unsigned palette_capacity);
+typedef struct {
+    bool direct;uint8_t count;uint16_t node[SST_MDL0_MAX_INFLUENCES];float weight[SST_MDL0_MAX_INFLUENCES];
+} SstMdl0Slot;
+// Per world slot influences (capacity>=world_matrices). Direct: slot==world(node).
+// Envelope: slot==sum(weight[i]*world(node[i])*inverse_bind(node[i])).
+bool sst_mdl0_influences(const SstMdl0 *model,SstMdl0Slot *slots,unsigned capacity);
 #ifdef __cplusplus
 }
 #endif
