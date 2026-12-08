@@ -1,0 +1,27 @@
+From a540be174b539238e511be59135c6d418e377716 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Tue, 8 Dec 2026 15:53:19 -0500
+Subject: [PATCH] Cache only depth-writing Link draws for the first-person
+ fallback
+
+---
+ runtime/nvn/vulkan/exec.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/runtime/nvn/vulkan/exec.c b/runtime/nvn/vulkan/exec.c
+index dfa3206..5fb804b 100644
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -2871,6 +2871,9 @@ static void sst_fp_save(uint16_t mesh, const CmdRec *r, bool indexed, const SstL
+     uint64_t frame = renderer_present_count();
+     sst_fp_link_frame = frame;
+     if (!sst_rig_ready() || !r) return;
++    // Only the ordinary opaque body: the occluded-Link silhouette pass draws the same meshes
++    // without depth writes (flat colour) and must never become a cached source.
++    if (!st.ds[0] || !st.ds[1]) return;
+     SstFpEntry *e = NULL, *empty = NULL;
+     for (unsigned i = 0; i < SST_FP_MESHES; i++) {
+         if (sst_fp_cache[i].valid && sst_fp_cache[i].mesh == mesh) { e = &sst_fp_cache[i]; break; }
+-- 
+2.43.0
+

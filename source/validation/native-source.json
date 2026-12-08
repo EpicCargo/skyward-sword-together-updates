@@ -1,7 +1,7 @@
 {
   "base_commit": "506a9bc5aead5fc9598bb8f4a521f3b26f8897e8",
-  "engine_tree": "6d88baded40c483cb9c88314feb9601e63d120d0",
-  "engine_patches": 53,
+  "engine_tree": "7c115c6683a3388a708b32e98e2313b87a15ce44",
+  "engine_patches": 54,
   "native_file_sha256": {
     "client/Makefile": "7d1a63f9766e7e878803b68725a543ea1d8bf99a5d5dffddc862fe06033736ec",
     "client/src/sst_animation.c": "a0e2799fa417033c65f7d05652e7f4f48e571d9b63b2842f27291f6c92b6fe8c",
@@ -154,6 +154,7 @@
     "client/tools/session_host.c": "fd6b6dd1aa82bfeb378bd8e0bfc4be323b9f9c070a3c34162ef67176322551a2",
     "engine-patches/0052-Render-remote-Links-from-streamed-skeletons-and-keep.patch": "145dcfbc54265cec3eae97ba99cef38825ecb0159dbe3b95610e34839e8a1162",
     "engine-patches/0053-Reconcile-followed-enemies-instead-of-overwriting-th.patch": "c4c7030ccbd83858791c0c13145a70330ea135b7b2727a69e8f02a7469263ebd",
+    "engine-patches/0054-Cache-only-depth-writing-Link-draws-for-the-first-pe.patch": "3ff6480948b713e41cccbe19c6d6360d45edcfb4418f96d13451de616dfa4b68",
     "engine/runtime/cpu.h": "0e601f6c37ac49ec3b7c7f2f76327f5089e6a58795dffb9f7b2f00cc3e10fe15",
     "engine/runtime/dispatch.c": "26b6215098f157b86e1c2a903a936848f7734521bf64b4c045043c9c7c9097ad",
     "engine/runtime/fnprof.c": "00ac0607ccc8c9b4b914a06d358a01658531b3faff18c693b929aa7cb3ecaf97",
@@ -235,7 +236,7 @@
     "engine/runtime/nvn/texture_cbuf.h": "f0c3cca7c8b1cf0efb8ca821e12ef32ea2efda39220532ce7bceceab9498e36d",
     "engine/runtime/nvn/vulkan/device.c": "09614b9165b01141216f07e109d0ccdc9c97feae01f2a8888fc95604f07563f2",
     "engine/runtime/nvn/vulkan/device_select.h": "b32236c719b811b8fe46a8ce5d615d98989481600b39b7e3ce274cab4e795cb2",
-    "engine/runtime/nvn/vulkan/exec.c": "2b6a91615d45de197bb4fbfdab96d503779a139c9bca90b119def5057d6c0647",
+    "engine/runtime/nvn/vulkan/exec.c": "c515bb390c36432169abc44f4244dd8535765faf14140a1fe126187880141c02",
     "engine/runtime/nvn/vulkan/guest_memory.h": "ab602110f2e1479666f404d4a21e706145a6a1229dcd41258ad43d6f38298341",
     "engine/runtime/nvn/vulkan/imgui_glue.cpp": "276ef614b5a6e4e4dae7d739d0f4e53aa87da3134159691bbeddbe7fd0bf8ac8",
     "engine/runtime/nvn/vulkan/queue_guard.c": "5931b0682b02c31ceea53cedd4e98cbffc1604c713eae1e71b2e2a81b5e5ba8b",
