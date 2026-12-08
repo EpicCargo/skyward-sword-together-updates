@@ -38,6 +38,10 @@ def main():
     fixture = client/'tests/scene_incarnation_test.c'
     shutil.copyfile(ROOT/'client/tests/scene_incarnation_test.c', fixture)
     net = client/'src/sst_net.c'
+    # Later reviewed changes (streamed skeletons, skel59) are reversed on this private copy first,
+    # so the historical receiver baseline below is reconstructed exactly.
+    for later in sorted((ROOT/'validation').glob('scene-baseline-later-*.patch'), reverse=True):
+        subprocess.run(['patch', '--quiet', '-R', '-p1', '-d', str(client/'src'), '-i', str(later)], check=True)
     data = net.read_bytes()
     if data.count(ADDITION) != 1:
         raise RuntimeError('Expected exactly one reviewed scene incarnation change')
@@ -48,9 +52,12 @@ def main():
     make = (ROOT/'client/Makefile').read_text()
     sources = next(line.split(':=', 1)[1].split() for line in make.splitlines() if line.startswith('LIB :='))
     executable = out/'scene-incarnation-baseline'
+    # The historical receiver predates the optional skeleton sender that later game code calls.
+    stub = client/'later_sender_stub.c'
+    stub.write_text('#include <stddef.h>\n#include <stdint.h>\nvoid sst_net_send_skeleton(const uint8_t *b, size_t n) { (void)b; (void)n; }\n')
     command = ['clang', '-O1', '-g', '-Wall', '-Wextra', '-std=c11', '-D_GNU_SOURCE',
         '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-o', str(executable),
-        str(fixture), *[str(client/name) for name in sources if name != 'src/sst_net.c'], '-lpthread', '-lm']
+        str(fixture), *[str(client/name) for name in sources if name != 'src/sst_net.c'], str(stub), '-lpthread', '-lm']
     subprocess.run(command, check=True, timeout=180)
     reproduced = []
     controls = []
