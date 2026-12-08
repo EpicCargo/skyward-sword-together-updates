@@ -1,28 +1,29 @@
-From 673f956df143ac118ae334a56cdd6d7961453838 Mon Sep 17 00:00:00 2001
+From f753f03aeeb3586f89900a2d94ad0f448ab6be44 Mon Sep 17 00:00:00 2001
 From: SST continuation <sst-continuation@localhost>
 Date: Tue, 8 Dec 2026 12:40:28 -0500
 Subject: [PATCH] Render remote Links from streamed skeletons and keep them
  visible in first person
 
 ---
- runtime/nvn/vulkan/exec.c | 179 ++++++++++++++++++++++++++++++++++----
- 1 file changed, 164 insertions(+), 15 deletions(-)
+ runtime/nvn/vulkan/exec.c | 182 ++++++++++++++++++++++++++++++++++----
+ 1 file changed, 167 insertions(+), 15 deletions(-)
 
 diff --git a/runtime/nvn/vulkan/exec.c b/runtime/nvn/vulkan/exec.c
-index d2c4f28..3ff0cdc 100644
+index d2c4f28..dfa3206 100644
 --- a/runtime/nvn/vulkan/exec.c
 +++ b/runtime/nvn/vulkan/exec.c
-@@ -29,6 +29,9 @@
+@@ -29,6 +29,10 @@
  #include "../../sst/sst_census.h"
  #include "../../sst/sst_origin.h"
  #include "../../sst/sst_hand.h"
 +#include "../../sst/sst_rig.h"
++#include "../../sst/sst_world.h"
 +#include <pthread.h>
 +#include <unistd.h>
  
  // Only the replay's descriptors use transformed copies. Guest memory and the local draw stay intact.
  static const float *sst_replay_transform;
-@@ -36,6 +39,39 @@ static const SstAnimationPose *sst_replay_animation;
+@@ -36,6 +40,39 @@ static const SstAnimationPose *sst_replay_animation;
  static const SstPose *sst_replay_pose;
  static const float *sst_replay_view;
  static bool sst_replay_failed;
@@ -62,7 +63,7 @@ index d2c4f28..3ff0cdc 100644
  // Exact gameplay view used by both verified replay and the opt-in census.
  static void sst_camera_view(const SstCamera *camera,float view[12]) {
      for(int row=0;row<3;row++) {
-@@ -993,8 +1029,10 @@ static inline bool ss_need(uint32_t bit, bool same) {
+@@ -993,8 +1030,10 @@ static inline bool ss_need(uint32_t bit, bool same) {
  static void vk_end_pass_at(int line);
  void vk_end_pass(void) { vk_end_pass_at(0); }
  #define vk_end_pass() vk_end_pass_at(__LINE__)
@@ -73,7 +74,7 @@ index d2c4f28..3ff0cdc 100644
      if (prof && line < 4096) prof_end_line[line]++;
      vkCmdEndRendering(vk_cmd());
      in_pass = false;
-@@ -1012,9 +1050,12 @@ static void vk_end_pass_at(int line) {
+@@ -1012,9 +1051,12 @@ static void vk_end_pass_at(int line) {
  
  static uint32_t level_extent(uint32_t v, uint32_t lv) { v >>= lv; return v ? v : 1; }
  
@@ -86,7 +87,7 @@ index d2c4f28..3ff0cdc 100644
      if (dl_on == 2) renderer_flush();  // (LARECOMP_VK_DEVLOST_TRACE=2: each pass its own submission)
      st.rt_dirty = false;
      VkCommandBuffer cb = vk_cmd();
-@@ -2064,7 +2105,10 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
+@@ -2064,7 +2106,10 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
          // Vulkan upload allocation for every matrix element stalls discrete GPUs badly.
          float m[0x10000 / sizeof(float)];
          memcpy(m, (const void *)(uintptr_t)r.addr, size);
@@ -98,7 +99,7 @@ index d2c4f28..3ff0cdc 100644
                                                          sst_replay_view, idx, m, size))
              return ubo_span(vk_transient_copy(m, size, 256), size);
          // A verified replay must provide every model/palette uniform it uses.
-@@ -2807,8 +2851,86 @@ static void draw(CmdRec *r, bool indexed,SstOriginMarker invocation) {
+@@ -2807,8 +2852,88 @@ static void draw(CmdRec *r, bool indexed,SstOriginMarker invocation) {
      PROF_ADD(prof_draw);
  }
  static uint64_t prof_tp_;
@@ -154,6 +155,8 @@ index d2c4f28..3ff0cdc 100644
 +    if (sst_fp_link_frame == ~0ull || frame - sst_fp_link_frame < 2) return; // brief gaps: one stale frame is fine
 +    SstLocal local = sst_game_local();
 +    if (!local.valid || !local.pose.max_health) return;
++    // Only ordinary gameplay: cutscenes/events and boss intros hide Link on purpose.
++    if (sst_world_pose_flags() & 0xc0) return;
 +    bool any = false;
 +    for (unsigned i = 0; i < SST_FP_MESHES; i++) {
 +        SstFpEntry *e = &sst_fp_cache[i];
@@ -186,7 +189,7 @@ index d2c4f28..3ff0cdc 100644
      if(forced) {
          sst_source74_render_stats.forced_draws++;
          if(!source74_resolve(origin,&source_proof,&forced_local)){sst_source74_render_stats.forced_invalid++;sst_source74_render_stats.native_suppressed++;return;}
-@@ -3295,13 +3417,20 @@ static void draw_(CmdRec *r, bool indexed,SstOriginMarker origin) {
+@@ -3295,13 +3420,20 @@ static void draw_(CmdRec *r, bool indexed,SstOriginMarker origin) {
              static uint64_t sampled_frame = ~0ull;
              static SstRemote remote[SST_MAX_PLAYERS];
              static SstAnimationReplay replay[SST_MAX_PLAYERS];
@@ -209,7 +212,7 @@ index d2c4f28..3ff0cdc 100644
                      sst_animation_replay_prepare(&remote[peer].pose, &replay[peer]);
                      if(!replay[peer].ready || (replay[peer].pose.equip_flags & SST_POSE_IDENTITY_MASK)!=SST_POSE_CONTEXT_SMALL_CARRY)
                          sst_remote_carry_drawn(&local.scene,&remote[peer],NULL);
-@@ -3313,16 +3442,20 @@ static void draw_(CmdRec *r, bool indexed,SstOriginMarker origin) {
+@@ -3313,16 +3445,20 @@ static void draw_(CmdRec *r, bool indexed,SstOriginMarker origin) {
              Range positions = st.ubuf[0][3], normals = st.ubuf[0][4];
              if (!(pr->vi->cbuf_mask & (1u << 6))) positions = (Range){0};
              if (!(pr->vi->cbuf_mask & (1u << 7))) normals = (Range){0};
@@ -233,7 +236,7 @@ index d2c4f28..3ff0cdc 100644
                      else sst_animation_capture(pose_mesh,&local.pose,view,uniform+16,
                          (const void *)(uintptr_t)positions.addr,positions.size,
                          (const void *)(uintptr_t)normals.addr,normals.size);
-@@ -3330,19 +3463,27 @@ static void draw_(CmdRec *r, bool indexed,SstOriginMarker origin) {
+@@ -3330,19 +3466,27 @@ static void draw_(CmdRec *r, bool indexed,SstOriginMarker origin) {
                          float transform[12];
                          if (!sst_avatar_transform(&local.pose, &remote[peer].pose, view, transform)) continue;
                          SstAnimationPose animation;
@@ -268,7 +271,7 @@ index d2c4f28..3ff0cdc 100644
                          sst_replay_pose = NULL;
                          sst_replay_view = NULL;
                          if (sst_replay_failed) continue;
-@@ -3361,7 +3502,7 @@ static void draw_(CmdRec *r, bool indexed,SstOriginMarker origin) {
+@@ -3361,7 +3505,7 @@ static void draw_(CmdRec *r, bool indexed,SstOriginMarker origin) {
                          if (!use_index) vkCmdDraw(cb, count, 1, first, base_inst);
                          else vkCmdDrawIndexed(cb, icount, 1, 0, base_vertex, base_inst);
                          if(positions.size && (use_index?icount:count))
@@ -277,7 +280,7 @@ index d2c4f28..3ff0cdc 100644
                          if(depth77_index!=UINT32_MAX)vkCmdEndQuery(cb,depth77_queries[cur_sub].pool,depth77_index);
                          if(depth77_override){vkCmdSetDepthTestEnable(cb,dt);vkCmdSetDepthWriteEnable(cb,dw);sst_depth77_stats.restores++;}
                          if(forced)sst_source74_render_stats.remote_draws++;
-@@ -3376,6 +3517,14 @@ static void draw_(CmdRec *r, bool indexed,SstOriginMarker origin) {
+@@ -3376,6 +3520,14 @@ static void draw_(CmdRec *r, bool indexed,SstOriginMarker origin) {
                              (unsigned long long)a.sword_captures, (unsigned long long)a.sword_hits, nremote,
                              (unsigned long long)a.resumes, (unsigned long long)a.attachments, (unsigned long long)a.attachment_hits,
                              (unsigned long long)a.rigid_skips, (unsigned long long)a.skinned_hits, (unsigned long long)a.skinned_misses);

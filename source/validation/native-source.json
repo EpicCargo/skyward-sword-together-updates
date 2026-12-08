@@ -1,6 +1,6 @@
 {
   "base_commit": "506a9bc5aead5fc9598bb8f4a521f3b26f8897e8",
-  "engine_tree": "44a0d87840fc482ca261774626f2c4a0616c449d",
+  "engine_tree": "333b0da15216bc08ec765337fd00bd1e2c0a3a30",
   "engine_patches": 52,
   "native_file_sha256": {
     "client/Makefile": "822012918b4841367d6c3b8fc6ac9410782057fc2d91f7580f9e43a979c280f1",
@@ -152,7 +152,7 @@
     "client/tools/network_check.c": "1fead2328b9aaaa7d35aea106da00751c481b47696d94c2b7d65cbff906ebc39",
     "client/tools/roster_probe.c": "a126cc9ffd055aeaed76e68641d732c06ad7ca71ab7f447826039e71056072f5",
     "client/tools/session_host.c": "fd6b6dd1aa82bfeb378bd8e0bfc4be323b9f9c070a3c34162ef67176322551a2",
-    "engine-patches/0052-Render-remote-Links-from-streamed-skeletons-and-keep.patch": "6863baf58ac6a519a62819816c21ff31c8ae06f2b4c3b2a4ec4e36330be243e4",
+    "engine-patches/0052-Render-remote-Links-from-streamed-skeletons-and-keep.patch": "145dcfbc54265cec3eae97ba99cef38825ecb0159dbe3b95610e34839e8a1162",
     "engine/runtime/cpu.h": "0e601f6c37ac49ec3b7c7f2f76327f5089e6a58795dffb9f7b2f00cc3e10fe15",
     "engine/runtime/dispatch.c": "26b6215098f157b86e1c2a903a936848f7734521bf64b4c045043c9c7c9097ad",
     "engine/runtime/fnprof.c": "00ac0607ccc8c9b4b914a06d358a01658531b3faff18c693b929aa7cb3ecaf97",
@@ -234,7 +234,7 @@
     "engine/runtime/nvn/texture_cbuf.h": "f0c3cca7c8b1cf0efb8ca821e12ef32ea2efda39220532ce7bceceab9498e36d",
     "engine/runtime/nvn/vulkan/device.c": "09614b9165b01141216f07e109d0ccdc9c97feae01f2a8888fc95604f07563f2",
     "engine/runtime/nvn/vulkan/device_select.h": "b32236c719b811b8fe46a8ce5d615d98989481600b39b7e3ce274cab4e795cb2",
-    "engine/runtime/nvn/vulkan/exec.c": "84b234465da219867a74e551ec6fc94ac9b68cb7149bf19c6628cb19e96ba653",
+    "engine/runtime/nvn/vulkan/exec.c": "2b6a91615d45de197bb4fbfdab96d503779a139c9bca90b119def5057d6c0647",
     "engine/runtime/nvn/vulkan/guest_memory.h": "ab602110f2e1479666f404d4a21e706145a6a1229dcd41258ad43d6f38298341",
     "engine/runtime/nvn/vulkan/imgui_glue.cpp": "276ef614b5a6e4e4dae7d739d0f4e53aa87da3134159691bbeddbe7fd0bf8ac8",
     "engine/runtime/nvn/vulkan/queue_guard.c": "5931b0682b02c31ceea53cedd4e98cbffc1604c713eae1e71b2e2a81b5e5ba8b",
