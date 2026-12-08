@@ -44,8 +44,19 @@ def clone_base(repositories, engine, base, base_tree=None):
                     git(engine, '-c', 'advice.detachedHead=false', 'checkout', '--quiet', '--detach', 'HEAD')
                     print(f'Engine source {index} supplied the exact pinned base tree {base_tree}.', flush=True)
                 else:
-                    git(engine, '-c', 'advice.detachedHead=false', 'checkout', '--quiet', '--detach', base)
-                    print(f'Engine source {index} supplied pinned base {base}.', flush=True)
+                    try:
+                        git(engine, '-c', 'advice.detachedHead=false', 'checkout', '--quiet', '--detach', base)
+                        print(f'Engine source {index} supplied pinned base {base}.', flush=True)
+                    except subprocess.CalledProcessError:
+                        # A restored checkout may hold the identical base tree under another commit.
+                        if not base_tree:
+                            raise
+                        found = next((c for c in git(engine, 'rev-list', '--all', '--max-count=4096').split()
+                                      if git(engine, 'rev-parse', c + '^{tree}') == base_tree), None)
+                        if not found:
+                            raise
+                        git(engine, '-c', 'advice.detachedHead=false', 'checkout', '--quiet', '--detach', found)
+                        print(f'Engine source {index} supplied the exact pinned base tree {base_tree}.', flush=True)
                 return
             except subprocess.CalledProcessError:
                 pass

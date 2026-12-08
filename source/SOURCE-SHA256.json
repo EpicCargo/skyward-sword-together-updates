@@ -280,7 +280,7 @@
   "scripts/native-test-runner.py": "ea1dc37418f1ee81cc77f599b886191be6873e5713e13645b624c6d9b43a3088",
   "scripts/play.sh": "de23eb5b579acaa94dfcd59c75f5ee9479a824d498a961388f56bcf7ef11c29a",
   "scripts/resource_runner.py": "3604f96795c1d4153747dab9a5e46c8eb860f575152fc8a0fdb56dde8a054fd2",
-  "scripts/restore-engine.py": "a28a177602d9da11d638f8c7c10608df518f2988675d46243aff7b0c400ff561",
+  "scripts/restore-engine.py": "a8601bce4843ea806f0e56c824a2770fbd7d3ee993f98d092d5df2f70ffe853d",
   "scripts/rooms-dev-server.mjs": "747fc7f4d1bcc4c5f817ca672c4d3f19a4175fd889069a7e23854c78794b9cbf",
   "scripts/test-engine.sh": "d60d78fb482519110d5d6078e7390884e281692c44771af46f4d6b52230e8293",
   "scripts/test-queue-regression.py": "c321ad67a32cd268b7b8fa7bbf2fe3b075d4583df9dc8b0e55208b6ab939d63e",
