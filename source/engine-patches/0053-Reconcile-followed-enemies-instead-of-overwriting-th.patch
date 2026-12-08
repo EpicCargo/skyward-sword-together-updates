@@ -1,0 +1,41 @@
+From d8e3c19beac358ef4997c114a6f1811f8c74dfc8 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Tue, 8 Dec 2026 15:01:00 -0500
+Subject: [PATCH] Reconcile followed enemies instead of overwriting their
+ transforms
+
+---
+ runtime/hle/sst_world.c | 17 ++++++++++++++---
+ 1 file changed, 14 insertions(+), 3 deletions(-)
+
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index 2063956..58f3ed4 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -2047,9 +2047,20 @@ static void follow_frame(uint64_t now) {
+         }
+         // Current transform only: never health, AI, animation, home/spawn copies,
+         // scripts or lifecycle. A native health0 actor can never be resurrected.
+-        memcpy((void *)(uintptr_t)(a->address + 0x144), pos, sizeof pos);
+-        memcpy((void *)(uintptr_t)(a->address + 0x13c), rotation, sizeof rotation);
+-        memcpy((void *)(uintptr_t)(a->address + 0x1e8), velocity, sizeof velocity);
++        // Reconcile instead of overwriting: the follower's native AI/animation keep
++        // driving the enemy and only drift is corrected, so animation matches motion.
++        float native[3], corrected[3];
++        memcpy(native, (const void *)(uintptr_t)(a->address + 0x144), sizeof native);
++        bool native_ok = true;
++        for (unsigned j = 0; j < 3; j++) if (!isfinite(native[j]) || fabsf(native[j]) > 1e6f) native_ok = false;
++        SstMotionReconcile mode = native_ok ? sst_motion_reconcile(native, pos, corrected) : SST_MOTION_SNAP;
++        if (!native_ok) memcpy(corrected, pos, sizeof corrected);
++        if (mode != SST_MOTION_KEEP)
++            memcpy((void *)(uintptr_t)(a->address + 0x144), corrected, sizeof corrected);
++        if (mode == SST_MOTION_SNAP) {
++            memcpy((void *)(uintptr_t)(a->address + 0x13c), rotation, sizeof rotation);
++            memcpy((void *)(uintptr_t)(a->address + 0x1e8), velocity, sizeof velocity);
++        }
+         motion_applied++;
+     }
+ }
+-- 
+2.43.0
+

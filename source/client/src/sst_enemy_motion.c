@@ -178,3 +178,15 @@ bool sst_motion_sample(const SstMotionState *s, uint64_t key, uint32_t instance,
     }
     return false;
 }
+
+SstMotionReconcile sst_motion_reconcile(const float native[3], const float target[3], float out[3]) {
+    float d[3], n = 0;
+    for (unsigned i = 0; i < 3; i++) { d[i] = target[i] - native[i]; n += d[i] * d[i]; }
+    n = sqrtf(n);
+    if (!isfinite(n) || n > SST_MOTION_HARD_SNAP) { for (unsigned i = 0; i < 3; i++) out[i] = target[i]; return SST_MOTION_SNAP; }
+    if (n <= SST_MOTION_DEADZONE) { for (unsigned i = 0; i < 3; i++) out[i] = native[i]; return SST_MOTION_KEEP; }
+    // Pull only the part outside the dead zone so the result converges without oscillating.
+    float k = SST_MOTION_PULL * (n - SST_MOTION_DEADZONE) / n;
+    for (unsigned i = 0; i < 3; i++) out[i] = native[i] + d[i] * k;
+    return SST_MOTION_NUDGE;
+}

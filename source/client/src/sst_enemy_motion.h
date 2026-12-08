@@ -18,6 +18,13 @@ extern "C" {
 #define SST_MOTION_HANDOFF_MS 400   // previous owner may finish its in-flight tracks
 #define SST_MOTION_SNAP_DISTANCE 1000.0f // larger jumps are teleports, not motion
 bool sst_motion_valid(const SstEnemyMotion *m);
+// Follower reconciliation (skel59). Native AI/animation keep driving the enemy; the
+// owner's transform only corrects drift, so animation matches the movement it plays.
+#define SST_MOTION_DEADZONE 60.0f   // native and owner agree closely enough: leave native alone
+#define SST_MOTION_HARD_SNAP 450.0f // diverged too far (other target, knockback): adopt owner
+#define SST_MOTION_PULL 0.15f       // per-tick fraction of the remaining offset
+typedef enum { SST_MOTION_KEEP, SST_MOTION_NUDGE, SST_MOTION_SNAP } SstMotionReconcile;
+SstMotionReconcile sst_motion_reconcile(const float native[3], const float target[3], float out[3]);
 // Shared ownership rule (identical on host and clients): the lowest player id in the same team
 // and exact stage/room/layer whose pose is fresh (<= 1500 ms), alive and motion-capable
 // (pose flags & 0xe0 == 0x20: not boss, not event/menu, motion enabled).

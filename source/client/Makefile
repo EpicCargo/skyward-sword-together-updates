@@ -70,10 +70,13 @@ $(B)/resource_model_test: tests/resource_model_test.c src/sst_resource_model.c s
 $(B)/resource_world_test: tests/resource_world_test.c src/sst_resource_world.c $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/resource_world_test.c src/sst_resource_world.c -lm
 
+$(B)/motion_reconcile_test: tests/motion_reconcile_test.c $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/motion_reconcile_test.c $(LIB) $(LDLIBS)
+
 $(B)/rig_test: tests/rig_test.c src/sst_rig.c src/sst_skeleton.c src/sst_resource_model.c src/sst_resource_pose.c $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/rig_test.c src/sst_rig.c src/sst_skeleton.c src/sst_resource_model.c src/sst_resource_pose.c -lpthread -lm
 
-test: $(B)/resource_pose_test $(B)/resource_model_test $(B)/resource_world_test $(B)/rig_test
+test: $(B)/resource_pose_test $(B)/resource_model_test $(B)/resource_world_test $(B)/rig_test $(B)/motion_reconcile_test
 
 $(B)/carry_transport_test: tests/carry_transport_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/carry_transport_test.c $(filter-out src/sst_net.c,$(LIB)) $(LDLIBS)
@@ -160,6 +163,7 @@ test: $(B)/prop_roster_test $(B)/origin_test $(B)/geometry_only_test $(B)/phase_
 	./$(B)/resource_model_test
 	./$(B)/resource_world_test
 	./$(B)/rig_test
+	./$(B)/motion_reconcile_test
 	./$(B)/probe_tracks_test
 	python3 -c 'import subprocess,tempfile; d=tempfile.TemporaryDirectory(prefix="sst-probe-"); subprocess.run(["./$(B)/pose_probe_test",d.name],check=True); d.cleanup()'
 	./$(B)/carry_transport_test
