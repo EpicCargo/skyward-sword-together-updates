@@ -14,6 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_REPOSITORIES = (
     'https://github.com/Apolinario-coder/SkyRecomp.git',
     'https://github.com/printfFriendo/SkyRecomp-Android.git',
+    # Identical pinned base tree preserved in this project's repository (MIT engine
+    # source, LICENSE included) after the upstream sources stopped serving it.
+    'https://github.com/EpicCargo/skyward-sword-together-updates.git#engine-base-506a9bc',
 )
 
 
@@ -23,16 +26,26 @@ def git(folder, *args):
         '-c', 'user.email=sst-source@localhost', *args], text=True).strip()
 
 
-def clone_base(repositories, engine, base):
-    """Accept an available source only when it contains the exact pinned commit."""
+def clone_base(repositories, engine, base, base_tree=None):
+    """Accept an available source only when it contains the exact pinned commit,
+    or (for an explicit #branch source) a commit with the exact pinned base tree."""
     for index, repository in enumerate(repositories, 1):
-        cloned = subprocess.run(['git', '-c', 'core.hooksPath=/dev/null', 'clone',
-            '--quiet', '--no-hardlinks', '--no-checkout', str(repository), str(engine)],
+        repository, _, branch = str(repository).partition('#')
+        command = ['git', '-c', 'core.hooksPath=/dev/null', 'clone', '--quiet', '--no-hardlinks', '--no-checkout']
+        if branch:
+            command += ['--depth', '1', '--single-branch', '--branch', branch]
+        cloned = subprocess.run(command + [repository, str(engine)],
             env=dict(os.environ, GIT_TERMINAL_PROMPT='0', GCM_INTERACTIVE='Never')).returncode == 0
         if cloned:
             try:
-                git(engine, '-c', 'advice.detachedHead=false', 'checkout', '--quiet', '--detach', base)
-                print(f'Engine source {index} supplied pinned base {base}.', flush=True)
+                if branch:
+                    if not base_tree or git(engine, 'rev-parse', 'HEAD^{tree}') != base_tree:
+                        raise subprocess.CalledProcessError(1, 'tree')
+                    git(engine, '-c', 'advice.detachedHead=false', 'checkout', '--quiet', '--detach', 'HEAD')
+                    print(f'Engine source {index} supplied the exact pinned base tree {base_tree}.', flush=True)
+                else:
+                    git(engine, '-c', 'advice.detachedHead=false', 'checkout', '--quiet', '--detach', base)
+                    print(f'Engine source {index} supplied pinned base {base}.', flush=True)
                 return
             except subprocess.CalledProcessError:
                 pass
@@ -59,7 +72,7 @@ def restore(repositories):
     build.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='engine-restore-', dir=build) as work:
         engine = Path(work) / 'engine'
-        clone_base(repositories, engine, state['base_commit'])
+        clone_base(repositories, engine, state['base_commit'], state.get('base_tree'))
         git(engine, '-c', 'am.keepcr=true', 'am', *map(str, patches))
         if git(engine, 'rev-parse', 'HEAD^{tree}') != state['engine_tree']:
             raise RuntimeError('Imported engine tree mismatch')
