@@ -330,6 +330,18 @@ const scenarios = [
 ];
 
 // ---- backpressure: a reader that stops reading loses droppable frames, never reliable ones.
+// The flood must outgrow what the kernel absorbs for a paused loopback reader (the sender's
+// maximum send buffer plus the reader's default receive buffer), with a 2x margin.
+function floodFrames() {
+  const fs = require('fs');
+  let bytes = 8 << 20;
+  try {
+    const wmem = fs.readFileSync('/proc/sys/net/ipv4/tcp_wmem', 'utf8').trim().split(/\s+/).map(Number);
+    const rmem = fs.readFileSync('/proc/sys/net/ipv4/tcp_rmem', 'utf8').trim().split(/\s+/).map(Number);
+    bytes = Math.max(bytes, 2 * (wmem[2] + rmem[1]));
+  } catch { /* not Linux: keep the default */ }
+  return Math.ceil(bytes / 505 / 500) * 500;
+}
 async function backpressure(backend) {
   const s = new Session(backend);
   try {
@@ -337,7 +349,7 @@ async function backpressure(backend) {
     for (const n of ['A', 'B']) { await s.place(n, 'D100', 2, 0); await s.pose(n); }
     const b = s.peer('B');
     b.sock.pause();
-    const total = 16000;
+    const total = floodFrames();
     for (let i = 0; i < total; i += 500)
       await s.burst('A', SKEL, Array.from({ length: 500 }, (_, j) => skel(500, i + j)));
     await s.pose('A');
