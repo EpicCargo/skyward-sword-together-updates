@@ -1,7 +1,10 @@
 // Actual bridge wiring of the optional 0x36 object lifecycle (docs/object-sync-next.md):
 // sender ledger/REVOKE, room-change DROP ordering, and DROP/BREAK/host-snapshot presentation.
 // Synthetic arena and transport stubs only: no game, sockets or GPU. Throw detection, flight,
-// native break and the revoked loser's native release are not exercised (no reviewed natives).
+// the revoked loser's native release is not exercised; native break is a counted deleteRequest stand-in.
+#include <stdint.h>
+static uint64_t deleted_actor; static unsigned delete_requests;  // native deleteRequest stand-in
+#define SST_PROP_BRIDGE_DELETE(c, a) ((void)(c), deleted_actor = (a), delete_requests++)
 #define main presentation_fixture_main
 #include "prop_bridge_presentation_test.c"
 #undef main
@@ -117,15 +120,16 @@ static void host_place_snapshot(const SstPropNativeDescriptor *d) {
     assert(original_calls == before + 1 && sst_prop_presentation_stats.placed_presented == 1);
     printf("profile%u: host PLACE snapshot presented once PASS\n", d->profile);
 }
-// 8: a peer BREAK parks a presented carry (no native break yet) and tombstones the key.
+// 8: a peer BREAK deletes the local copy once (native deleteRequest) and tombstones the key.
 static void remote_break_tombstone(const SstPropNativeDescriptor *d) {
     remote_carry_presented(d);
+    unsigned before = delete_requests;
     now_ms = 1150; event_at(2, 2, SST_PROP_BREAK, 100, 101.5f, -100); execute();
-    expect_position(10,1.5f,20); expect_unheld();
-    assert(sst_prop_lifecycle_stats.break_seen == 1 && !prop_binding(actor)->remote_held);
+    assert(delete_requests == before + 1 && deleted_actor == actor);
+    assert(sst_prop_lifecycle_stats.break_seen == 1);
     now_ms = 1200; send_remote(3, SST_PROP_CARRY); execute();
-    expect_position(10,1.5f,20); assert(!prop_binding(actor)->remote_held);
-    printf("profile%u: peer BREAK restores floor and blocks later lifts (native break TODO) PASS\n", d->profile);
+    assert(delete_requests == before + 1);  // once: the tombstone blocks later lifts and repeats
+    printf("profile%u: peer BREAK deletes the local copy once and blocks later lifts PASS\n", d->profile);
 }
 
 // 9: a BREAK queued just before its sender's SCENE/LEAVE still tombstones the key: events
@@ -137,7 +141,8 @@ static void break_before_departure(const SstPropNativeDescriptor *d) {
     SstProp target;
     assert(sst_props_get_any(&props_bridge.state, &prop_binding(actor)->key, now_ms, &target));
     assert(target.phase == SST_PROP_BREAK && target.from == 2);
-    execute(); expect_position(10,1.5f,20); expect_unheld();
+    unsigned before = delete_requests;
+    execute(); assert(delete_requests == before + 1 && deleted_actor == actor);
     printf("profile%u: BREAK queued before its sender departs is kept PASS\n", d->profile);
 }
 

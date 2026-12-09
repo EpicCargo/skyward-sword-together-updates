@@ -1,0 +1,118 @@
+From 5bf400b6777705cecf9c0dbca1b6517c4219535a Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 9 Dec 2026 14:41:37 -0500
+Subject: [PATCH] Send BREAK when a released object shatters; delete the
+ receiver's copy
+
+---
+ runtime/hle/sst_prop_bridge.h | 36 +++++++++++++++++++++++++++++------
+ runtime/hle/sst_world.c       |  2 ++
+ 2 files changed, 32 insertions(+), 6 deletions(-)
+
+diff --git a/runtime/hle/sst_prop_bridge.h b/runtime/hle/sst_prop_bridge.h
+index 121aa57..6cf20ad 100644
+--- a/runtime/hle/sst_prop_bridge.h
++++ b/runtime/hle/sst_prop_bridge.h
+@@ -5,8 +5,12 @@
+ #include "../sst/sst_props.h"
+ #include "../sst/sst_remote.h"
+ 
++#ifndef SST_PROP_BRIDGE_DELETE  // sst_world.c: native fBase deleteRequest; standalone fixtures: no-op
++#define SST_PROP_BRIDGE_DELETE(c, actor) ((void)(c), (void)(actor))
++#endif
+ typedef struct {
+-    uint64_t actor, sent_at, settle_until, admit_after, throw_until;
++    uint64_t actor, sent_at, settle_until, admit_after, throw_until, released_at;
++    SstProp last_sent; bool has_last; // last own sample: the pose a BREAK reports when a thrown object shatters
+     uint32_t instance, applied_sequence, applied_generation;
+     uint16_t applied_owner;
+     uint8_t applied_phase;
+@@ -29,7 +33,7 @@ struct {uint64_t received,carry_denied,carried_presented,placed_presented,last_s
+     sst_prop_presentation_stats;
+ struct {uint64_t walks,last_nodes,last_bindings,failures;} sst_prop_discovery_stats;
+ // Optional 0x36 lifecycle counters. Kept off the [sst-props] trace line so its format is stable.
+-struct {uint64_t events,snapshots,revoked,denied,drops_sent,drops_refused,drop_presented,break_seen;}
++struct {uint64_t events,snapshots,revoked,denied,drops_sent,drops_refused,drop_presented,break_seen,breaks_sent;}
+     sst_prop_lifecycle_stats;
+ 
+ // Sender ledger (docs/object-sync-next.md, wiring step 1). A new transport session never
+@@ -168,6 +172,19 @@ static bool prop_discover(uint64_t player, const SstScene *scene) {
+             b->instance==context.live[j].instance && sst_prop_key_equal(&b->key,&context.live[j].key)) {
+             b->seen=true;break;
+         }
++        if(!b->seen && b->actor && b->local_placed && b->has_last && sst_now_ms() - b->released_at < 4000) {
++            // Our thrown/released object vanished within seconds of the release: it shattered. Tell
++            // peers (BREAK, last own pose) so their copy is removed instead of left behind.
++            SstProp brk = b->last_sent; brk.phase = SST_PROP_BREAK; brk.sequence = ++props_bridge.sequence;
++            memset(brk.velocity, 0, sizeof brk.velocity);
++            SstPropLocal *ledger = prop_ledger(), approved = *ledger;
++            if (sst_prop_event_valid(&brk) && sst_prop_local_outgoing(ledger, &brk)) {
++                if (sst_props_update(&props_bridge.state, sst_net_my_id(), props_bridge.generation, &brk, sst_now_ms())) {
++                    sst_net_send_prop_event(&brk); sst_prop_lifecycle_stats.breaks_sent++;
++                    if (ENV("SST_TRACE")) LOG("[sst-prop] break sent id=%u seq=%u\n", b->key.placed_id, brk.sequence);
++                } else *ledger = approved;
++            }
++        }
+         if(!b->seen) {
+             // A static placement key can outlive a local native actor. End its
+             // accepted transform while retaining current senders' watermarks.
+@@ -376,7 +393,7 @@ static void prop_callback_context(void) {
+ 
+ static void prop_send(PropBinding *b, bool held, uint64_t now) {
+     if (held) { b->remote_held = false; b->local_held = true; b->local_placed = false; b->settle_until = now + 1000; b->throw_until = 0; }
+-    else if (b->local_held) { b->local_held = false; b->local_placed = true; b->throw_until = now + 2000; }
++    else if (b->local_held) { b->local_held = false; b->local_placed = true; b->throw_until = now + 2000; b->released_at = now; }
+     // In flight after a release (throw/roll): stream THROW samples at the carry cadence while the native
+     // velocity (actor+0x1e8, units per 30 Hz frame) says it is still moving; PLACE resumes once it settles.
+     if (!held && b->local_placed && now < b->throw_until) {
+@@ -399,7 +416,7 @@ static void prop_send(PropBinding *b, bool held, uint64_t now) {
+             if (!sst_props_update(&props_bridge.state, sst_net_my_id(), props_bridge.generation, &t, now)) {
+                 *ledger = approved; b->throw_until = 0; return;
+             }
+-            b->sent_at = now;
++            b->sent_at = now; b->last_sent = t; b->has_last = true;
+             sst_net_send_prop_event(&t);
+             if (ENV("SST_TRACE")) LOG("[sst-prop] throw id=%u seq=%u speed=%.1f\n", b->key.placed_id, t.sequence, speed);
+             return;
+@@ -454,6 +471,7 @@ static void prop_send(PropBinding *b, bool held, uint64_t now) {
+         *ledger = approved; return; // never sent: the ledger must not record it
+     }
+     if (!held) props_bridge.place_at = now;
++    b->last_sent = p; b->has_last = true;
+     sst_net_send_prop(&p);
+     if (ENV("SST_TRACE")) LOG("[sst-prop] send id=%u phase=%u seq=%u\n", b->key.placed_id, p.phase, p.sequence);
+ }
+@@ -612,9 +630,15 @@ static void prop_execute(Cpu *c, GuestFn original) {
+                 // TODO(native, docs/object-sync-next.md item 3): BREAK needs a drop-free native
+                 // break/delete; until then the receiver keeps its own copy of the object.
+                 if(target.phase==SST_PROP_BREAK && !prop_target_applied(b,&target)) {
++                    // The thrower's object shattered: remove our copy with the native deletion request
++                    // (fBase deleteRequest, also used for opened chests and defeated enemies).
+                     sst_prop_lifecycle_stats.break_seen++;
+-                    LOG("[sst-prop] break id=%u from=%u: no reviewed native break; object stays locally\n",
+-                        b->key.placed_id, target.from);
++                    prop_target_apply(b,&target);
++                    LOG("[sst-prop] break id=%u from=%u: deleting the local copy\n", b->key.placed_id, target.from);
++                    pthread_mutex_unlock(&props_bridge.mu);
++                    SST_PROP_BRIDGE_DELETE(c, actor);  // deferred: native teardown at the end of the frame
++                    if (original) original(c);
++                    return;
+                 }
+                 if(b->remote_held && passive && b->rest.ready){pose=b->rest.pose;candidate=parked=true;}
+                 else prop_target_apply(b,&target);
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index 1f5247a..f2d653d 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -38,6 +38,8 @@ static void w32(uint64_t a, uint32_t v) { memcpy((void *)(uintptr_t)a, &v, 4); }
+ static bool ptr(uint64_t a, size_t n) { return a >= GUEST_LO && a < GUEST_HI && n <= GUEST_HI - a; }
+ static bool code(uint64_t a) { return a >= MAIN_BASE && a < MAIN_BASE + 0x1200000 && !(a & 3); }
+ 
++static void call(Cpu *c, uint64_t fn, uint64_t a, uint64_t b, uint64_t d);
++#define SST_PROP_BRIDGE_DELETE(c, actor) call((c), DELETE_REQUEST, (actor), 0, 0)
+ #include "sst_prop_bridge.h"
+ 
+ static SstWorld world;
+-- 
+2.43.0
+
