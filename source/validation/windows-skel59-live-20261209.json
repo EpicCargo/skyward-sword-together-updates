@@ -19,15 +19,16 @@
   "enemy_anim_corrections": "Faron Woods with SST_ENEMY_ANIM=1: follower accepted ~900 animation records/s window with 0 rejected and issued setFrame nudges (4-44 per second, 324 logged detail lines) to keep Keese/Bokoblin clips in phase with the owner",
   "pot_throw_roll": "host rolls a carried hall pot (action 65, forced swing check via private test game library + throwpoke); guest sees the pot leave the host, travel and come to rest; host sent PLACE events after the release",
   "pot_throw_in_flight": "patch 0077: thrower streams THROW samples (pose + velocity) after release; receiver presents the flight; a pot thrown into the hall door shattered on the host and the guest ended with the same remaining pots (no stray copy)",
-  "pot_break_sync": "pot thrown into the hall door shatters on the host; host sends BREAK; guest deletes its copy via the native deleteRequest (patches 0078/0079)"
+  "pot_break_sync": "pot thrown into the hall door shatters on the host; host sends BREAK; guest deletes its copy via the native deleteRequest (patches 0078/0079)",
+  "separate_network_relay": "both Windows clients join the dedicated Node relay (server/relay.js) running in WSL over the Hyper-V virtual network, with netem adding 80+-20 ms delay and 1% loss on the relay's traffic: walk, idle, first person, carry lift/walk/put-down pass; enemy motion+animation sync in Faron Woods passes (one owner, guest applied 157794 updates, 0 rejected, ~58 fps); host sees the guest's sword slash"
  },
  "not_yet_verified": [
   "hand shapes beyond the viewer's current shapes",
   "throws, large pots, barrels, contention (client logic only)",
-  "separate PCs over the internet",
   "full game relaunch reconnect (only in-game drop/rejoin tested)",
-  "button-only throw gesture writer (throws in tests are forced through a private test game library)"
+  "button-only throw gesture writer (throws in tests are forced through a private test game library)",
+  "two physical PCs over the internet (approximated by the impaired WSL relay test)"
  ],
- "notes": "31 carry denials coincide with parked=31 (pause/transition parking); judged not a presentation failure but kept visible here. The diagnostic SST_ENEMY_PROBE=1 drops the game to ~0.2 fps (45 log lines per frame); it caused the earlier 6 s pose ages and split enemy ownership and must not be enabled for gameplay or sync tests. Under SST_TRACE each unbuffered stderr write to the D: log costs tens to hundreds of ms in the harness (PowerShell-redirected), so per-actor or per-frame trace lines collapse the frame rate; traces must stay batched (one line per second). Patch 0073 buffers stderr (64 KiB, flushed once a second and before faults/exit); before it, each log line cost tens to hundreds of ms in the harness.",
+ "notes": "31 carry denials coincide with parked=31 (pause/transition parking); judged not a presentation failure but kept visible here. The diagnostic SST_ENEMY_PROBE=1 drops the game to ~0.2 fps (45 log lines per frame); it caused the earlier 6 s pose ages and split enemy ownership and must not be enabled for gameplay or sync tests. Under SST_TRACE each unbuffered stderr write to the D: log costs tens to hundreds of ms in the harness (PowerShell-redirected), so per-actor or per-frame trace lines collapse the frame rate; traces must stay batched (one line per second). Patch 0073 buffers stderr (64 KiB, flushed once a second and before faults/exit); before it, each log line cost tens to hundreds of ms in the harness. Harness LEAD raised to 120 frames: with buffered stderr the clients' frame counters reach the harness up to a second late.",
  "raw_logs_and_screenshots": "private, not in this repository"
 }
