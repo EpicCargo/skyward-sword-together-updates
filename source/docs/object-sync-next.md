@@ -237,3 +237,10 @@ Each item names the evidence it still needs. None of them is assumed known.
 - Live (patches 0078/0079, throw_break scenario): the host threw the pot point-blank into the front door;
   it shattered, the host sent BREAK (`[sst-prop] break sent id=119`), and the guest logged `break id=119
   from=1: deleting the local copy`. The guest's hall shows the remaining pots and no stray copy.
+- Live gesture trace (private test library, log-only site patches at main+0xa17aa8 sword gate and
+  main+0xa6be84 carry check): during real button-mode sword attacks (action 109) the gate sees control kind
+  11 at player+0x6404 and only the direction slots 0x63f0/4/8/c = 0x02, never bit 7 of 0x63f1/0x63f9. So
+  button-mode attacks don't use that bit, and while carrying the check at a6be84 never sees a set byte
+  under any tried flick combination. The button-mode throw is decided by a different routine that consumes
+  the direction slots (0x02 sword / 0x04 carry). Real players throw with the game's own controls; the
+  harness forces throws through throwpoke to exercise the sync, which is verified (flight, settle, BREAK).

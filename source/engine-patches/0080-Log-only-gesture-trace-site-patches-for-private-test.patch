@@ -1,0 +1,50 @@
+From bccf194e553775b8946d96bca7799157c68a381b Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 9 Dec 2026 15:41:36 -0500
+Subject: [PATCH] Log-only gesture trace site patches for private test
+ libraries
+
+---
+ tools/patches.py | 26 +++++++++++++++++++++++++-
+ 1 file changed, 25 insertions(+), 1 deletion(-)
+
+diff --git a/tools/patches.py b/tools/patches.py
+index 6f60af6..f9e5c1b 100644
+--- a/tools/patches.py
++++ b/tools/patches.py
+@@ -520,7 +520,31 @@ def _throw_gesture(gen, a):
+ 
+ 
+ # Skyward Sword HD 1.0.0 site patches (gen.py applies these only to the Skyward Sword main module).
+-SKY_PATCHES = {THROW_GESTURE_SITE: _throw_gesture}
++_GESTURE_LOG = ('void *__cdecl __acrt_iob_func(unsigned); int __cdecl fprintf(void *, const char *, ...); '
++                'static unsigned gesture_lines; const uint8_t *g = (const uint8_t *)(uintptr_t)(c->x[0] + 0x63f0); '
++                'unsigned any = 0; for (int i = 0; i < 16; i++) any |= g[i]; '
++                'if (any && gesture_lines < 400) { gesture_lines++; fprintf(__acrt_iob_func(2), '
++                '"[sst-gesture-%s] 63f0: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x '
++                'kind6404=%u g34c=%u\\n", WHICH, g[0],g[1],g[2],g[3],g[4],g[5],g[6],g[7],g[8],g[9],g[10],g[11],g[12],g[13],g[14],g[15], '
++                '*(const uint16_t *)(uintptr_t)(c->x[0] + 0x6404), *(const uint8_t *)(uintptr_t)0x700193234cull); }')
++
++# Test-only gesture trace (private test game libraries): the sword attack gate main+0xa17aa8 reads the same button-mode
++# swing bits (player+0x63f1 / +0x63f9 bit 7) as the carried-object throw check; log them at the moment they are read.
++SWORD_GATE_SITE = 0x7000a17aa8
++
++
++def _sword_gate(gen, a):
++    w = struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
++    assert w & 0x9f00001f == 0x90000009, hex(w)  # adrp x9, #0x1932000
++    return ('{ ' + _GESTURE_LOG.replace('WHICH', '"sword"') + ' c->x[9] = 0x7001932000ull; }'
++            f'  /* {a:#x}: adrp x9 (sword gate gesture trace) */')
++
++
++def _throw_gesture_traced(gen, a):
++    return '{ ' + _GESTURE_LOG.replace('WHICH', '"carry"') + ' } ' + _throw_gesture(gen, a)
++
++
++SKY_PATCHES = {THROW_GESTURE_SITE: _throw_gesture_traced, SWORD_GATE_SITE: _sword_gate}
+ 
+ 
+ # No Guardian Acorns / Pieces of Power (randomizer no-buff-drops, runtime/hle/qol.c): the drop roll main+0x89b960 reads
+-- 
+2.43.0
+

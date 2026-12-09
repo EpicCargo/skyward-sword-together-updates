@@ -1,7 +1,7 @@
 {
   "base_commit": "506a9bc5aead5fc9598bb8f4a521f3b26f8897e8",
-  "engine_tree": "21b8c16a019785d7ed78e53adb549c4eff6e5a71",
-  "engine_patches": 79,
+  "engine_tree": "127c2fbf025a0c1f106dec7ed16337f5c9eb2195",
+  "engine_patches": 80,
   "native_file_sha256": {
     "client/Makefile": "a64e60d756c44449524c3e79121f32877582ce4dc037c1b3f8f00f8d400cfcb8",
     "client/src/sst_animation.c": "a0e2799fa417033c65f7d05652e7f4f48e571d9b63b2842f27291f6c92b6fe8c",
@@ -233,6 +233,7 @@
     "engine-patches/0077-Stream-and-present-in-flight-THROW-samples-for-carri.patch": "39595b9f3cc17a46077369f0d7ac6987801bcaed72eec8b99cc17b1e1d49e894",
     "engine-patches/0078-Send-BREAK-when-a-released-object-shatters-delete-th.patch": "8f24fd4ce77522e7f6ceb49a093d18eaa6e42eeca39827cf8b2860dac3674143",
     "engine-patches/0079-Send-BREAK-also-when-a-held-object-shatters-before-i.patch": "b4b493d5fe732917013a246df50891a926750972626f577b3807e912cef9b6d0",
+    "engine-patches/0080-Log-only-gesture-trace-site-patches-for-private-test.patch": "7c26391faa289ee6798628d4843a6656fe0826dfbed824bda71e8e96a278a3e8",
     "engine/runtime/cpu.h": "0e601f6c37ac49ec3b7c7f2f76327f5089e6a58795dffb9f7b2f00cc3e10fe15",
     "engine/runtime/dispatch.c": "26b6215098f157b86e1c2a903a936848f7734521bf64b4c045043c9c7c9097ad",
     "engine/runtime/fnprof.c": "00ac0607ccc8c9b4b914a06d358a01658531b3faff18c693b929aa7cb3ecaf97",
