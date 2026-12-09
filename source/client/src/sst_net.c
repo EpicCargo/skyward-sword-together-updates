@@ -43,6 +43,7 @@ static SstSocket sock = SST_INVALID_SOCKET;
 static SstSocket udp_sock = SST_INVALID_SOCKET;
 static uint8_t udp_token[16];
 static uint32_t udp_tx_seq, udp_rx_seq, udp_ack_seq, udp_cookie, udp_scene, udp_probe;
+static unsigned udp_drop_mine, udp_drop_peer, udp_drop_epoch, udp_drop_area; // diagnostics (SST_TRACE)
 static uint64_t udp_ack_at, udp_probe_at;
 static uint64_t udp_probe_times[4];
 static bool udp_offered, udp_active, udp_probe_pending;
@@ -806,14 +807,14 @@ static void udp_read(void) {
                 if (getenv("SST_TRACE")) fprintf(stderr,"[sst] Movement transport: UDP\n");
             }
             Buf confirm={0}; put32(&confirm,nonce); queue_frame(SST_UDP_READY,&confirm); udp_received++;
-        } else if ((type==T_POSE || type==T_MOTION) && size>=10 && udp_scene &&
-                   sst_udp_u32(body+6)==udp_scene) {
+        } else if ((type==T_POSE || type==T_MOTION) && size>=10) {
             uint16_t from=body[0]|(uint16_t)body[1]<<8;
             SstPlayer *p=player(from,false);
-            if (p && p->udp_scene==sst_udp_u32(body+2) && p->udp_scene &&
-                sst_world_same_area(&my_scene,&p->scene)) {
-                udp_rx_seq=sst_udp_u32(b+20); udp_received++; deliver=true;
-            }
+            if (!udp_scene || sst_udp_u32(body+6)!=udp_scene) udp_drop_mine++;
+            else if (!p) udp_drop_peer++;
+            else if (!p->udp_scene || p->udp_scene!=sst_udp_u32(body+2)) udp_drop_epoch++;
+            else if (!sst_world_same_area(&my_scene,&p->scene)) udp_drop_area++;
+            else { udp_rx_seq=sst_udp_u32(b+20); udp_received++; deliver=true; }
         }
         if (deliver) {
             // Reuse the bounded parsers with their normal source-ID prefix.
@@ -1366,13 +1367,14 @@ uint16_t sst_net_motion_owner(const SstScene *scene, bool eligible) {
     static uint64_t traced;
     if (getenv("SST_TRACE") && now_ms - traced >= 2000) {
         traced = now_ms;
-        fprintf(stderr, "[sst-motion-elect] me=%u eligible=%d owner=%u team='%s' area=%s/%u/%u\n", my_id, eligible, owner,
-                cfg.team, scene ? scene->stage : "-", scene ? scene->room : 0, scene ? scene->layer : 0);
+        fprintf(stderr, "[sst-motion-elect] me=%u eligible=%d owner=%u team='%s' area=%s/%u/%u udp_active=%d my_epoch=%u rx=%u drop mine=%u peer=%u epoch=%u area=%u\n",
+                my_id, eligible, owner, cfg.team, scene ? scene->stage : "-", scene ? scene->room : 0, scene ? scene->layer : 0,
+                udp_active, udp_scene, udp_received, udp_drop_mine, udp_drop_peer, udp_drop_epoch, udp_drop_area);
         for (int i = 0; i < SST_MAX_PLAYERS; i++) {
             const SstPlayer *q = &players[i];
             if (!q->active || !q->id || q->id == my_id) continue;
-            fprintf(stderr, "[sst-motion-elect]  peer=%u team='%s' area=%s/%u/%u has_pose=%d flags=0x%02x health=%u age=%lld\n",
-                    q->id, q->team, q->scene.stage, q->scene.room, q->scene.layer, q->has_pose, q->pose.equip_flags,
+            fprintf(stderr, "[sst-motion-elect]  peer=%u team='%s' area=%s/%u/%u epoch=%u has_pose=%d flags=0x%02x health=%u age=%lld\n",
+                    q->id, q->team, q->scene.stage, q->scene.room, q->scene.layer, q->udp_scene, q->has_pose, q->pose.equip_flags,
                     q->pose.health, q->has_pose ? (long long)(now_ms - q->pose_time_ms) : -1LL);
         }
     }
