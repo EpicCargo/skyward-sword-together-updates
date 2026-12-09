@@ -254,6 +254,10 @@ int sst_rig_model_class(int i) { return i >= 0 && i < (int)SST_RIG_MODELS ? mode
 static struct {
     _Atomic uint64_t solved, solve_failed, packets, received, rejected, prepared, uniform_ok, uniform_denied, solve_reused;
 } stats;
+// Rigid-solve residual (model units) still streamed: sword swings scale/stretch body bones and
+// fit to ~4-5 units; rejecting them froze peers on the idle pose. Body class only: hand models share
+// palette sizes and still need the strict 2.0 residual to pick the right model.
+#define SST_RIG_SOLVE_MAX_ERROR 8.0f
 #define STAT(field) atomic_fetch_add_explicit(&stats.field, 1, memory_order_relaxed)
 #define STAT_LOAD(field) atomic_load_explicit(&stats.field, memory_order_relaxed)
 SstRigStats sst_rig_stats(void) {
@@ -542,7 +546,7 @@ void sst_rig_local_draw(uint16_t mesh, const SstPose *local, const float view[12
         static float normals[SST_RIG_PALETTE][12];
         // One solve also yields the rebuilt palette (association evidence), instead of rebuilding it twice.
         if (!sst_skeleton_solve_palettes(&models[i], (const float (*)[12])canonical, count, building.joints[cls], &error,
-                                         solved[i], normals, SST_RIG_PALETTE) || error > 2.0f) {
+                                         solved[i], normals, SST_RIG_PALETTE) || error > (cls == SST_RIG_BODY ? SST_RIG_SOLVE_MAX_ERROR : 2.0f)) {
             reuse[i].valid = false;
             STAT(solve_failed);
             {   // diagnostics: which model fails and how badly (rate limited)
