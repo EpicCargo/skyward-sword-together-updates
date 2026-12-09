@@ -1,0 +1,26 @@
+From 9e4cadc76f65898280e5873c68e8632027fc5ccd Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 9 Dec 2026 10:31:53 -0500
+Subject: [PATCH] Trace enemy motion actor positions (SST_TRACE)
+
+---
+ runtime/hle/sst_world.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index 05571a9..6008454 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -1881,6 +1881,9 @@ static void movement(const SstLocal *l, uint32_t load, uint64_t now) {
+         memcpy(here, (void *)(uintptr_t)(a->address + 0x144), sizeof here);
+         memcpy(facing, (void *)(uintptr_t)(a->address + 0x13c), sizeof facing);
+         sst_motion_observe_at(&motion, a->key, a->instance, a->profile, here, facing);
++        if (ENV("SST_TRACE") && now - motion_last_trace >= 1000)   // positions for test harness navigation
++            LOG("[sst-motion-actor] key=%llx profile=0x%x pos=%.0f,%.0f,%.0f\n", (unsigned long long)a->key,
++                (unsigned)a->profile, here[0], here[1], here[2]);
+         if (send) {
+             SstEnemyMotion m = {.scene = l->scene, .key = a->key, .profile = a->profile,
+                                 .sequence = ++motion_sequence};
+-- 
+2.43.0
+
