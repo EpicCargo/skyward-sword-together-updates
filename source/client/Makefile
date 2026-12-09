@@ -186,6 +186,7 @@ test: $(B)/prop_roster_test $(B)/origin_test $(B)/geometry_only_test $(B)/phase_
 	./$(B)/anim_net_test
 	./$(B)/anim_host_test
 	node tests/relay_anim_test.js
+	node tests/relay_parity_test.js $(B)/host_fixture
 	./$(B)/probe_tracks_test
 	python3 -c 'import subprocess,tempfile; d=tempfile.TemporaryDirectory(prefix="sst-probe-"); subprocess.run(["./$(B)/pose_probe_test",d.name],check=True); d.cleanup()'
 	./$(B)/carry_transport_test
@@ -381,3 +382,8 @@ test: $(B)/skel_host_test
 
 $(B)/skel_host_test: tests/skel_host_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ tests/skel_host_test.c $(LIB) $(LDLIBS)
+
+# Relay parity: the same scripted frames against the built-in host (host_fixture) and server/relay.js;
+# receivers must get identical optional 0x12/0x32/0x34/0x35/0x36 frames.
+relay-parity-test: $(B)/host_fixture
+	node tests/relay_parity_test.js $(B)/host_fixture

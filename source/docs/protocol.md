@@ -806,7 +806,7 @@ The built-in host prepends authenticated senderID u16. No addresses, native acto
 instances, models, assets, saves or scene journals travel in these packets.
 
 Both peers and the built-in host need props58 or newer. Older optional-message
-handlers ignore it; the separate Node relay has not gained vase support. The
+handlers ignore it; the Node relay applies the same gates and arbitration (see 0x36). The
 host requires fresh, living, same-area/team poses outside boss/event states.
 Carry and placement have separate bounded rate/queue allowances. Receivers
 validate finite orthonormal matrices, positions, sequence, presence generation
@@ -895,6 +895,13 @@ holder's SCENE change or disconnect releases its holds. Older hosts ignore
 existing allowances: THROW counts against the 30/s carry allowance, BREAK and
 DROP against the 16/s placement allowance. See `object-sync-next.md` for the
 native hooks that are still missing.
+
+`server/relay.js` ports the host's 0x32/0x34/0x36 validation, gates, rates and
+arbiter per relay room, keyed by team. One difference is deliberate: the relay
+ignores a malformed 0x32/0x34 instead of closing the sender.
+`client/tests/relay_parity_test.js` runs the same frame scripts against the
+built-in host and the relay. It requires byte-identical delivery of 0x12,
+0x32, 0x34, 0x35 and 0x36.
 
 ## Experimental small-carry pose context (not delivered in render65)
 

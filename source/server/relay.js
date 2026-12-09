@@ -18,7 +18,8 @@ const containerScenes = new Set(require('./reward-catalogue.json').filter(([i]) 
 const MAX_FRAME = 65536;
 const T = {
   HELLO: 0x01, WELCOME: 0x02, PLAYER_JOIN: 0x03, PLAYER_LEAVE: 0x04, ERROR: 0x05, PING: 0x06, PONG: 0x07,
-  SCENE: 0x10, POSE: 0x11, SKEL: 0x12, FLAG: 0x20, WORLD_REQUEST: 0x21, RESYNC: 0x22, CHEST: 0x23, WORLD_DONE: 0x24, ENEMY: 0x30, MOTION: 0x31, ANIM: 0x35,
+  SCENE: 0x10, POSE: 0x11, SKEL: 0x12, FLAG: 0x20, WORLD_REQUEST: 0x21, RESYNC: 0x22, CHEST: 0x23, WORLD_DONE: 0x24, ENEMY: 0x30, MOTION: 0x31,
+  PROP: 0x32, PROPS_ALL: 0x34, ANIM: 0x35, PROP_EVENT: 0x36,
 };
 const regularEnemies = new Set([
   0x14f, 0x156, 0x158, 0x15a, 0x15c, 0x15f, 0x162, 0x163, 0x164, 0x166,
@@ -30,6 +31,196 @@ function sameArea(a, b) { return a.stage === b.stage && a.room === b.room && a.l
 function motionEligible(p) {
   return p.pose?.length === 36 && Date.now() - p.poseTime <= 1500 &&
     (p.pose[34] & 0xe0) === 0x20 && p.pose.readUInt16LE(30) > 0;
+}
+
+const bossStage = s => s[0] === 'B' || s === 'F403' || s === 'F406';
+// Mirrors sst_enemy_anim.c stage_ok: 1..7 identifier bytes, D/F prefix, no boss arenas.
+function animStageOk(s) { return /^[DF][A-Za-z0-9_]{0,6}$/.test(s) && !bossStage(s); }
+
+// ---- optional carried objects 0x32/0x34 and lifecycle 0x36: a port of client/src/sst_props.c
+// (codec, validation, host arbitration) and the sst_host.c gates. Malformed or ineligible frames
+// are ignored here, never fatal (the built-in host closes on a malformed 0x32/0x34).
+const PROP = { PROFILE: 0x1f0, BIG: 0x1f1, BARREL: 0x209, FRESH_MS: 1500, WIRE_MAX: 110, EVENT_WIRE_MAX: 122,
+  CONTEST_MS: 250, REVOKE_MS: 250, HOLDS: 128, CARRY: 1, PLACE: 2, THROW: 3, BREAK: 4, DROP: 5, REVOKE: 6 };
+const f32 = Math.fround;
+function propStageLength(s) { return /^[A-Za-z0-9_]{1,7}$/.test(s) ? s.length : 0; }
+function propProfileAllowed(profile, params) {
+  if (profile === PROP.PROFILE || profile === PROP.BIG) return true;
+  const type = params & 15;
+  return profile === PROP.BARREL && (type === 0 || type === 15) && ((params >>> 6) & 3) >= 2;
+}
+function propKeyEqual(a, b) {
+  return a.placed === b.placed && a.profile === b.profile && a.params === b.params && a.room === b.room && a.layer === b.layer;
+}
+const propBounded = v => Number.isFinite(v) && Math.abs(v) <= 1000000;
+// shape_valid with single-precision intermediates, exactly as the C host computes them.
+function propShapeValid(p, reach) {
+  if (!propStageLength(p.scene.stage) || !propProfileAllowed(p.key.profile, p.key.params) || p.key.placed === 0xffff ||
+    p.key.layer !== p.scene.layer || (p.key.room !== p.scene.room && p.key.room !== 0xff)) return false;
+  const m = p.matrix;
+  let source = 0, matrix = 0;
+  for (let i = 0; i < 3; i++) {
+    if (!propBounded(p.origin[i]) || !propBounded(p.pos[i]) || !propBounded(m[i * 4 + 3])) return false;
+    let d = f32(p.pos[i] - p.origin[i]); source = f32(source + f32(d * d));
+    d = f32(p.pos[i] - m[i * 4 + 3]); matrix = f32(matrix + f32(d * d));
+    let norm = 0;
+    for (let j = 0; j < 3; j++) {
+      const v = m[i * 4 + j];
+      if (!Number.isFinite(v)) return false;
+      norm = f32(norm + f32(v * v));
+    }
+    if (!Number.isFinite(norm) || Math.abs(f32(norm - 1)) > f32(0.05)) return false;
+    for (let j = 0; j < i; j++) {
+      let dot = 0;
+      for (let k = 0; k < 3; k++) dot = f32(dot + f32(m[i * 4 + k] * m[j * 4 + k]));
+      if (Math.abs(dot) > f32(0.05)) return false;
+    }
+  }
+  const det = f32(f32(f32(m[0] * f32(f32(m[5] * m[10]) - f32(m[6] * m[9]))) -
+    f32(m[1] * f32(f32(m[4] * m[10]) - f32(m[6] * m[8])))) + f32(m[2] * f32(f32(m[4] * m[9]) - f32(m[5] * m[8]))));
+  return Number.isFinite(det) && Math.abs(f32(det - 1)) <= f32(0.1) && matrix <= 128 * 128 &&
+    (reach < 0 || source <= reach * reach);
+}
+function propValid(p) { // sst_prop_valid: legacy CARRY/PLACE
+  return (p.phase === PROP.CARRY || p.phase === PROP.PLACE) && propShapeValid(p, p.phase === PROP.CARRY ? 512 : -1);
+}
+function propEventValid(p) { // sst_prop_event_valid: THROW/BREAK/DROP/REVOKE plus host PLACE
+  if (![PROP.THROW, PROP.BREAK, PROP.DROP, PROP.REVOKE, PROP.PLACE].includes(p.phase) ||
+    !propProfileAllowed(p.key.profile, p.key.params) ||
+    (p.phase !== PROP.THROW && p.velocity.some(v => v !== 0)) ||
+    (p.phase !== PROP.REVOKE && p.holder) || (p.phase === PROP.REVOKE && !p.holder)) return false;
+  if (p.phase === PROP.THROW) {
+    let speed = 0;
+    for (const v of p.velocity) { if (!Number.isFinite(v)) return false; speed = f32(speed + f32(v * v)); }
+    if (!Number.isFinite(speed) || speed > 3000 * 3000) return false;
+    return propShapeValid(p, 3000);
+  }
+  return propShapeValid(p, -1);
+}
+// Decodes a 0x32/0x34 body (event=false) or a 0x36 body (event=true); null when invalid.
+// `base` keeps the 103+n byte common body so host-originated REVOKE/snapshots re-encode exactly.
+function propDecode(b, event) {
+  if (b.length < 104 || b.length > (event ? PROP.EVENT_WIRE_MAX : PROP.WIRE_MAX)) return null;
+  const n = b[0];
+  if (!n || n > 7 || b.length < 103 + n) return null;
+  for (let i = 1; i <= n; i++) if (!b[i]) return null;
+  const o = 1 + n, phase = b[o + 17];
+  const tail = event ? (phase === PROP.THROW ? 12 : phase === PROP.REVOKE ? 2 : 0) : 0;
+  if (b.length !== 103 + n + tail) return null;
+  const p = {
+    scene: { stage: b.toString('latin1', 1, o), room: b[o], layer: b[o + 1] },
+    key: { placed: b.readUInt16LE(o + 3), profile: b.readUInt16LE(o + 5), params: b.readUInt32LE(o + 7), room: b[o + 11], layer: b[o + 12] },
+    sequence: b.readUInt32LE(o + 13), phase, poseTick: b.readUInt32LE(o + 18),
+    origin: [0, 1, 2].map(i => b.readFloatLE(o + 22 + 4 * i)),
+    matrix: Array.from({ length: 12 }, (_, i) => b.readFloatLE(o + 36 + 4 * i)),
+    pos: [0, 1, 2].map(i => b.readFloatLE(o + 84 + 4 * i)),
+    velocity: [0, 0, 0], holder: 0, base: Buffer.from(b.subarray(0, 103 + n)),
+  };
+  if (tail === 12) p.velocity = [0, 1, 2].map(i => b.readFloatLE(103 + n + 4 * i));
+  if (tail === 2) p.holder = b.readUInt16LE(103 + n);
+  return (event ? propEventValid(p) : propValid(p)) ? p : null;
+}
+// sst_prop_event_encode of a host-originated event: common body with the phase patched;
+// REVOKE appends the winning holder. These phases never carry a velocity tail.
+function propEventBody(p, phase, holder = 0) {
+  const b = Buffer.from(p.base);
+  b[b[0] + 18] = phase;
+  return phase === PROP.REVOKE ? Buffer.concat([b, u16(holder)]) : b;
+}
+function propArea(scene) { // normal_area: entrance and invalid stages are not area identity
+  return propStageLength(scene.stage) ? { stage: scene.stage, room: scene.room, layer: scene.layer } : { stage: '', room: 0, layer: 0 };
+}
+const propFresh = (at, now) => now >= at && now - at <= PROP.FRESH_MS;
+const propHeld = phase => phase === PROP.CARRY || phase === PROP.THROW;
+// Host arbitration (sst_prop_arbiter_*): one holder per team/area/key in a fixed 128-slot table,
+// first free slot reused, fail-open when full. Slot order is the snapshot order.
+function createPropArbiter() {
+  const holds = Array.from({ length: PROP.HOLDS }, () => ({ used: false }));
+  const clear = h => { for (const k of Object.keys(h)) delete h[k]; h.used = false; };
+  function find(team, area, key) {
+    let empty = null;
+    for (const h of holds) {
+      if (!h.used) { if (!empty) empty = h; continue; }
+      if (h.team === team && sameArea(h.scene, area) && propKeyEqual(h.key, key)) return { h, empty };
+    }
+    return { h: null, empty };
+  }
+  function fill(h, team, area, key) {
+    clear(h);
+    Object.assign(h, { used: true, broken: false, hasSettled: false, team, scene: area, key, holder: 0, revoked: 0, placer: 0,
+      acquiredMs: 0, lastMs: 0, revokedMs: 0, last: null, settled: null });
+    return h;
+  }
+  function arbitrate(team, from, p, now) {
+    const v = { forward: false, revokeTo: 0, revoke: null };
+    if (!from || p.phase === PROP.REVOKE) return v;
+    const area = propArea(p.scene);
+    let { h, empty } = find(team, area, p.key);
+    if (h && h.broken) return v; // destroyed: drop duplicates and stale streams
+    const active = !!(h && h.holder && propFresh(h.lastMs, now));
+    if (propHeld(p.phase)) {
+      if (active && h.holder !== from) {
+        const q = h.holder;
+        if (p.phase === PROP.CARRY && h.last.phase === PROP.CARRY && from < q &&
+          now >= h.acquiredMs && now - h.acquiredMs <= PROP.CONTEST_MS) {
+          // Near-simultaneous lift: lowest ID wins, exactly as receivers resolve it.
+          v.revokeTo = q; v.revoke = propEventBody(h.last, PROP.REVOKE, from);
+          h.holder = from; h.last = p; h.lastMs = now; h.revoked = 0;
+          v.forward = true;
+          return v;
+        }
+        if (h.revoked !== from || now < h.revokedMs || now - h.revokedMs >= PROP.REVOKE_MS) {
+          v.revokeTo = from; v.revoke = propEventBody(p, PROP.REVOKE, q);
+          h.revoked = from; h.revokedMs = now;
+        }
+        return v; // suppressed: other players only ever see the winner
+      }
+      if (!h) {
+        if (!empty) { v.forward = true; return v; } // fail open when the table is full
+        h = fill(empty, team, area, p.key);
+      }
+      if (!active) { h.acquiredMs = now; h.revoked = 0; }
+      h.holder = from; h.last = p; h.lastMs = now;
+      v.forward = true;
+      return v;
+    }
+    // PLACE / DROP / BREAK
+    if (active && h.holder !== from) return v;
+    const wasHolder = !!(h && h.holder === from);
+    if (h) h.holder = 0;
+    if (p.phase === PROP.PLACE || p.phase === PROP.BREAK) {
+      if (!h) {
+        if (!empty) { v.forward = true; return v; }
+        h = fill(empty, team, area, p.key);
+      }
+      // A bystander's older resting place must not replace the last holder's placement.
+      if (p.phase === PROP.PLACE && h.hasSettled && !wasHolder && h.placer !== from) { v.forward = true; return v; }
+      h.placer = from; h.settled = p; h.hasSettled = true;
+      if (p.phase === PROP.BREAK) h.broken = true;
+    } else if (h && !h.hasSettled) clear(h); // DROP: object back at its native home
+    v.forward = true;
+    return v;
+  }
+  function release(id) {
+    if (!id) return;
+    for (const h of holds) {
+      if (!h.used) continue;
+      if (h.holder === id) h.holder = 0;
+      if (h.revoked === id) h.revoked = 0;
+      if (!h.holder && !h.hasSettled) clear(h);
+    }
+  }
+  function prune(seats) { // [{team, scene}]; native objects respawn once an area is empty
+    for (const h of holds)
+      if (h.used && !seats.some(s => s.team === h.team && sameArea(h.scene, propArea(s.scene)))) clear(h);
+  }
+  function snapshots(team, scene) {
+    if (!propStageLength(scene.stage)) return [];
+    const area = propArea(scene);
+    return holds.filter(h => h.used && h.hasSettled && h.team === team && sameArea(h.scene, area))
+      .map(h => propEventBody(h.settled, h.settled.phase));
+  }
+  return { arbitrate, release, prune, snapshots };
 }
 
 // ---- encoding helpers
@@ -63,7 +254,7 @@ function createRelay({ log = () => {} } = {}) {
 
   function room(name) {
     let r = rooms.get(name);
-    if (!r) rooms.set(name, (r = { players: new Map(), teams: new Map(), chests: new Map() }));
+    if (!r) rooms.set(name, (r = { players: new Map(), teams: new Map(), chests: new Map(), props: createPropArbiter() }));
     return r;
   }
   function teamCache(p) {
@@ -80,6 +271,34 @@ function createRelay({ log = () => {} } = {}) {
   function send(p, buf) { if (p.sock && !p.sock.destroyed) p.sock.write(buf); }
   function others(p) { return [...room(p.room).players.values()].filter(o => o !== p && o.sock); }
   function forwarded(type, p, body) { return frame(type, u16(p.id), body); }
+  // ---- optional object events, gated like sst_host.c (prop_eligible, prop_rate, prop_relay)
+  function propPrune(r) {
+    r.props.prune([...r.players.values()].filter(o => o.sock && o.scene.stage).map(o => ({ team: o.team, scene: o.scene })));
+  }
+  function propEligible(p, prop, now) {
+    if (!p.pose || p.pose.length !== 36 || now < p.poseTime || now - p.poseTime > PROP.FRESH_MS) return false;
+    for (const off of [4, 8, 12, 24]) { const v = p.pose.readFloatLE(off); if (!Number.isFinite(v) || Math.abs(v) > 1000000) return false; }
+    const ticks = (p.pose.readUInt32LE(0) - prop.poseTick) | 0;
+    return p.pose.readUInt16LE(30) > 0 && !(p.pose[34] & 0xc0) && ticks >= -45 && ticks <= 45 &&
+      sameArea(p.scene, prop.scene) && !bossStage(prop.scene.stage);
+  }
+  function propRate(p, phase, now) { // THROW shares the 30/s carry allowance, BREAK/DROP the 16/s placement one
+    if (!p.propRate || now < p.propRate.at || now - p.propRate.at >= 1000) p.propRate = { at: now, carries: 0, places: 0 };
+    const place = phase === PROP.PLACE, limit = place ? 16 : 30;
+    if ((place ? p.propRate.places : p.propRate.carries) >= limit) return false;
+    if (place) p.propRate.places++; else p.propRate.carries++;
+    return true;
+  }
+  function propRelay(p, type, prop, body, now) {
+    const r = room(p.room);
+    const v = r.props.arbitrate(p.team, p.id, prop, now);
+    if (v.revoke) { // host-originated (sender 0) REVOKE to the losing contender
+      const loser = r.players.get(v.revokeTo);
+      if (loser && loser.sock) send(loser, forwarded(T.PROP_EVENT, { id: 0 }, v.revoke));
+    }
+    // Reliable live event, team and exact area; never enters the flag/chest/world caches.
+    if (v.forward) for (const o of others(p)) if (o.team === p.team && sameArea(o.scene, p.scene)) send(o, forwarded(type, p, body));
+  }
 
   function onHello(sock, r) {
     const proto = r.u16();
@@ -118,6 +337,8 @@ function createRelay({ log = () => {} } = {}) {
     r.players.delete(p.id);
     sessions.delete(p.session);
     for (const o of r.players.values()) send(o, frame(T.PLAYER_LEAVE, u16(p.id)));
+    r.props.release(p.id);
+    propPrune(r);
     log(`leave #${p.id} ${p.name}`);
   }
 
@@ -134,7 +355,15 @@ function createRelay({ log = () => {} } = {}) {
       case T.SCENE: {
         p.scene = { stage: r.str(), room: r.u8(), layer: r.u8(), entrance: r.u8() };
         p.pose = null;
+        p.propRate = null;
         for (const o of others(p)) send(o, forwarded(T.SCENE, p, body));
+        // A holder's objects stay behind in the area it left; an arrival learns the settled
+        // placements and tombstones (sender 0) that other occupants still see.
+        const here = room(p.room);
+        here.props.release(p.id);
+        propPrune(here);
+        if (!bossStage(p.scene.stage))
+          for (const snap of here.props.snapshots(p.team, p.scene)) send(p, forwarded(T.PROP_EVENT, { id: 0 }, snap));
         break;
       }
       case T.POSE:
@@ -232,15 +461,36 @@ function createRelay({ log = () => {} } = {}) {
         if (n < 1 || n > 7 || body.length !== 1 + n + 2 + 37) break;
         const area = { stage: body.subarray(1, 1 + n).toString('latin1'), room: body[1 + n], layer: body[2 + n] };
         const data = body.subarray(3 + n), profile = data.readUInt16LE(12);
+        // sst_anim_decode/sst_anim_valid, then the host's area and owner gates.
         if (!regularEnemies.has(profile) || data.readUInt16LE(2) !== profile || data.readUInt16LE(0) === 0xffff ||
-          !/^[DF][A-Za-z0-9_]{1,6}$/.test(area.stage) || ['F403', 'F406'].includes(area.stage) || data[24] > 4 ||
-          !sameArea(p.scene, area) || !motionEligible(p)) break;
+          !animStageOk(area.stage) || data[24] > 4 || !sameArea(p.scene, area) || !motionEligible(p)) break;
+        const clip = data.readUInt32LE(19);
         const frameAt = data.readFloatLE(25), length = data.readFloatLE(29), speed = data.readFloatLE(33);
-        if (![frameAt, length, speed].every(Number.isFinite) || Math.abs(speed) > 600 || length < 0 || length > 65536 ||
-          frameAt < 0 || frameAt > length) break;
+        if (![frameAt, length, speed].every(Number.isFinite) || Math.abs(speed) > 600) break;
+        // clip 0 means unknown: frame, length and speed must all be zero.
+        if (clip ? !(length > 0 && length <= 65536 && frameAt >= 0 && frameAt <= length)
+          : frameAt !== 0 || length !== 0 || speed !== 0) break;
         if (others(p).some(o => o.team === p.team && o.id < p.id && sameArea(o.scene, area) && motionEligible(o))) break;
-        for (const o of others(p)) if (o.team === p.team && sameArea(o.scene, area) && o.sock.writableLength < 32768)
+        // Host parity: dropped once the receiver's backlog reaches TX_MAX / 2 (64 KiB).
+        for (const o of others(p)) if (o.team === p.team && sameArea(o.scene, area) && o.sock.writableLength < 65536)
           send(o, forwarded(T.ANIM, p, body));
+        break;
+      }
+      case T.PROP:
+      case T.PROPS_ALL: { // optional carried objects; malformed bodies are ignored, never fatal
+        const prop = propDecode(body, false);
+        if (!prop || (type === T.PROP && prop.key.profile !== PROP.PROFILE)) break;
+        const now = Date.now();
+        if (propEligible(p, prop, now) && propRate(p, prop.phase, now)) propRelay(p, type, prop, body, now);
+        break;
+      }
+      case T.PROP_EVENT: { // optional object lifecycle; malformed bodies are ignored like unknown types
+        const prop = propDecode(body, true);
+        // PLACE/REVOKE on 0x36 are host-originated only; a peer cannot forge them.
+        if (!prop || ![PROP.THROW, PROP.BREAK, PROP.DROP].includes(prop.phase)) break;
+        const now = Date.now();
+        if (propEligible(p, prop, now) && propRate(p, prop.phase === PROP.THROW ? PROP.CARRY : PROP.PLACE, now))
+          propRelay(p, T.PROP_EVENT, prop, body, now);
         break;
       }
       default: break;  // unknown types are ignored, so newer clients can add optional messages
