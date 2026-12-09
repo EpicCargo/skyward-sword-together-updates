@@ -107,6 +107,14 @@ void sst_anim_sender_begin(SstAnimSender *s, const SstScene *scene, uint32_t loa
         memset(s, 0, sizeof *s); s->scene = *scene; s->load = load;
     }
 }
+void sst_anim_sender_pause(SstAnimSender *s) {
+    if (!s) return;
+    for (unsigned i = 0; i < SST_ENEMIES; i++) {
+        SstAnimSource *a = &s->actors[i];
+        a->has_prev = a->has_speed = a->speed_pending = false;
+        a->speed = 0; a->prev_ms = a->sent_ms = 0; a->prev = (SstAnimNative){0};
+    }
+}
 static SstAnimSource *source(SstAnimSender *s, uint64_t key, uint32_t instance, uint16_t profile) {
     SstAnimSource *slot = NULL;
     for (unsigned i = 0; i < SST_ENEMIES; i++) {
@@ -278,4 +286,57 @@ SstAnimCommand sst_anim_steer(SstAnimState *s, uint64_t key, uint32_t instance,
         return clip_command(s, a, native, now, c);
     }
     return c;
+}
+
+// ---- Engine bridge helpers -----------------------------------------------------------------
+// Bokoblin (E_BC 0x17E), SSHD 1.0.0, confirmed by the 0060 probe and the recompiled code:
+// initializeState_Standby calls AnmMdlWrapper::setAnm on actor+0x470; the state manager's
+// mpOwner (+0x20) is at actor+0x1918 and mpStateID (+0x60) at actor+0x1958.
+static const SstAnimLayout layouts[] = {
+    {0x17e, 0x470, 0x1958, 0x1918, "dAcEbc_c"},
+};
+const SstAnimLayout *sst_anim_layout(uint16_t profile) {
+    for (unsigned i = 0; i < sizeof layouts / sizeof layouts[0]; i++)
+        if (layouts[i].profile == profile) return &layouts[i];
+    return NULL;
+}
+static bool ident(const char *s, size_t n) {
+    if (!n) return false;
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
+    }
+    return true;
+}
+bool sst_anim_state_name_ok(const char *name, const char *cls) {
+    if (!name || !cls) return false;
+    static const char sep[] = "::StateID_";
+    size_t c = strnlen(cls, 64), n = strnlen(name, 96), s = sizeof sep - 1;
+    if (c >= 64 || n >= 96 || !ident(cls, c) || n <= c + s || memcmp(name, cls, c) || memcmp(name + c, sep, s))
+        return false;
+    return ident(name + c + s, n - c - s);
+}
+#define CLIP_SPAN 0x40000000ull // a resource archive is far smaller; larger offsets are not provable
+uint32_t sst_anim_clip_ref(uint64_t chr0, uint64_t anm_file, uint64_t mdl_file) {
+    if (anm_file && chr0 > anm_file && chr0 - anm_file < CLIP_SPAN) return (uint32_t)(chr0 - anm_file);
+    if (mdl_file && chr0 > mdl_file && chr0 - mdl_file < CLIP_SPAN) return 0x80000000u | (uint32_t)(chr0 - mdl_file);
+    return 0;
+}
+bool sst_anim_policy_parse(const char *t, SstAnimPolicy *out) {
+    SstAnimPolicy p;
+    if (!t || !*t || !strcmp(t, "frames")) p = SST_ANIM_POLICY_FRAMES;
+    else if (!strcmp(t, "clips")) p = SST_ANIM_POLICY_CLIPS;
+    else if (!strcmp(t, "states")) p = SST_ANIM_POLICY_STATES;
+    else return false;
+    if (out) *out = p;
+    return true;
+}
+bool sst_anim_frame_to_write(const SstAnimCommand *c, const SstAnimNative *n, float *out) {
+    if (!c || !n || !out || (c->action != SST_ANIM_NUDGE && c->action != SST_ANIM_SET_FRAME) ||
+        !sst_anim_native_valid(n) || !n->clip || c->clip != n->clip || c->mode != n->mode ||
+        !isfinite(c->frame) || !(n->length > 0)) return false;
+    float f = wrap_or_clamp(c->frame, n->length, n->mode);
+    if (!isfinite(f) || f < 0 || f > n->length) return false;
+    *out = f;
+    return true;
 }

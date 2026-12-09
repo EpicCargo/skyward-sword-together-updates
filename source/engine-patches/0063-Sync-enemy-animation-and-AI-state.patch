@@ -1,0 +1,271 @@
+From 91580e586fef6ff521de428f8fd66e11023681d1 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 9 Dec 2026 05:06:16 -0500
+Subject: [PATCH] Sync enemy animation and AI state
+
+ENEMY_ANIM 0x35 engine bridge behind SST_ENEMY_ANIM=1 (default off), Bokoblin 0x17E only via the client layout table. The owner reads the AI state ID (actor+0x1958, validated in the image by name) and the body animation (AnmMdlWrapper at actor+0x470, anmChr_c record +0x58, AnmObjChrRes frame +0x28 and CHR0 +0x40, all vtable-checked) and streams it. Followers re-phase the same clip through native AnmMdlWrapper::setFrame (0x7000013a8c) after re-validating every pointer; clip forcing and state changes are dry-run logs only. SST_ENEMY_ANIM_POLICY=frames|clips|states, SST_ENEMY_ANIM_DRYRUN=1.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/hle/sst_world.c | 224 +++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 222 insertions(+), 2 deletions(-)
+
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index c8cf496..05571a9 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -4,6 +4,7 @@
+ #include "../sst/sst_world.h"
+ #include "../sst/sst_backup.h"
+ #include "../sst/sst_enemy_motion.h"
++#include "../sst/sst_enemy_anim.h"
+ #include "../sst/sst_scene_history.h"
+ #include <ctype.h>
+ #include <math.h>
+@@ -2213,6 +2214,219 @@ static void follow_frame(uint64_t now) {
+     }
+ }
+ 
++// ---- ENEMY_ANIM 0x35 engine bridge (SST_ENEMY_ANIM=1, docs/enemy-animation-sync.md) ----------
++// SSHD 1.0.0 native addresses, identified from the recompiled main image (see the doc):
++//   d3d::AnmMdlWrapper vtables (and AnmMdlWrapper2, which only overrides setAnm). Slot +0x18 is
++//   setFrame(f32) = mdlAnmChr::setFrame (mAnm.setFrameOnly: AnmObj::SetFrame + mCurrentFrame)
++//   followed by syncAnmFrame (sound source frame).
++#define ANIM_WRAPPER_VT 0x700155f040ull
++#define ANIM_WRAPPER2_VT 0x700155f1c0ull
++#define ANIM_SETFRAME 0x7000013a8cull
++#define ANIM_SETFRAME_WORD 0xfc1d0fe8u      // str d8, [sp, #-48]!
++#define ANIM_ANMCHR_VT 0x7001688590ull      // m3d::anmChr_c (getType 0 = CHR, play = fanm_c::play)
++#define ANIM_CHRRES_VT 0x7001698138ull      // nw4r::g3d::AnmObjChrRes
++#define ANIM_LOG_BURST 8                    // detail lines per second
++static SstAnimSender anim_tx;
++static SstAnimState anim_rx;
++static struct {
++    uint64_t last_log;
++    unsigned sent, received, reads, read_fail, keep, writes, dry_frames, dry_clips, dry_states, burst;
++    unsigned fail_wrapper, fail_record, fail_obj, fail_state;
++} anim_stats;
++static bool anim_layout_logged;
++static void anim_clear(void) {
++    // Keep per-actor sequences (like motion_sequence): followers still hold the owner's last
++    // sample and would reject a restarted sequence until it caught up. An area/load change
++    // resets them in sst_anim_sender_begin, together with every follower's tracks.
++    sst_anim_sender_pause(&anim_tx);
++    SstAnimPolicy p = anim_rx.policy; memset(&anim_rx, 0, sizeof anim_rx); anim_rx.policy = p;
++}
++// Default OFF: exactly SST_ENEMY_ANIM=1 enables the bridge. SST_ENEMY_ANIM_DRYRUN=1 logs frame
++// writes instead of making them.
++static bool anim_env_enabled(void) { const char *e = ENV("SST_ENEMY_ANIM"); return e && e[0] == '1' && !e[1]; }
++static bool anim_env_dryrun(void) { const char *e = ENV("SST_ENEMY_ANIM_DRYRUN"); return e && e[0] == '1' && !e[1]; }
++static SstAnimPolicy anim_env_policy(void) {
++    SstAnimPolicy p = SST_ANIM_POLICY_FRAMES;
++    const char *e = ENV("SST_ENEMY_ANIM_POLICY");
++    if (!sst_anim_policy_parse(e, &p)) {
++        static bool warned;
++        if (!warned) { warned = true; LOG("[sst-enemy-anim] unknown SST_ENEMY_ANIM_POLICY; using frames\n"); }
++        p = SST_ANIM_POLICY_FRAMES;
++    }
++    return p;
++}
++static float anim_f32(uint64_t a) { uint32_t v = r32(a); float f; memcpy(&f, &v, 4); return f; }
++// A validated native view of one enemy's body animation and AI state. Every field is re-read and
++// re-validated on each call; nothing is cached across ticks.
++typedef struct { uint64_t wrapper; SstAnimNative n; char state_name[96]; } AnimRead;
++// Reads only (r8/r32/r64). Returns false when the actor's profile has no layout or the wrapper /
++// record / AnmObj identity checks fail; a missing state alone leaves n.state = 0.
++static bool anim_read(const Actor *a, AnimRead *out) {
++    const SstAnimLayout *L = sst_anim_layout(a->profile);
++    memset(out, 0, sizeof *out);
++    if (!L || !ptr(a->address, L->state_id + 8) || !ptr(a->address, L->wrapper + SST_ANIM_WRAP_ANM + 0x58)) return false;
++    uint64_t act = a->address;
++    // AI state: mpStateID (manager +0x60), only if mpOwner (+0x20) is this actor and the static
++    // sStateID_c in the main image is named "<class>::StateID_<name>" for this profile's class.
++    uint64_t id = r64(act + L->state_id);
++    if (r64(act + L->state_owner) == act && probe_state_name(id, out->state_name) &&
++        sst_anim_state_name_ok(out->state_name, L->state_class))
++        out->n.state = (uint32_t)(id - MAIN_BASE);
++    else { out->state_name[0] = 0; anim_stats.fail_state++; }
++    // Body animation: AnmMdlWrapper at actor+wrapper, its anmChr_c mAnm at +0x58, mAnm.mpAnmObj an
++    // AnmObjChrRes whose ResAnmChr (+0x40) begins with "CHR0".
++    uint64_t w = act + L->wrapper, vt = r64(w);
++    if ((vt != ANIM_WRAPPER_VT && vt != ANIM_WRAPPER2_VT) || !probe_image(vt, 0x38) ||
++        r64(vt + 0x18) != ANIM_SETFRAME) {
++        anim_stats.fail_wrapper++;
++        if (!anim_layout_logged) {
++            anim_layout_logged = true;
++            LOG("[sst-enemy-anim] layout mismatch profile=0x%x wrapper=+0x%x vt=%llx slot18=%llx (expected %llx/%llx, %llx)\n",
++                a->profile, L->wrapper, (unsigned long long)vt,
++                (unsigned long long)(probe_image(vt, 0x20) ? r64(vt + 0x18) : 0), (unsigned long long)ANIM_WRAPPER_VT,
++                (unsigned long long)ANIM_WRAPPER2_VT, (unsigned long long)ANIM_SETFRAME);
++        }
++        return false;
++    }
++    uint64_t rec = w + SST_ANIM_WRAP_ANM;
++    if (r64(rec) != ANIM_ANMCHR_VT) { anim_stats.fail_record++; return false; }
++    uint64_t obj = r64(rec + SST_ANIM_REC_OBJ);
++    if ((obj & 7) || !probe_region(act, obj, 0x50) || r64(obj) != ANIM_CHRRES_VT) { anim_stats.fail_obj++; return false; }
++    out->wrapper = w;
++    uint64_t chr0 = r64(obj + SST_ANIM_OBJ_RES);
++    float end = anim_f32(rec + SST_ANIM_REC_END), frame = anim_f32(obj + SST_ANIM_OBJ_FRAME);
++    uint8_t mode = r8(rec + SST_ANIM_REC_MODE);
++    if (probe_region(act, chr0, 4) && r32(chr0) == 0x30524843u) { // "CHR0"
++        SstAnimNative n = out->n;
++        n.clip = sst_anim_clip_ref(chr0, r64(w + SST_ANIM_WRAP_ANM_FILE), r64(w + SST_ANIM_WRAP_MDL_FILE));
++        n.mode = mode; n.frame = frame; n.length = end;
++        if (n.clip && sst_anim_native_valid(&n)) out->n = n;
++    }
++    return true;
++}
++// The only guest write: native AnmMdlWrapper::setFrame(f32) on a wrapper anim_read() just
++// validated. Saves and restores the whole CPU state like call().
++static void anim_set_frame(Cpu *c, uint64_t wrapper, float frame) {
++    uint32_t bits; memcpy(&bits, &frame, 4);
++    Cpu saved = *c;
++    c->x[0] = wrapper; c->v[0] = bits;
++    guest_call(c, ANIM_SETFRAME); *c = saved;
++}
++static void incoming_anim(const SstEnemyAnim *m, void *u) {
++    (void)u;
++    if (sst_anim_receive(&anim_rx, m, sst_now_ms())) anim_stats.received++;
++}
++static bool anim_owner_live(uint16_t owner, const SstScene *scene, uint64_t now) {
++    SstPlayer players[SST_MAX_PLAYERS]; int count = sst_net_players(players, SST_MAX_PLAYERS);
++    for (int i = 0; i < count; i++) {
++        const SstPlayer *p = &players[i];
++        if (p->active && p->id == owner && p->has_pose && !strcmp(p->team, sst_game_team()) &&
++            sst_world_same_area(&p->scene, scene) && p->pose.health && p->pose_time_ms <= now &&
++            now - p->pose_time_ms <= SST_MOTION_FRESH_MS) return true;
++    }
++    return false;
++}
++static bool anim_actor_unique(unsigned i) {
++    for (unsigned j = 0; j < actor_count; j++)
++        if (j != i && actors[j].key == actors[i].key && actors[j].profile == actors[i].profile) return false;
++    return true;
++}
++static bool anim_world_quiet(void) {
++    return !(sst_now_ms() < paused_until || boss_latch || event_active() || native_paused() || !reloader_idle() ||
++             r32(DELETE_REQUEST) != 0xf81e0ff3u || r32(TRIGGER_ENTRANCE) != 0xd10203ffu);
++}
++static void anim_follow_actor(Cpu *c, const Actor *a, const SstScene *scene, bool dry, uint64_t now) {
++    AnimRead r;
++    sst_anim_observe(&anim_rx, a->key, a->instance, a->profile);
++    if (!anim_read(a, &r)) { anim_stats.read_fail++; return; }
++    anim_stats.reads++;
++    SstAnimCommand cmd = sst_anim_steer(&anim_rx, a->key, a->instance, &r.n, now);
++    bool detail = ENV("SST_TRACE") && anim_stats.burst < ANIM_LOG_BURST;
++    if (cmd.change_state) {
++        // DRY-RUN: no native changeState call is identified/verified on HD yet.
++        char want[96] = "?";
++        if (!probe_state_name(MAIN_BASE + cmd.state, want) || !sst_anim_state_name_ok(want, sst_anim_layout(a->profile)->state_class))
++            snprintf(want, sizeof want, "unverified");
++        anim_stats.dry_states++;
++        if (anim_stats.burst < ANIM_LOG_BURST && ++anim_stats.burst)
++            LOG("[sst-enemy-anim] dry-run changeState key=%llx from=%s to=%s (img+0x%x)\n",
++                (unsigned long long)a->key, r.state_name[0] ? r.state_name : "?", want, cmd.state);
++        return;
++    }
++    if (cmd.action == SST_ANIM_SET_CLIP) {
++        // DRY-RUN: setAnm needs the clip name in guest memory; not implemented.
++        anim_stats.dry_clips++;
++        if (anim_stats.burst < ANIM_LOG_BURST && ++anim_stats.burst)
++            LOG("[sst-enemy-anim] dry-run setAnm key=%llx clip=%x->%x mode=%u frame=%.2f blend=%.1f\n",
++                (unsigned long long)a->key, r.n.clip, cmd.clip, cmd.mode, cmd.frame, cmd.blend);
++        return;
++    }
++    float f;
++    if (!sst_anim_frame_to_write(&cmd, &r.n, &f)) { anim_stats.keep++; return; }
++    if (dry) {
++        anim_stats.dry_frames++;
++        if (anim_stats.burst < ANIM_LOG_BURST && ++anim_stats.burst)
++            LOG("[sst-enemy-anim] dry-run setFrame key=%llx %s %.2f->%.2f len=%.1f mode=%u\n",
++                (unsigned long long)a->key, cmd.action == SST_ANIM_NUDGE ? "nudge" : "snap", r.n.frame, f, r.n.length, r.n.mode);
++        return;
++    }
++    // Re-validate immediately before the call: same live actor, same wrapper identity, same clip,
++    // world still quiet, function prologue intact.
++    AnimRead again;
++    if (!motion_actor_live(a, scene->room) || !anim_read(a, &again) || again.wrapper != r.wrapper ||
++        again.n.clip != r.n.clip || again.n.mode != r.n.mode || !anim_world_quiet() ||
++        r32(ANIM_SETFRAME) != ANIM_SETFRAME_WORD) return;
++    anim_set_frame(c, r.wrapper, f);
++    anim_stats.writes++;
++    if (detail && ++anim_stats.burst)
++        LOG("[sst-enemy-anim] setFrame key=%llx %s %.2f->%.2f len=%.1f\n", (unsigned long long)a->key,
++            cmd.action == SST_ANIM_NUDGE ? "nudge" : "snap", r.n.frame, f, r.n.length);
++}
++// Runs on the ordinary 30 Hz world tick, right after movement(), under the same gates (enemy
++// sync + motion on, not boss/trial/event/menu). The owner (MOTION owner) streams; followers steer.
++static void enemy_anim(Cpu *c, const SstLocal *l, uint32_t load, uint64_t now) {
++    if (!anim_env_enabled() || actor_overflow) { anim_clear(); sst_net_poll_anim(NULL, NULL); return; }
++    anim_rx.policy = anim_env_policy();
++    uint16_t mine = sst_net_my_id(), owner = sst_net_motion_owner(&l->scene, l->pose.health > 0);
++    bool dry = anim_env_dryrun();
++    if (owner && owner == mine) {
++        sst_anim_sender_begin(&anim_tx, &l->scene, load);
++        sst_net_poll_anim(NULL, NULL);
++        for (unsigned i = 0; i < actor_count; i++) {
++            const Actor *a = &actors[i];
++            AnimRead r; SstEnemyAnim m;
++            if (!sst_anim_layout(a->profile) || !motion_actor_live(a, l->scene.room) || !anim_actor_unique(i)) continue;
++            if (!anim_read(a, &r)) { anim_stats.read_fail++; continue; }
++            anim_stats.reads++;
++            if (sst_anim_sender_observe(&anim_tx, a->key, a->instance, a->profile, &r.n, now, &m)) {
++                sst_net_send_anim(&m); anim_stats.sent++;
++            }
++        }
++    } else if (owner && g_sst.sync_enemies && g_sst.sync_enemy_motion && sst_net_status(NULL, 0) == SST_ONLINE) {
++        SstConnectionStats st = sst_net_stats();
++        anim_rx.latency_ms = st.has_rtt ? st.rtt_ms / 2 : 0;
++        sst_anim_begin_at(&anim_rx, &l->scene, load, owner, now);
++        sst_net_poll_anim(incoming_anim, NULL);
++        if (anim_world_quiet() && anim_owner_live(owner, &l->scene, now))
++            for (unsigned i = 0; i < actor_count; i++) {
++                const Actor *a = &actors[i];
++                if (!sst_anim_layout(a->profile) || !motion_actor_live(a, l->scene.room) || !anim_actor_unique(i)) continue;
++                anim_follow_actor(c, a, &l->scene, dry, now);
++            }
++    } else { anim_clear(); sst_net_poll_anim(NULL, NULL); }
++    if (now - anim_stats.last_log >= 1000) {
++        if (anim_stats.reads || anim_stats.read_fail || anim_stats.received || anim_stats.sent)
++            LOG("[sst-enemy-anim] owner=%u mine=%u policy=%d%s sent=%u received=%u accepted=%u rejected=%u reads=%u "
++                "read_fail=%u(wrapper=%u record=%u obj=%u) no_state=%u keep=%u writes=%u dry_frames=%u dry_clips=%u dry_states=%u\n",
++                owner, mine, (int)anim_rx.policy, dry ? " dryrun" : "", anim_stats.sent, anim_stats.received,
++                anim_rx.accepted, anim_rx.rejected, anim_stats.reads, anim_stats.read_fail, anim_stats.fail_wrapper,
++                anim_stats.fail_record, anim_stats.fail_obj, anim_stats.fail_state, anim_stats.keep, anim_stats.writes,
++                anim_stats.dry_frames, anim_stats.dry_clips, anim_stats.dry_states);
++        uint64_t keep_last = now;
++        memset(&anim_stats, 0, sizeof anim_stats); anim_stats.last_log = keep_last;
++    }
++}
++
+ void sst_world_game_tick(Cpu *c) {
+     if (in_tick || pthread_mutex_trylock(&tick_mu)) return;
+     in_tick = true; uint64_t now = sst_now_ms();
+@@ -2401,8 +2615,13 @@ void sst_world_game_tick(Cpu *c) {
+         }
+         sst_net_poll_enemies(enemy && !boss && !trial ? defer_enemy : discard_enemy, NULL);
+     }
+-    if (enemy && sst_motion_enabled() && !boss && !trial && !event && !paused) movement(&l, load, now);
+-    else { motion_clear(); sst_net_poll_motion(NULL, NULL); }
++    if (enemy && sst_motion_enabled() && !boss && !trial && !event && !paused) {
++        movement(&l, load, now);
++        enemy_anim(c, &l, load, now); // SST_ENEMY_ANIM=1 only; default off
++    } else {
++        motion_clear(); sst_net_poll_motion(NULL, NULL);
++        anim_clear(); sst_net_poll_anim(NULL, NULL);
++    }
+     reward_waiting(fm, !progress ? SST_REWARDS_DISABLED : boss ? SST_REWARDS_BOSS : trial ? SST_REWARDS_TRIAL :
+         paused ? SST_REWARDS_MENU : event ? SST_REWARDS_EVENT : !safe_action(l.pose.action) ? SST_REWARDS_ACTION : SST_REWARDS_READY);
+     recover(c, l, fm, boss, paused, trial, now);
+@@ -2418,6 +2637,7 @@ RT_ON_RESET(sst_world_bridge_reset) {
+     memset(&world, 0, sizeof world); memset(&enemies, 0, sizeof enemies);
+     memset(&enemy_inbox, 0, sizeof enemy_inbox);
+     motion_clear();
++    anim_clear(); memset(&anim_stats, 0, sizeof anim_stats); anim_layout_logged = false;
+     memset(&chests, 0, sizeof chests);
+     memset(deferred_shop_counts, 0, sizeof deferred_shop_counts); deferred_shop_flags = 0; debug_shop_fault = debug_bug_fault = false;
+     deferred_pouch_flags = 0; debug_shield_fault = debug_ammo_fault = false;
+-- 
+2.43.0
+

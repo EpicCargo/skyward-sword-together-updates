@@ -2,8 +2,9 @@
 
 Status: the client side is implemented and tested offline (wire codec, owner change detection,
 follower ownership/ordering, steering policy, client queue, embedded host, Node relay). The
-engine bridge that reads/writes native enemy fields is **not implemented yet**. This note gives
-the fields, how to confirm them on a live run, and the engine patch to write once they are confirmed.
+engine bridge is engine patch 0063 (`SST_ENEMY_ANIM=1`, default off). It covers the Bokoblin
+(0x17E) only and has **not been run live yet**. What it does live and what is still dry-run:
+see "Engine bridge (patch 0063)" below.
 
 ## Problem
 
@@ -52,7 +53,7 @@ static `sFStateID_c<T>` objects named by `STATE_DEFINE` as `"<class>::StateID_<n
 `sFStateFct_c` (holding an `sFState_c`) + `sStateMethodUsr_FI_c`
 (`include/s/s_StateMgr.hpp`, `s_FStateFct.hpp`, `s_FState.hpp`, `s_StateMethod.hpp`):
 
-| Member | Wii | HD (UNVERIFIED, LP64) |
+| Member | Wii | HD (LP64; +0x20 and +0x60 verified live for 0x17E, rest UNVERIFIED) |
 | --- | --- | --- |
 | manager vtable | +0x00 | +0x00 |
 | `mCheck` vtable | +0x04 | +0x08 |
@@ -117,7 +118,7 @@ not move the animation.** Frame changes must go through `fanm_c::setFrame` (it s
 
 **Clip reference on the wire:** the CHR0 resource reached through `mpAnmObj`
 (`nw4r::g3d::AnmObjChrRes`, whose `ResAnmChr` points to data beginning with the magic `"CHR0"`;
-the offset inside `AnmObjChrRes` is UNVERIFIED). Send `clip = CHR0_address − mAnmFile_data`. This
+the HD offset inside `AnmObjChrRes` is +0x40, see "Engine bridge (patch 0063)"). Send `clip = CHR0_address − mAnmFile_data`. This
 offset is the same on every client because all of them load the same archive from their own romfs,
 and no name parsing is needed. The follower resolves its own `mAnmFile + clip`, checks the
 `"CHR0"` magic, and uses the CHR0's embedded name for its native `setAnm`. If the clip came from
@@ -166,6 +167,11 @@ over UDP, so state changes arrive in order. Refreshes cover loss.
 - `client/src/sst_net.[ch]`: `sst_net_send_anim` (live TCP, never queued offline, skipped above
   32 KiB backlog) and `sst_net_poll_anim` (per sender/actor coalescing, presence generation).
 - `client/src/sst_host.c`: `ANIM` forwarding. `server/relay.js`: `T.ANIM` forwarding.
+- Bridge helpers used by engine patch 0063 (pure, CPU-tested): `sst_anim_layout` (per-profile
+  offsets), `sst_anim_state_name_ok`, `sst_anim_clip_ref`, `sst_anim_policy_parse` and
+  `sst_anim_frame_to_write`. `test_bridge_playout` models the native AnmObj frame, `fanm_c::play`
+  and `setFrame`, with owner and follower at different rates (1.0 vs 0.92) and 40 ms delay. The
+  follower stays within 2.6 frames, with no lag build-up.
 
 Owner (`sst_anim_sender_observe`): sends on every state/clip/mode change or one-shot restart, at
 most one extra packet with the first measured rate of a new clip, and an unchanged refresh every
@@ -196,65 +202,135 @@ reaches the follower in one command, with no thrash, about 64 ms of clip mismatc
 steady-state frame error ≤ 2.4 frames), `tests/anim_net_test.c`, `tests/anim_host_test.c`,
 `tests/relay_anim_test.js`.
 
-## Proposed engine patch (not applied)
+## Engine bridge (patch 0063)
 
-Only the read-only probe (engine patch 0060, see the live verification plan) exists today. The
-steering bridge below is still a proposal.
+`enemy_anim()` in `runtime/hle/sst_world.c`. It runs on the ordinary 30 Hz world tick right after
+`movement()` (MOTION), under the same gates: enemy sync and enemy motion on, not a boss stage,
+trial, event or native menu. It never runs on the intervening per-frame `follow_frame` path.
 
-Add to `runtime/hle/sst_world.c`, next to `follow_frame` (patch 0053), behind
-`SST_ENEMY_ANIM=1` until live verification is done, with `SST_ENEMY_ANIM_POLICY=frames|clips|states`
-(default `frames`):
+### How to run
 
-```c
-// Per-profile layout discovered once per area load by enemy_anim_layout() (signature scan below).
-typedef struct { bool known, ok; uint32_t state_mgr, anm; } AnimLayout; // offsets inside the actor
-static AnimLayout anim_layout[0x200];
-static SstAnimSender anim_tx;   // static: ~40 KiB
-static SstAnimState anim_rx;    // static: ~60 KiB
-
-static bool read_anim(const Actor *a, SstAnimNative *n) {
-    const AnimLayout *L = &anim_layout[a->profile];
-    if (!L->ok) return false;
-    uint64_t mgr = a->address + L->state_mgr, anm = a->address + L->anm;
-    uint64_t id = r64(mgr + 0x60);                       // mpStateID (HD, verify)
-    *n = (SstAnimNative){0};
-    if (id >= 0x7000000000ull && id < 0x7000000000ull + IMAGE_SIZE && state_name_ok(id))
-        n->state = (uint32_t)(id - 0x7000000000ull);
-    float end = rf(anm + 0x48), cur = rf(anm + 0x50);    // anmChr_c (HD, inferred)
-    uint8_t mode = r8(anm + 0x54);
-    uint32_t clip = clip_ref(a, anm);                     // CHR0 − mAnmFile, 0 if not provable
-    if (clip && mode <= 4 && end > 0 && end <= 65536 && cur >= 0 && cur <= end) {
-        n->clip = clip; n->mode = mode; n->frame = cur; n->length = end;
-    }
-    return true;
-}
-// Owner: after send_motion() for each followed actor.
-//   SstEnemyAnim m; SstAnimNative n;
-//   if (read_anim(a, &n) && sst_anim_sender_observe(&anim_tx, a->key, a->instance, a->profile, &n, now, &m))
-//       sst_net_send_anim(&m);
-// Follower: in follow_frame(), after the 0053 transform reconciliation:
-//   sst_anim_begin_at(&anim_rx, &scene, load, owner, now); (same place as sst_motion_begin_at)
-//   sst_net_poll_anim(receive_cb, &anim_rx) where receive_cb calls sst_anim_receive();
-//   sst_anim_observe(&anim_rx, a->key, a->instance, a->profile);
-//   SstAnimCommand c = sst_anim_steer(&anim_rx, a->key, a->instance, &n, now);
-//   change_state → native_call(mgr vtable slot changeState, mgr, image_base + c.state)  [STATES]
-//   SET_CLIP     → native_call(wrapper vtable slot setAnm(name,mode,blend), wrapper, chr0_name(c.clip), c.mode, c.blend)
-//                  then setFrame(c.frame) and setRate(c.speed / native_tick_hz)
-//   NUDGE/SET_FRAME → native_call(wrapper vtable slot setFrame, wrapper, c.frame)
+```sh
+export SST_ENEMY_ANIM=1                 # required, exactly "1"; anything else = off (default)
+export SST_ENEMY_ANIM_POLICY=frames     # frames (default) | clips | states
+export SST_ENEMY_ANIM_DRYRUN=1          # optional: log frame writes instead of making them
+export SST_TRACE=1                      # optional: also log the first live setFrame lines per second
 ```
 
-Native calls must use the bridge's existing pattern for guest calls outside the bridge lock (see
-patch 0003, "Keep vase native calls outside the bridge lock"), on the guest thread, only for
-active, living, non-boss actors outside events and menus (the same gates as `follow_frame`).
-UNVERIFIED Itanium/AArch64 vtable slots (8 bytes each, two destructor entries first):
-`mdlAnmChr`/`AnmMdlWrapper`: play +0x10, **setFrame +0x18**, **setAnm(name, mode, blend) +0x20**,
-setAnm(name, mode) +0x28, **setRate +0x30**. `sStateMgrIf_c`: initializeState +0x10,
-executeState +0x18, finalizeState +0x20, **changeState +0x28**, refreshState +0x30,
-getState +0x38, getNewStateID +0x40, **getStateID +0x48**, getOldStateID +0x50.
+Set them for every client, in the environment that starts the runtime (Windows: `set ...` in the
+`cmd` that starts the game). Both clients need it on: the owner streams, the followers steer. Lines
+are prefixed `[sst-enemy-anim]`. Once per second there is a summary with `sent`, `received`,
+`accepted`/`rejected`, `reads`, `read_fail` (by cause: `wrapper`/`record`/`obj`), `no_state`, `keep`,
+`writes`, `dry_frames`, `dry_clips` and `dry_states`. Up to 8 detail lines per second print for
+dry-run actions. A one-time `layout mismatch` line means the wrapper vtable check failed for a
+profile, and nothing is written for it.
 
-Never write raw `mpStateID` or `mCurrentFrame`. Changing state through `changeState` runs the
-native finalize/initialize pair, so the follower's clip, sounds and hitboxes come from its own game
-code. Health, defeat, spawning and lifetime are untouched: ENEMY 0x30 remains the only damage path.
+### Supported profiles (table-driven)
+
+`sst_anim_layout()` in `client/src/sst_enemy_anim.c`. Actors whose profile is not in the table
+are never read or written. To add a profile, add a row once its offsets are confirmed (probe 0060
+plus a check of its `initializeState_*` code).
+
+| Profile | AnmMdlWrapper | mpOwner (mgr+0x20) | mpStateID (mgr+0x60) | State class |
+| --- | --- | --- | --- | --- |
+| 0x17E E_BC Bokoblin | actor+0x470 | actor+0x1918 | actor+0x1958 | `dAcEbc_c` |
+
+Evidence for the Bokoblin row:
+- The live probe (0060) found `dAcEbc_c::StateID_Standby` at actor+0x1920 with `owner@-8=1` and
+  `same@+38=1`. That places the manager at 0x18F8, `mpOwner` at 0x1918 and `mpStateID` at 0x1958,
+  as predicted.
+- The probe found the embedded `anmChr_c` record at actor+0x4C8: `off` is the record start
+  (`rec = actor + off`), with `end` +0x48 = 30, `cur` +0x50, mode +0x54.
+- In the recompiled main image, `dAcEbc_c::initializeState_Standby` (0x70002A6EB8, reached from
+  the state object img+0x1573080, number 458) calls `AnmMdlWrapper::setAnm(name, 4, 10.0)` on
+  `this+0x470`, then `SetUpdateRate` through `this+0x4D0` (= 0x470 + 0x58 + 8, `mAnm.mpAnmObj`)
+  with a random rate. Bokoblins therefore play their idle at per-actor random speeds.
+
+### HD native layout used (SSHD 1.0.0, from the recompiled main image)
+
+| Object | Field | HD | Evidence |
+| --- | --- | --- | --- |
+| `d3d::AnmMdlWrapper` | vtable | img+0x155F040 (`AnmMdlWrapper2`: img+0x155F1C0) | relocations: slot +0x18 = 0x7000013A8C |
+| | `mMdlFile`, `mAnmFile` | +0x08, +0x10 | `mdlAnmChr::setAnm` 0x7000F15D34 looks up `mAnmFile` (+0x10) first, then +0x08 |
+| | `mMdl`, `mAnm` | +0x18, +0x58 | same function: `anmChr_c::setAnm(this+0x58, this+0x18, mode)` |
+| | `mpSoundSource` | +0xB0 | `AnmMdlWrapper::setFrame` |
+| | vtable slots | ~D1 +0, ~D0 +8, play +0x10, **setFrame +0x18**, setAnm(name,mode,blend) +0x20, setAnm(name,mode) +0x28, setRate +0x30 | vtable contents |
+| `AnmMdlWrapper::setFrame(f32)` | function | **0x7000013A8C** (first word 0xFC1D0FE8) | body = `mAnm.mpAnmObj->SetFrame(f)` (AnmObj slot +0x30), `mAnm.mCurrentFrame = f`, then `syncAnmFrame` (sound source slot +0x208) |
+| `m3d::anmChr_c` | vtable | img+0x1688590 | getType (+0x10) returns 0 (CHR); play (+0x20) = `fanm_c::play` 0x7000F1D0C0 |
+| | `mpAnmObj`, end, start, current, mode | +0x08, +0x48, +0x4C, +0x50, +0x54 (u8) | `fanm_c::play` 0x7000F1D0C0 |
+| `nw4r::g3d::AnmObjChrRes` | vtable | 0x7001698138 | constructor 0x7000FD8A5C |
+| | frame, rate | +0x28, +0x2C | GetFrame (slot +0x38) 0x7000FD8D3C, GetUpdateRate (+0x50) 0x7000FD8F10 |
+| | `ResAnmChr` (CHR0) | +0x40 | constructor; SetFrame 0x7000FD8C60 |
+
+`fanm_c::play` on HD reads the frame from the AnmObj (`GetFrame`), copies it to `mCurrentFrame`
+(+0x50), and calls `SetFrame(frame + rate × global)`. The global is a frame-rate scale at
+0x700181BD38. So `mCurrentFrame` is one step behind the AnmObj frame, and writing it does
+nothing. **The bridge never writes +0x50 or the AnmObj frame field.** Both clients read the
+AnmObj frame (+0x28), which is exactly what the native `setFrame` sets, so reads and writes
+use the same frame and there is no one-step lag.
+
+### Reads (every tick, every pointer re-validated; nothing cached)
+
+Per supported, live (`motion_actor_live`), unambiguous actor:
+1. `r64(actor+0x1918) == actor`, then `id = r64(actor+0x1958)`. `probe_state_name` checks that `id`
+   and its vtable and name lie in the main image and copies the name into a local buffer. The name
+   must match `dAcEbc_c::StateID_<name>` (`sst_anim_state_name_ok`). State reference = `id − MAIN_BASE`,
+   otherwise 0.
+2. `w = actor+0x470`: `r64(w)` must be one of the two wrapper vtables, and slot +0x18 must equal
+   0x7000013A8C.
+3. `rec = w+0x58`: `r64(rec) == img+0x1688590` (`anmChr_c`).
+4. `obj = r64(rec+0x08)`: 8-aligned, in the actor's region (`probe_region`), and `r64(obj) == 0x7001698138`.
+5. `chr0 = r64(obj+0x40)`: in the actor's region and starts with `"CHR0"`. Clip reference =
+   `chr0 − r64(w+0x10)` (`mAnmFile`), or `0x80000000 | (chr0 − r64(w+0x08))`. 0 if neither lies
+   within 1 GiB (`sst_anim_clip_ref`).
+6. `end = f32(rec+0x48)`, `mode = u8(rec+0x54)`, `frame = f32(obj+0x28)`. These are only used if
+   `sst_anim_native_valid` passes (`0 ≤ frame ≤ end ≤ 65536`, `mode ≤ 4`).
+
+If any of steps 2 to 4 fails, the actor is skipped for this tick. Its state may still be missing.
+
+### Owner side (live)
+
+The MOTION owner (`sst_net_motion_owner`) feeds each read into `sst_anim_sender_observe()` and sends
+ENEMY_ANIM with `sst_net_send_anim()`. The owner only reads. Menus, events and loss of ownership
+call `sst_anim_sender_pause()`. That forgets observations but keeps per-actor sequences, so
+followers holding the last sample accept the stream again on resume. Only a load or area change
+restarts sequences.
+
+For the first live run, use `SST_ENEMY_ANIM_DRYRUN=1` on the follower and compare its
+`dry_frames` count with `keep`. Bokoblins play idle at random rates, so a live follower calls
+`setFrame` on most ticks for each nearby Bokoblin (the CPU model wrote about once per tick).
+Every call also re-syncs the actor's sound source, so watch for sound stutter.
+
+### Follower side
+
+Further gates: online, `sync_enemies` and `sync_enemy_motion` on, the owner present in the same
+team and area with a fresh living pose, no pause window, `boss_latch`, event, native menu or busy
+reloader, and the `DELETE_REQUEST`/`TRIGGER_ENTRANCE` prologue words intact. `latency_ms` = RTT/2.
+Per actor: `sst_anim_observe`, `anim_read`, `sst_anim_steer`, then:
+
+| Command | What happens |
+| --- | --- |
+| `NUDGE` / `SET_FRAME` (same clip, mode and native length) | **LIVE** (unless `SST_ENEMY_ANIM_DRYRUN=1`): `sst_anim_frame_to_write` wraps (loop) or clamps to `end−1` (one-shot). Then, immediately before the call, the actor is re-checked live, `anim_read` is repeated (same wrapper, clip and mode), the world is still quiet, and the word at 0x7000013A8C is still 0xFC1D0FE8. Then `AnmMdlWrapper::setFrame(wrapper, f)` runs on the guest thread with the full CPU state saved and restored. This is the only guest write. |
+| `SET_CLIP` (policy `clips`) | **DRY-RUN**: logs `dry-run setAnm` (native clip, owner clip, mode, frame, blend). The native `setAnm` takes a clip *name* in guest memory, and resolving the name from the CHR0 on HD is not done yet. |
+| `change_state` (policy `states`) | **DRY-RUN**: logs `dry-run changeState` with the local state name and the owner's name. The owner's reference is validated the same way as a local read. No HD `changeState` entry point was verified, and forcing AI states could run attack/damage initialisers without the native preconditions. |
+| `KEEP` / `NONE` | nothing |
+
+With the default policy `frames`, steering never produces `SET_CLIP` or `change_state`. Only
+same-clip re-phasing happens, and that path is live. Health, defeat, spawning, transforms, AI state
+and clip choice are untouched by this patch.
+
+### Remaining work
+
+- Live run (two clients, Bokoblin, policy `frames`). The frame-advance case (`adv=1`) has not been
+  observed by the probe yet: enemies were idle in Standby with the frame at 29 of 30.
+- Bokoblins randomize their idle rate per actor, so a follower drifts against the owner and
+  receives periodic `NUDGE`s. Mirroring the owner's rate through `setRate` (slot +0x30) is a
+  possible next step.
+- Clip forcing: resolve the CHR0 name (or find the per-actor current-animation name pointer;
+  Bokoblin keeps one at +0x1EF0 in Standby) and call slot +0x20.
+- States: identify the HD `sStateMgr_c::changeState` and decide which states are safe to force.
+
+Never write raw `mpStateID`, `mCurrentFrame` or the AnmObj frame field.
 
 ## Live verification plan (debug-data-only, existing saves only, never New Game)
 

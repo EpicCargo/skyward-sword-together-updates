@@ -162,7 +162,7 @@ void sst_net_send_motion(const SstEnemyMotion *motion); // live/droppable; never
 void sst_net_poll_motion(SstMotionFn fn, void *user);
 uint16_t sst_net_motion_owner(const SstScene *scene, bool local_eligible);
 
-// Optional ENEMY_ANIM 0x36 (docs/enemy-animation-sync.md). Same owner/area/actor identity as
+// Optional ENEMY_ANIM 0x35 (docs/enemy-animation-sync.md). Same owner/area/actor identity as
 // MOTION; carries the owner's native AI state and character-animation clip/frame. Older
 // hosts and clients ignore the type, so mixed versions simply keep local animation.
 typedef struct {

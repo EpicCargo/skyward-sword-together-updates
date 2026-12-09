@@ -62,6 +62,9 @@ typedef struct {
     SstAnimSource actors[SST_ENEMIES];
 } SstAnimSender;
 void sst_anim_sender_begin(SstAnimSender *s, const SstScene *scene, uint32_t load);
+// Menu/event/ownership pause: forget observations and rates but keep each actor's sequence and
+// serials, so followers (which still hold the last sample) accept the next packet on resume.
+void sst_anim_sender_pause(SstAnimSender *s);
 // Feed one native observation. Returns true and fills *out when a packet should be sent now.
 bool sst_anim_sender_observe(SstAnimSender *s, uint64_t key, uint32_t instance, uint16_t profile,
                              const SstAnimNative *native, uint64_t now, SstEnemyAnim *out);
@@ -124,6 +127,38 @@ SstAnimCommand sst_anim_steer(SstAnimState *s, uint64_t key, uint32_t instance,
 
 void sst_anim_configure(bool enabled);
 bool sst_anim_enabled(void);
+
+// ---- Engine bridge helpers (pure; the engine supplies guest reads) --------------------------
+// Per-profile native layout (offsets inside the actor, SSHD 1.0.0). Only profiles listed here are
+// ever read or written by the bridge; add a row once a profile's offsets are confirmed live.
+typedef struct {
+    uint16_t profile;
+    uint32_t wrapper;      // d3d::AnmMdlWrapper (m3d::mdlAnmChr) holding the body animation
+    uint32_t state_id;     // sStateMgr_c::mpStateID (manager +0x60)
+    uint32_t state_owner;  // mFactory.mState.mpOwner (manager +0x20): must equal the actor
+    const char *state_class; // state names must be "<state_class>::StateID_<name>"
+} SstAnimLayout;
+const SstAnimLayout *sst_anim_layout(uint16_t profile); // NULL: profile not supported
+// Offsets inside the HD mdlAnmChr wrapper / anmChr_c record / nw4r AnmObjChrRes.
+#define SST_ANIM_WRAP_MDL_FILE 0x08 // ResFile mMdlFile
+#define SST_ANIM_WRAP_ANM_FILE 0x10 // ResFile mAnmFile
+#define SST_ANIM_WRAP_ANM 0x58      // anmChr_c mAnm
+#define SST_ANIM_REC_OBJ 0x08       // banm_c::mpAnmObj
+#define SST_ANIM_REC_END 0x48       // fanm_c::mEndFrame
+#define SST_ANIM_REC_MODE 0x54      // fanm_c::mPlayState (u8)
+#define SST_ANIM_OBJ_FRAME 0x28     // AnmObjChrRes FrameCtrl frame (what GetFrame returns)
+#define SST_ANIM_OBJ_RATE 0x2c      // AnmObjChrRes FrameCtrl update rate
+#define SST_ANIM_OBJ_RES 0x40       // AnmObjChrRes ResAnmChr (points at "CHR0")
+// Accepts exactly "<cls>::StateID_<name>" with [A-Za-z0-9_] parts.
+bool sst_anim_state_name_ok(const char *name, const char *cls);
+// Clip reference: CHR0 offset inside mAnmFile, or bit31|offset inside mMdlFile; 0 = unprovable.
+uint32_t sst_anim_clip_ref(uint64_t chr0, uint64_t anm_file, uint64_t mdl_file);
+// "frames" (default/NULL/empty), "clips", "states"; false for anything else.
+bool sst_anim_policy_parse(const char *text, SstAnimPolicy *out);
+// Final frame for the native setFrame of a NUDGE/SET_FRAME command. False when nothing should be
+// written: another action, a different clip/mode/length than native, or a non-finite result.
+// Loops wrap into [0,length), one-shots clamp to [0,length-1] like fanm_c::play.
+bool sst_anim_frame_to_write(const SstAnimCommand *c, const SstAnimNative *native, float *out);
 #ifdef __cplusplus
 }
 #endif

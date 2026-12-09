@@ -325,7 +325,132 @@ static void test_playout(void) {
            owner_switches, clip_commands, mismatched_ms, worst_steady);
 }
 
+// ---- Engine bridge helpers ----------------------------------------------------------------
+static void test_bridge_helpers(void) {
+    const SstAnimLayout *l = sst_anim_layout(0x17e);
+    CHECK(l && l->wrapper == 0x470 && l->state_id == 0x1958 && l->state_owner == 0x1918 &&
+          !strcmp(l->state_class, "dAcEbc_c"));
+    CHECK(l && l->state_id - l->state_owner == 0x40); // mpStateID (mgr+0x60) - mpOwner (mgr+0x20)
+    CHECK(!sst_anim_layout(0x16d) && !sst_anim_layout(0x187) && !sst_anim_layout(0));
+    CHECK(SST_ANIM_WRAP_ANM + SST_ANIM_REC_END == 0x4c8 - 0x470 + 0x48);
+    CHECK(sst_anim_state_name_ok("dAcEbc_c::StateID_Standby", "dAcEbc_c"));
+    CHECK(sst_anim_state_name_ok("dAcEbc_c::StateID_Attack2", "dAcEbc_c"));
+    CHECK(!sst_anim_state_name_ok("dAcEKs_c::StateID_Wait", "dAcEbc_c"));     // other class
+    CHECK(!sst_anim_state_name_ok("dAcEbc_c::StateID_", "dAcEbc_c"));         // empty state
+    CHECK(!sst_anim_state_name_ok("dAcEbc_c::StateID_A:b", "dAcEbc_c"));
+    CHECK(!sst_anim_state_name_ok("dAcEbc_c:StateID_Wait", "dAcEbc_c"));
+    CHECK(!sst_anim_state_name_ok("dAcEbc_cX::StateID_Wait", "dAcEbc_c"));
+    CHECK(!sst_anim_state_name_ok(NULL, "dAcEbc_c") && !sst_anim_state_name_ok("x", NULL));
+    CHECK(sst_anim_clip_ref(0x7010001234ull, 0x7010000000ull, 0x7020000000ull) == 0x1234);
+    CHECK(sst_anim_clip_ref(0x7020000040ull, 0x7030000000ull, 0x7020000000ull) == 0x80000040u);
+    CHECK(sst_anim_clip_ref(0x7010000000ull, 0x7010000000ull, 0) == 0);        // header, not a clip
+    CHECK(sst_anim_clip_ref(0x7090000000ull, 0x7010000000ull, 0x7020000000ull) == 0); // too far
+    CHECK(sst_anim_clip_ref(0x7010000040ull, 0, 0) == 0);
+    SstAnimPolicy p = SST_ANIM_POLICY_STATES;
+    CHECK(sst_anim_policy_parse(NULL, &p) && p == SST_ANIM_POLICY_FRAMES);
+    CHECK(sst_anim_policy_parse("clips", &p) && p == SST_ANIM_POLICY_CLIPS);
+    CHECK(sst_anim_policy_parse("states", &p) && p == SST_ANIM_POLICY_STATES);
+    CHECK(sst_anim_policy_parse("frames", &p) && p == SST_ANIM_POLICY_FRAMES);
+    CHECK(!sst_anim_policy_parse("STATES", &p) && !sst_anim_policy_parse("1", &p));
+
+    SstAnimNative n = {.state = S_WAIT, .clip = IDLE, .mode = 0, .frame = 10, .length = 30};
+    SstAnimCommand c = {.action = SST_ANIM_SET_FRAME, .clip = IDLE, .mode = 0, .frame = 31.5f};
+    float f = -1;
+    CHECK(sst_anim_frame_to_write(&c, &n, &f) && fabsf(f - 1.5f) < 1e-4f);   // loop wraps
+    c.frame = 29.99f; CHECK(sst_anim_frame_to_write(&c, &n, &f) && f < 30);
+    c.action = SST_ANIM_NUDGE; c.frame = 11; CHECK(sst_anim_frame_to_write(&c, &n, &f) && f == 11);
+    n.mode = c.mode = 1; c.frame = 40;                                         // one-shot clamps at end-1
+    CHECK(sst_anim_frame_to_write(&c, &n, &f) && f == 29);
+    c.frame = -3; CHECK(sst_anim_frame_to_write(&c, &n, &f) && f == 0);
+    c.mode = 0; CHECK(!sst_anim_frame_to_write(&c, &n, &f));                 // mode differs
+    c.mode = 1; c.clip = ATTACK; CHECK(!sst_anim_frame_to_write(&c, &n, &f)); // clip differs
+    c.clip = IDLE; c.frame = NAN; CHECK(!sst_anim_frame_to_write(&c, &n, &f));
+    c.frame = 5; c.action = SST_ANIM_KEEP; CHECK(!sst_anim_frame_to_write(&c, &n, &f));
+    c.action = SST_ANIM_SET_CLIP; CHECK(!sst_anim_frame_to_write(&c, &n, &f));
+    c.action = SST_ANIM_SET_FRAME; n.clip = 0; n.frame = n.length = 0; CHECK(!sst_anim_frame_to_write(&c, &n, &f));
+}
+
+// Native model of the bridge's reads and writes: the AnmObj frame (AnmObjChrRes +0x28) is what
+// both clients read and what AnmMdlWrapper::setFrame sets; fanm_c::play advances it by the rate
+// once per game frame (loop wraps at end). Owner and follower run the same clip at different
+// rates, as Bokoblins do (initializeState_Standby randomizes the rate). The follower's 30 Hz
+// bridge tick must keep the follower near the owner without a permanent one-step lag.
+typedef struct { float frame, rate, end; } FakeAnm;
+static void fake_play(FakeAnm *a) {
+    a->frame += a->rate;
+    if (a->frame >= a->end) a->frame -= a->end;
+}
+static void test_bridge_playout(void) {
+    FakeAnm owner = {0, 1.0f, 30}, local = {17, 0.92f, 30};
+    SstAnimSender tx; sst_anim_sender_begin(&tx, &area, 1);
+    fresh(2, 0, SST_ANIM_POLICY_FRAMES);
+    follower.latency_ms = 40; // the bridge configures RTT/2
+    SstEnemyAnim in_flight[64]; uint64_t due[64]; unsigned q = 0;
+    float worst_late = 0; unsigned writes = 0, ticks = 0;
+    // 30 game frames per second; the bridge runs every game frame here (its 30 Hz tick).
+    for (uint64_t t = 0; t < 20000; t += 33) {
+        fake_play(&owner); fake_play(&local);
+        SstAnimNative on = {.state = S_WAIT, .clip = IDLE, .mode = 0, .frame = owner.frame, .length = owner.end};
+        SstEnemyAnim m;
+        if (sst_anim_sender_observe(&tx, KEY, INSTANCE, PROFILE, &on, t, &m) && q < 64) {
+            m.from = 2; m.presence_generation = 1; in_flight[q] = m; due[q++] = t + 40;
+        }
+        for (unsigned i = 0; i < q;)
+            if (due[i] <= t) {
+                in_flight[i].received_ms = t;
+                sst_anim_receive(&follower, &in_flight[i], t);
+                in_flight[i] = in_flight[--q]; due[i] = due[q];
+            } else i++;
+        SstAnimNative ln = {.state = S_WAIT, .clip = IDLE, .mode = 0, .frame = local.frame, .length = local.end};
+        SstAnimCommand c = steer(&ln, t);
+        float f;
+        if (sst_anim_frame_to_write(&c, &ln, &f)) { local.frame = f; writes++; }
+        if (t > 3000) {
+            ticks++;
+            float err = fabsf(sst_anim_frame_error(owner.frame, local.frame, owner.end, true));
+            if (err > worst_late) worst_late = err;
+        }
+    }
+    // Rate mismatch alone would drift 0.08 frames per game frame (~48 frames over 20 s); steering
+    // holds the follower within the dead zone plus the 40 ms delay and one native step.
+    CHECK(writes > 0);
+    CHECK(worst_late <= SST_ANIM_FRAME_DEADZONE + 1.5f);
+    printf("bridge playout: %u writes over %u steady ticks, worst steady error %.2f frames\n", writes, ticks, worst_late);
+}
+
+// The bridge pauses the sender on menus/events/ownership loss. A follower keeps the owner's last
+// sample, so the owner's sequence must continue after the pause or every packet is "old".
+static void test_sender_pause(void) {
+    SstAnimSender tx; sst_anim_sender_begin(&tx, &area, 1);
+    fresh(2, 0, SST_ANIM_POLICY_FRAMES);
+    SstAnimNative n = {.state = S_WAIT, .clip = IDLE, .mode = 0, .frame = 0, .length = 60};
+    SstEnemyAnim m; uint64_t t = 0; unsigned accepted = 0, last_seq = 0;
+    for (; t < 2000; t += 33) {
+        n.frame = fmodf((float)t * 0.03f, 60);
+        if (sst_anim_sender_observe(&tx, KEY, INSTANCE, PROFILE, &n, t, &m)) {
+            m.from = 2; m.presence_generation = 1; m.received_ms = t; last_seq = m.sequence;
+            accepted += sst_anim_receive(&follower, &m, t);
+        }
+    }
+    CHECK(accepted > 5 && last_seq > 5);
+    sst_anim_sender_pause(&tx);                   // menu: owner stops observing for a while
+    t += 5000;
+    sst_anim_begin_at(&follower, &area, 1, 2, t); // follower keeps its tracks (same load/area)
+    n.frame = 3;
+    CHECK(sst_anim_sender_observe(&tx, KEY, INSTANCE, PROFILE, &n, t, &m)); // resumes at once
+    CHECK(m.sequence == last_seq + 1 && m.frame == 3);
+    m.from = 2; m.presence_generation = 1; m.received_ms = t;
+    CHECK(sst_anim_receive(&follower, &m, t));
+    // A full reset (begin on a new load) restarts sequences; followers reset on the same load change.
+    sst_anim_sender_begin(&tx, &area, 2);
+    CHECK(sst_anim_sender_observe(&tx, KEY, INSTANCE, PROFILE, &n, t + 33, &m) && m.sequence == 1);
+    sst_anim_sender_pause(NULL);
+}
+
 int main(void) {
+    test_sender_pause();
+    test_bridge_helpers();
+    test_bridge_playout();
     test_codec();
     test_predict();
     test_sender();
