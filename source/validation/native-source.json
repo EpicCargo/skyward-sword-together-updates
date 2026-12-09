@@ -3,7 +3,7 @@
   "engine_tree": "95b1122986cf154a8479f9b0893a48434078eb9d",
   "engine_patches": 61,
   "native_file_sha256": {
-    "client/Makefile": "1a977dc1b3c0f502da6df09525ff8851cd13601666e490c61b6ed029a28ebd73",
+    "client/Makefile": "3e98322c3bd32554d995ce030fbe8affd7bafe92de6c29f598bd241563ab5610",
     "client/src/sst_animation.c": "a0e2799fa417033c65f7d05652e7f4f48e571d9b63b2842f27291f6c92b6fe8c",
     "client/src/sst_animation.h": "9a45eb9edb4f93dad5aaf5f7718a7bba52df9ff8faeed2dac72d5b9e74ed7dde",
     "client/src/sst_avatar.c": "1975c25019362194b4ab29d075852763de71a0e89d6d59001df1f71f74a29234",
