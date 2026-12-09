@@ -1,0 +1,55 @@
+From 9969a2eef72d03091e6b7f8c8bf135782beffd5c Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 9 Dec 2026 13:46:21 -0500
+Subject: [PATCH] Restore GAMELIB_ID: the bundled generator predates the throw
+ site patch
+
+---
+ Makefile            | 3 +--
+ runtime/gamelib.h   | 2 +-
+ tools/build_game.py | 2 +-
+ 3 files changed, 3 insertions(+), 4 deletions(-)
+
+diff --git a/Makefile b/Makefile
+index 452c995..ff249e9 100644
+--- a/Makefile
++++ b/Makefile
+@@ -118,8 +118,7 @@ endif
+ GAMELIB_SRCS := tools/gen.py tools/lifter.py tools/analyze.py tools/nso.py tools/passes.py tools/patches.py \
+                 tools/simd_c.py tools/rando/patch_variants.json tools/gamelib_entry.c runtime/hle/hle_symbols.txt \
+                 runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h
+-# Bumped for tools/patches.py THROW_GESTURE_SITE (test throwpoke).
+-GAMELIB_ID ?= 5e5bafbb450f8972
++GAMELIB_ID ?= 5e5bafbb450f894b
+ 
+ RT_OBJ   := $(patsubst runtime/%.c,$(B)/rt/%.o,$(RT_SRC))
+ RTFLAGS  := -O2 -g -fno-strict-aliasing -Wall -Wno-unused-function -Iruntime -Iruntime/nvn -DGAMELIB_ID='"$(GAMELIB_ID)"' $(DEPINC) $(OSFLAGS)
+diff --git a/runtime/gamelib.h b/runtime/gamelib.h
+index 42b07c2..1175205 100644
+--- a/runtime/gamelib.h
++++ b/runtime/gamelib.h
+@@ -22,7 +22,7 @@
+ // GAMELIB_ID (-D, from the Makefile): a hash of the generator and the headers the game code is compiled against. A
+ // library built with another one is rebuilt, not loaded.
+ #ifndef GAMELIB_ID
+-#define GAMELIB_ID "5e5bafbb450f8972"
++#define GAMELIB_ID "5e5bafbb450f894b"
+ #endif
+ #define GAMELIB_ABI 2
+ 
+diff --git a/tools/build_game.py b/tools/build_game.py
+index 20bca3d..d946d9a 100644
+--- a/tools/build_game.py
++++ b/tools/build_game.py
+@@ -33,7 +33,7 @@ OUT_DLL = os.path.abspath("extracted/skygame.dll")
+ IMPLIB = os.path.abspath("skyrecomp.dll.a")
+ 
+ # Matching GAMELIB_ID for skyrecomp.exe
+-GAMELIB_ID = "5e5bafbb450f8972"
++GAMELIB_ID = "5e5bafbb450f894b"
+ 
+ os.makedirs(OBJ_DIR, exist_ok=True)
+ CACHE_ID = os.path.join(OBJ_DIR, 'build.id')
+-- 
+2.43.0
+
