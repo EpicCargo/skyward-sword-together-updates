@@ -1,0 +1,223 @@
+From 5992cf8a48c34665a238de937eb01a1482c957f0 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 9 Dec 2026 04:00:46 -0500
+Subject: [PATCH] Replay first-person peer sources into the live world pass
+
+---
+ runtime/nvn/vulkan/exec.c | 120 ++++++++++++++++++--------------------
+ 1 file changed, 57 insertions(+), 63 deletions(-)
+
+diff --git a/runtime/nvn/vulkan/exec.c b/runtime/nvn/vulkan/exec.c
+index 796eb6f..a8ce153 100644
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -1030,10 +1030,8 @@ static inline bool ss_need(uint32_t bit, bool same) {
+ static void vk_end_pass_at(int line);
+ void vk_end_pass(void) { vk_end_pass_at(0); }
+ #define vk_end_pass() vk_end_pass_at(__LINE__)
+-static void sst_fp_maybe_replay(void);
+ static void vk_end_pass_at(int line) {
+     if (!in_pass) return;
+-    sst_fp_maybe_replay(); // first person: remote puppets still need a source draw in this pass
+     if (prof && line < 4096) prof_end_line[line]++;
+     vkCmdEndRendering(vk_cmd());
+     in_pass = false;
+@@ -1051,12 +1049,9 @@ static void vk_end_pass_at(int line) {
+ 
+ static uint32_t level_extent(uint32_t v, uint32_t lv) { v >>= lv; return v ? v : 1; }
+ 
+-static RtState sst_fp_pass_rt;
+-static void sst_fp_note_pass_rt(void) { sst_fp_pass_rt = st.rt; }
+ static void begin_pass(void) {
+     if (in_pass && !st.rt_dirty) return;
+     vk_end_pass();
+-    sst_fp_note_pass_rt();
+     if (dl_on == 2) renderer_flush();  // (LARECOMP_VK_DEVLOST_TRACE=2: each pass its own submission)
+     st.rt_dirty = false;
+     VkCommandBuffer cb = vk_cmd();
+@@ -2831,8 +2826,7 @@ static bool source74_hide_enabled(void) {
+ }
+ 
+ static void draw_(CmdRec *r, bool indexed,SstOriginMarker origin);
+-static unsigned sst_fp_anchor_mesh; // 1 + Link mesh whose cached visible draw should follow this native draw
+-static void sst_fp_anchor_replay(void);
++static void sst_fp_world_replay(void);
+ static void draw(CmdRec *r, bool indexed,SstOriginMarker invocation) {
+     PROF_T0();
+     SstOriginMarker recorded;memcpy(recorded.bytes,r->source_origin,16);
+@@ -2851,7 +2845,7 @@ static void draw(CmdRec *r, bool indexed,SstOriginMarker invocation) {
+     if(forced)source78_batch_forced=true;
+     draw_(r,indexed,effective);
+     if(forced)sst_origin_replay_leave(); // also covers every draw_ early return
+-    if(sst_fp_anchor_mesh)sst_fp_anchor_replay();
++    sst_fp_world_replay(); // first person: cached Link sources for peers, right after a live world draw
+     PROF_ADD(prof_draw);
+ }
+ static uint64_t prof_tp_;
+@@ -2864,8 +2858,8 @@ typedef struct {
+     void *ubo[6][18]; uint64_t frame, seen; SstScene scene; uint64_t player; uint32_t instance;
+ } SstFpEntry;
+ static SstFpEntry sst_fp_cache[SST_FP_MESHES];
+-static uint64_t sst_fp_link_frame = ~0ull, sst_fp_done_frame = ~0ull;
+-static struct { uint64_t saved, replay_frames, replay_draws; } sst_fp_stats;
++static uint64_t sst_fp_link_frame = ~0ull;
++static struct { uint64_t saved, replay_frames, replay_draws, puppet_draws, format_skips, evicted; } sst_fp_stats;
+ static void sst_fp_clear(SstFpEntry *e) {
+     for (unsigned s = 0; s < 6; s++) for (unsigned i = 0; i < 18; i++) { free(e->ubo[s][i]); e->ubo[s][i] = NULL; }
+     e->valid = false;
+@@ -2886,7 +2880,12 @@ static void sst_fp_save(uint16_t mesh, const CmdRec *r, bool indexed, const SstL
+     if (e && frame - e->frame < 8 && !strcmp(e->scene.stage, local->scene.stage) && e->scene.room == local->scene.room &&
+         e->scene.layer == local->scene.layer && e->player == local->player_address && e->instance == local->player_instance) return;
+     if (!e) e = empty;
+-    if (!e) return;
++    if (!e) {  // full: reuse the entry least recently drawn (never one drawn this frame)
++        for (unsigned i = 0; i < SST_FP_MESHES; i++)
++            if (sst_fp_cache[i].seen != frame && (!e || sst_fp_cache[i].seen < e->seen)) e = &sst_fp_cache[i];
++        if (!e) return;
++        sst_fp_stats.evicted++;
++    }
+     sst_fp_clear(e);
+     e->state = st;
+     for (unsigned s = 0; s < 6; s++)
+@@ -2905,67 +2904,59 @@ static void sst_fp_save(uint16_t mesh, const CmdRec *r, bool indexed, const SstL
+     e->valid = true; e->seen = frame;
+     sst_fp_stats.saved++;
+ }
+-static void sst_fp_maybe_replay(void) {
++static bool sst_fp_same_target(const NvnTexture *a, const NvnTexture *b) {
++    return (!a) == (!b) && (!a || a->format == b->format);
++}
++// First person draws the world into different (offscreen) targets than the cached third-person
++// Link pass, so cached draws are re-issued into the LIVE world pass: live targets (format-checked),
++// viewport/scissor/depth range, projection and scene camera block. Runs between draws only.
++static uint64_t sst_fp_world_frame = ~0ull;
++static void sst_fp_world_replay(void) {
+     if (sst_fp_replaying || !g_is_skyward || !g_sst.show_avatars || !sst_rig_ready()) return;
+     uint64_t frame = renderer_present_count();
+-    if (sst_fp_link_frame == frame || sst_fp_done_frame == frame) return;
+-    if (sst_fp_link_frame == ~0ull || frame - sst_fp_link_frame < 2) return; // brief gaps: one stale frame is fine
+-    SstLocal local = sst_game_local();
+-    if (!local.valid || !local.pose.max_health) return;
+-    // Only ordinary gameplay: cutscenes/events and boss intros hide Link on purpose.
+-    if (sst_world_pose_flags() & 0xc0) return;
++    if (sst_fp_world_frame == frame || sst_fp_link_frame == frame || sst_fp_link_frame == ~0ull) return;
++    if (!in_pass || !st.ds[0] || !st.ds[1] || !(st.channel_mask & 0xF) || st.ubuf[0][0].size != 864 || !st.ubuf[0][0].addr ||
++        st.viewport[0][0] != 0 || st.viewport[0][1] != 0) return;
++    const float *u = (const float *)(uintptr_t)st.ubuf[0][0].addr;
++    if (u[14] != -1 || u[15] != 0) return;  // perspective model draw (same marker as Link's own draws)
++    static uint64_t checked = ~0ull; static bool fp_on; static SstLocal local;
++    if (checked != frame) {
++        checked = frame; local = sst_game_local();
++        fp_on = local.valid && local.pose.max_health && local.pose.action == 104 && !(sst_world_pose_flags() & 0xc0);
++    }
++    if (!fp_on) return;
++    sst_fp_world_frame = frame;
++    __typeof__(st) live = st;
++    float live_proj[16]; memcpy(live_proj, u, sizeof live_proj);
+     bool any = false;
++    sst_fp_replaying = true;
+     for (unsigned i = 0; i < SST_FP_MESHES; i++) {
+         SstFpEntry *e = &sst_fp_cache[i];
+         if (!e->valid) continue;
+         if (strcmp(e->scene.stage, local.scene.stage) || e->scene.room != local.scene.room || e->scene.layer != local.scene.layer ||
+-            e->player != local.player_address || e->instance != local.player_instance) { sst_fp_clear(e); continue; }
+-        // Only meshes drawn in the last visible frame: anything older may hold freed resources.
+-        if (e->seen != sst_fp_link_frame) { sst_fp_clear(e); continue; }
+-        if (!memcmp(&e->state.rt, &sst_fp_pass_rt, sizeof(RtState))) any = true;
+-    }
+-    if (!any) return;
+-    sst_fp_done_frame = frame;
+-    __typeof__(st) saved = st;
+-    sst_fp_replaying = true;
+-    for (unsigned i = 0; i < SST_FP_MESHES; i++) {
+-        SstFpEntry *e = &sst_fp_cache[i];
+-        if (!e->valid || memcmp(&e->state.rt, &sst_fp_pass_rt, sizeof(RtState))) continue;
+-        st = e->state; st.rt_dirty = false;
+-        CmdRec rec = e->rec;
+-        SstOriginMarker none = {{0}};
++            e->player != local.player_address || e->instance != local.player_instance || e->seen != sst_fp_link_frame) { sst_fp_clear(e); continue; }
++        // The cached guest geometry must still be the same Link mesh (equipment changes free models).
++        if (sst_avatar_mesh_id((const void *)(uintptr_t)e->state.vbuf[0].addr, e->state.vbuf[0].size) != e->mesh) { sst_fp_clear(e); continue; }
++        bool fits = e->state.rt.ncolor == live.rt.ncolor && sst_fp_same_target(e->state.rt.depth, live.rt.depth);
++        for (int c = 0; fits && c < live.rt.ncolor; c++) fits = sst_fp_same_target(e->state.rt.color[c], live.rt.color[c]);
++        if (!fits) { sst_fp_stats.format_skips++; continue; }
++        st = e->state;
++        st.rt = live.rt; st.rt_dirty = false;
++        memcpy(st.viewport, live.viewport, sizeof st.viewport);
++        memcpy(st.scissor, live.scissor, sizeof st.scissor);
++        memcpy(st.depth_range, live.depth_range, sizeof st.depth_range);
++        if (e->ubo[0][0] && st.ubuf[0][0].size >= sizeof live_proj) memcpy(e->ubo[0][0], live_proj, sizeof live_proj);
++        if (live.ubuf[0][5].addr) st.ubuf[0][5] = live.ubuf[0][5];  // live scene camera block
++        guest_copy_flush();  // the patched private copy must not reuse an earlier upload
++        CmdRec rec = e->rec; SstOriginMarker none = {{0}};
+         draw_(&rec, e->indexed, none);
+         sst_fp_stats.replay_draws++;
++        any = true;
+     }
+     sst_fp_replaying = false;
+-    st = saved;
++    st = live;
+     ss_forget();
+-    sst_fp_stats.replay_frames++;
+-}
+-static void sst_fp_anchor_replay(void) {
+-    unsigned want = sst_fp_anchor_mesh; sst_fp_anchor_mesh = 0;
+-    if (!want || sst_fp_replaying || !sst_rig_ready()) return;
+-    uint64_t frame = renderer_present_count();
+-    SstLocal local = sst_game_local();
+-    if (!local.valid || (sst_world_pose_flags() & 0xc0)) return;
+-    for (unsigned i = 0; i < SST_FP_MESHES; i++) {
+-        SstFpEntry *e = &sst_fp_cache[i];
+-        if (!e->valid || e->mesh != want - 1u) continue;
+-        if (strcmp(e->scene.stage, local.scene.stage) || e->scene.room != local.scene.room || e->scene.layer != local.scene.layer ||
+-            e->player != local.player_address || e->instance != local.player_instance || e->seen != sst_fp_link_frame ||
+-            memcmp(&e->state.rt, &st.rt, sizeof(RtState))) return;
+-        __typeof__(st) saved = st;
+-        st = e->state; st.rt_dirty = false;
+-        sst_fp_replaying = true;
+-        CmdRec rec = e->rec; SstOriginMarker none = {{0}};
+-        draw_(&rec, e->indexed, none);
+-        sst_fp_replaying = false;
+-        st = saved;
+-        ss_forget();
+-        sst_fp_done_frame = frame; // the end-of-pass fallback is not needed this frame
+-        sst_fp_stats.replay_draws++;
+-        return;
+-    }
++    if (any) sst_fp_stats.replay_frames++;
+ }
+ static void draw_(CmdRec *r, bool indexed,SstOriginMarker origin) {
+     bool forced=sst_origin_is_forced(origin);bool hide_native=sst_fp_replaying;SstOriginProof source_proof={0};SstLocal forced_local={0};
+@@ -3508,7 +3499,7 @@ static void draw_(CmdRec *r, bool indexed,SstOriginMarker origin) {
+                         SstAnimationPose animation;
+                         bool streamed = rig[peer].ready;
+                         if (fp && !streamed) continue; // the legacy cache needs a live local source
+-                        if (!fp && !forced && !visible_source && streamed) { sst_fp_anchor_mesh = avatar_mesh + 1u; continue; } // re-issued after this draw
++                        if (!fp && !forced && !visible_source && streamed) continue; // first-person world replay draws this peer
+                         const SstPose *placement = streamed ? &remote[peer].pose : &replay[peer].pose;
+                         if (!streamed) {
+                             uint16_t peer_mesh=sst_avatar_remote_pose_mesh(avatar_mesh,pose_mesh,remote[peer].pose.equip_flags);
+@@ -3545,6 +3536,7 @@ static void draw_(CmdRec *r, bool indexed,SstOriginMarker origin) {
+                         }
+                         if (!use_index) vkCmdDraw(cb, count, 1, first, base_inst);
+                         else vkCmdDrawIndexed(cb, icount, 1, 0, base_vertex, base_inst);
++                        if (fp) sst_fp_stats.puppet_draws++;
+                         if(positions.size && (use_index?icount:count))
+                             sst_remote_carry_drawn(&local.scene,&remote[peer],placement);
+                         if(depth77_index!=UINT32_MAX)vkCmdEndQuery(cb,depth77_queries[cur_sub].pool,depth77_index);
+@@ -3562,8 +3554,10 @@ static void draw_(CmdRec *r, bool indexed,SstOriginMarker origin) {
+                             (unsigned long long)a.resumes, (unsigned long long)a.attachments, (unsigned long long)a.attachment_hits,
+                             (unsigned long long)a.rigid_skips, (unsigned long long)a.skinned_hits, (unsigned long long)a.skinned_misses);
+                         SstRigStats rs = sst_rig_stats();
+-                        LOG("[sst-fp] saved=%llu replay_frames=%llu replay_draws=%llu\n", (unsigned long long)sst_fp_stats.saved,
+-                            (unsigned long long)sst_fp_stats.replay_frames, (unsigned long long)sst_fp_stats.replay_draws);
++                        LOG("[sst-fp] saved=%llu replay_frames=%llu replay_draws=%llu puppet_draws=%llu format_skips=%llu evicted=%llu\n",
++                            (unsigned long long)sst_fp_stats.saved, (unsigned long long)sst_fp_stats.replay_frames,
++                            (unsigned long long)sst_fp_stats.replay_draws, (unsigned long long)sst_fp_stats.puppet_draws,
++                            (unsigned long long)sst_fp_stats.format_skips, (unsigned long long)sst_fp_stats.evicted);
+                         LOG("[sst-rig] ready=%d solved=%llu solve_failed=%llu packets=%llu received=%llu rejected=%llu prepared=%llu uniform_ok=%llu denied=%llu streamed_peers=%d\n",
+                             sst_rig_ready(), (unsigned long long)rs.solved, (unsigned long long)rs.solve_failed,
+                             (unsigned long long)rs.packets, (unsigned long long)rs.received, (unsigned long long)rs.rejected,
+-- 
+2.43.0
+
