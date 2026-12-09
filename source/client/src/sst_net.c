@@ -1123,6 +1123,12 @@ void sst_net_send_pose(const SstPose *p) {
     if (sock != SST_INVALID_SOCKET && status == SST_ONLINE &&
         ((udp_active && udp_scene) || send_len < 64 * 1024)) {
         Buf b = {.n = 0}; put_pose(&b, p); queue_live(T_POSE, &b,0);
+        // Also a 10 Hz reliable copy while UDP carries movement: UDP can starve or lose
+        // datagrams, and a stale pose hides the avatar and splits enemy owner election.
+        static uint64_t tcp_pose_at;
+        uint64_t now = sst_now_ms();
+        if (udp_active && udp_scene && now - tcp_pose_at >= 100 && send_len < 4 * 1024 && queue_frame(T_POSE, &b))
+            tcp_pose_at = now;
     }
     pthread_mutex_unlock(&mu);
 }

@@ -1,5 +1,5 @@
 diff --git a/sst_net.c b/sst_net.c
-index de27398..297d5d9 100644
+index de27398..3de972c 100644
 --- a/sst_net.c
 +++ b/sst_net.c
 @@ -2,11 +2,13 @@
@@ -372,7 +372,17 @@ index de27398..297d5d9 100644
      failure=SST_FAIL_NONE;attempts=consecutive_failures=handshakes=0;retry_at=handshake_at=0;
      connect_timeout_ms=env_ms("SST_CONNECT_TIMEOUT_MS",5000);
      handshake_timeout_ms=env_ms("SST_HANDSHAKE_TIMEOUT_MS",10000);
-@@ -1015,6 +1127,16 @@ void sst_net_send_pose(const SstPose *p) {
+@@ -1011,10 +1123,26 @@ void sst_net_send_pose(const SstPose *p) {
+     if (sock != SST_INVALID_SOCKET && status == SST_ONLINE &&
+         ((udp_active && udp_scene) || send_len < 64 * 1024)) {
+         Buf b = {.n = 0}; put_pose(&b, p); queue_live(T_POSE, &b,0);
++        // Also a 10 Hz reliable copy while UDP carries movement: UDP can starve or lose
++        // datagrams, and a stale pose hides the avatar and splits enemy owner election.
++        static uint64_t tcp_pose_at;
++        uint64_t now = sst_now_ms();
++        if (udp_active && udp_scene && now - tcp_pose_at >= 100 && send_len < 4 * 1024 && queue_frame(T_POSE, &b))
++            tcp_pose_at = now;
+     }
      pthread_mutex_unlock(&mu);
  }
  
@@ -389,7 +399,7 @@ index de27398..297d5d9 100644
  void sst_net_send_flag(uint8_t kind, uint16_t index, uint8_t value) {
      pthread_mutex_lock(&mu);
      if (sock != SST_INVALID_SOCKET && status == SST_ONLINE) {
-@@ -1117,6 +1239,23 @@ void sst_net_poll_motion(SstMotionFn fn, void *user) {
+@@ -1117,6 +1245,23 @@ void sst_net_poll_motion(SstMotionFn fn, void *user) {
      pthread_mutex_unlock(&mu);
      if (fn) for (int i = 0; i < n; i++) fn(&batch[i], user);
  }
@@ -413,7 +423,7 @@ index de27398..297d5d9 100644
  void sst_net_send_prop(const SstProp *prop) {
      if (!sst_prop_valid(prop)) return;
      pthread_mutex_lock(&mu);
-@@ -1148,6 +1287,41 @@ void sst_net_poll_props(SstPropFn fn, void *user) {
+@@ -1148,6 +1293,41 @@ void sst_net_poll_props(SstPropFn fn, void *user) {
      pthread_mutex_unlock(&mu);
      if (fn) for (int i = 0; i < count; i++) fn(&batch[i], user);
  }
@@ -455,7 +465,7 @@ index de27398..297d5d9 100644
  bool sst_net_send_pickup(const SstPickup *pickup) {
      if (!sst_pickup_valid(pickup)) return false;
      bool queued = false;
-@@ -1187,9 +1361,28 @@ void sst_net_poll_chests(SstChestFn fn, void *user) {
+@@ -1187,9 +1367,28 @@ void sst_net_poll_chests(SstChestFn fn, void *user) {
      if (fn) for (int i = 0; i < n; i++) fn(&batch[i], user);
  }
  uint16_t sst_net_motion_owner(const SstScene *scene, bool eligible) {

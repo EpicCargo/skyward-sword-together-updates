@@ -151,6 +151,7 @@ static bool udp_send(Host *h, Peer *to, unsigned type, const uint8_t *body, size
     if (!len) return false;
     return sst_socket_sendto(h->udp,out,len,(void *)&to->udp_address,sizeof to->udp_address)==(ptrdiff_t)len;
 }
+static bool forward_reliable; // set while forwarding a frame that arrived over TCP
 static void forward(Host *h, Peer *from, unsigned type, const uint8_t *body, size_t n) {
     Packet b = {0};
     u16(&b, from->id);
@@ -169,7 +170,7 @@ static void forward(Host *h, Peer *from, unsigned type, const uint8_t *body, siz
                              to->scene.room != from->scene.room || to->scene.layer != from->scene.layer))
             continue;
         if ((type == PROP || type == PROPS_ALL || type == PROP_EVENT) && strcmp(to->team, from->team)) continue;
-        if ((type==POSE || type==MOTION) && from->udp_scene_ready && udp_live(to,sst_now_ms())) {
+        if ((type==POSE || type==MOTION) && !(type==POSE && forward_reliable) && from->udp_scene_ready && udp_live(to,sst_now_ms())) {
             uint8_t live[128];
             live[0]=from->id; live[1]=from->id>>8;
             sst_udp_put32(live+2,from->udp_scene); sst_udp_put32(live+6,to->udp_scene);
@@ -494,7 +495,9 @@ static void receive_frame(Host *h, Peer *p, unsigned type, const uint8_t *b, siz
         memcpy(p->pose, b, n);
         p->has_pose = true;
         p->last_pose = sst_now_ms();
+        forward_reliable = true;  // a TCP pose stays on TCP (it is the reliable fallback copy)
         forward(h, p, type, b, n);
+        forward_reliable = false;
         break;
     case SKEL: // optional streamed skeleton segment; opaque to the host, area scoped like POSE
         if (n >= 7 && n <= 510 && p->has_pose) forward(h, p, type, b, n);
