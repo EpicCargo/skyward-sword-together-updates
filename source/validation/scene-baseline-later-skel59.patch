@@ -1,5 +1,5 @@
 diff --git a/sst_net.c b/sst_net.c
-index de27398..8d10e11 100644
+index de27398..51ced38 100644
 --- a/sst_net.c
 +++ b/sst_net.c
 @@ -2,11 +2,13 @@
@@ -408,3 +408,14 @@ index de27398..8d10e11 100644
  bool sst_net_send_pickup(const SstPickup *pickup) {
      if (!sst_pickup_valid(pickup)) return false;
      bool queued = false;
+@@ -1187,6 +1354,10 @@ void sst_net_poll_chests(SstChestFn fn, void *user) {
+     if (fn) for (int i = 0; i < n; i++) fn(&batch[i], user);
+ }
+ uint16_t sst_net_motion_owner(const SstScene *scene, bool eligible) {
++    // Judge ourselves exactly as peers judge us from our pose flags (sst_motion_eligible): motion
++    // enabled and no event/boss bit. Otherwise a player in an event elects itself while everyone
++    // else skips it, and two clients both drive the same enemies.
++    eligible = eligible && sst_motion_enabled() && !(sst_world_pose_flags() & 0xc0);
+     pthread_mutex_lock(&mu);
+     uint16_t owner = status == SST_ONLINE ?
+         sst_motion_owner(my_id, eligible, scene, cfg.team, players, SST_MAX_PLAYERS, sst_now_ms()) : 0;

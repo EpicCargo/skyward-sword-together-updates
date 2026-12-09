@@ -1354,6 +1354,10 @@ void sst_net_poll_chests(SstChestFn fn, void *user) {
     if (fn) for (int i = 0; i < n; i++) fn(&batch[i], user);
 }
 uint16_t sst_net_motion_owner(const SstScene *scene, bool eligible) {
+    // Judge ourselves exactly as peers judge us from our pose flags (sst_motion_eligible): motion
+    // enabled and no event/boss bit. Otherwise a player in an event elects itself while everyone
+    // else skips it, and two clients both drive the same enemies.
+    eligible = eligible && sst_motion_enabled() && !(sst_world_pose_flags() & 0xc0);
     pthread_mutex_lock(&mu);
     uint16_t owner = status == SST_ONLINE ?
         sst_motion_owner(my_id, eligible, scene, cfg.team, players, SST_MAX_PLAYERS, sst_now_ms()) : 0;
