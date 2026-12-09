@@ -195,3 +195,9 @@ Each item names the evidence it still needs. None of them is assumed known.
 - Thrown objects: the release state is at actor+0x358 (not 0x368; 1 = carried, 4 = released/unlinked) and
   the world velocity is the vec3 at actor+0x1e8 (units per frame), both from static analysis of the 0x1f0
   code. They are still to be confirmed live.
+- Live (patch 0067 `throwpoke`): forcing bit 7 of player+0x63f1 while the tilt is 1.00 does not produce
+  action 65. The trace shows trig=0x80 with tilt=1.00 for ~10 samples and the player stays in action 67.
+  The game evidently rebuilds the trigger from its own gesture state before the check (no static writer
+  exists, so it is likely a bulk copy), so the poke can't simulate a throw. Scripted throw tests need
+  the gesture source first. Throws by real players are unaffected; receivers present the release through the
+  existing DROP/PLACE rest path until THROW presentation (hook 2) exists.
