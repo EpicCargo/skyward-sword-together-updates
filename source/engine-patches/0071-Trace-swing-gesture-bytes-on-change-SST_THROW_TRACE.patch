@@ -1,0 +1,28 @@
+From caeab7cba859e8f6bd80ba94aca6eab562ea66a4 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 9 Dec 2026 12:20:36 -0500
+Subject: [PATCH] Trace swing gesture bytes on change (SST_THROW_TRACE)
+
+---
+ runtime/hle/sst_dev.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/runtime/hle/sst_dev.c b/runtime/hle/sst_dev.c
+index 70cd7c6..d536767 100644
+--- a/runtime/hle/sst_dev.c
++++ b/runtime/hle/sst_dev.c
+@@ -182,6 +182,11 @@ static void dev_update(Cpu *c) {
+         if(++armed>600){test_throw_ticks=0;armed=0;LOG("[sst-dev] throwpoke expired: tilt never passed 0.75\n");}
+         else if(tilt>0.75f||tilt<0.25f){test_throw_ticks--;uint8_t *trig=(uint8_t *)(uintptr_t)(local.player_address+0x63f1);*trig|=0x80;if(!test_throw_ticks)armed=0;}
+     }
++    if(ready && ENV("SST_THROW_TRACE")) {  // test-only: swing gesture bytes around any nonzero change (sword or carry)
++        static uint8_t last[16];const uint8_t *g=(const uint8_t *)(uintptr_t)(local.player_address+0x63f0);
++        if(memcmp(last,g,16)){memcpy(last,g,16);
++            LOG("[sst-gesture] action=%u 63f0:",(unsigned)local.pose.action);for(int i=0;i<16;i++)LOG(" %02x",g[i]);LOG("\n");}
++    }
+     if(ready && ENV("SST_THROW_TRACE") && local.pose.action>=63 && local.pose.action<=67) {  // test-only throw gate trace
+         static unsigned tick;if(++tick%3==0){
+             float tilt,pv[3];uint8_t trig;uint16_t anim;const uint8_t *pl=(const uint8_t *)(uintptr_t)local.player_address;
+-- 
+2.43.0
+
