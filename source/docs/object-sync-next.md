@@ -244,3 +244,9 @@ Each item names the evidence it still needs. None of them is assumed known.
   under any tried flick combination. The button-mode throw is decided by a different routine that consumes
   the direction slots (0x02 sword / 0x04 carry). Real players throw with the game's own controls; the
   harness forces throws through throwpoke to exercise the sync, which is verified (flight, settle, BREAK).
+- Live (big scenario, 2026-12-09): the host lifts, carries and puts down a Knight Academy hall Barrel
+  (actions 63 -> 64 -> 67 -> 66). The hall barrels are p1=ffffff30/ffffff70, i.e. (params >> 6) & 3 < 2:
+  quest barrels (the academy chore), which the adapter excludes on purpose, so no updates are sent. The
+  guest sees the host's lifting pose without the barrel. The hall BigTubo at (3011, -3470) could not be
+  reached by test placement (the player stops at z = -3288), so big-pot carry still needs a reachable big
+  pot elsewhere.
