@@ -109,10 +109,12 @@ All of it sits behind the existing props-sharing setting and the online check.
 - REVOKE on the local holder logs `[sst-prop] revoke ...` and leaves a TODO. The
   only park path runs on actors that are not natively held, so it can't unlink
   Link's carry (item 4). Until that release exists, the loser still holds the
-  object locally.
-- BREAK logs once per actor and leaves a TODO. The key is tombstoned, but the
-  receiver keeps its own copy of the object until a drop-free native break or
-  delete exists (item 3).
+  object locally. The ledger refuses the revoked loser's PLACE, DROP and BREAK,
+  so its copy can't move or delete the winner's object on other clients.
+- BREAK is done (patches 0078/0079). The thrower sends BREAK when a released
+  object's actor disappears within 4 s, and the receiver deletes its copy once
+  with the native delete request. The tombstone blocks later lifts. Verified
+  live: a thrown pot that shatters removes the guest's copy.
 - Counters live in `sst_prop_lifecycle_stats`. The `[sst-props]` trace line is
   unchanged.
 - Fixture: `tests/prop_bridge_lifecycle_test.c`, modes 1 to 9.
@@ -136,7 +138,9 @@ Each item names the evidence it still needs. None of them is assumed known.
    constant for these actors is still needed; until it's known, pass 0 for
    linear extrapolation over at most 100 ms. Native physics must not move the
    actor while it is presented, exactly as for CARRY.
-3. **Break detection (sender) and application (receiver).** The sender needs a
+3. **Break detection (sender) and application (receiver).** Done in 0078/0079
+   (release-then-disappear detection, native delete request on receivers); see
+   the live notes below. Original requirements: the sender needs a
    hook on the actor's break/destroy path for a bound reviewed key, so it can
    send BREAK. That has to be told apart from deletion by a room unload, a
    reload or bridge teardown. The receiver needs a native break that

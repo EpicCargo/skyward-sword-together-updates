@@ -321,8 +321,12 @@ and clip choice are untouched by this patch.
 
 ### Remaining work
 
-- Live run (two clients, Bokoblin, policy `frames`). The frame-advance case (`adv=1`) has not been
-  observed by the probe yet: enemies were idle in Standby with the frame at 29 of 30.
+- Live run: done (2026-12-09, two full Windows clients, policy `frames`). Owner election, follower
+  reconciliation (0053, 0068) and the ENEMY_ANIM bridge with `setFrame` nudges were verified in
+  Faron Woods at 57–60 fps; buffered stderr (0073) fixed the earlier slowdowns. Receipt:
+  `validation/windows-skel59-live-20261209.json`. Probe 0060 is diagnostic only and drops the game
+  to 0.2 fps, so leave it off in play. Not yet run on two separate PCs.
+- Boss/miniboss sync stays off.
 - Bokoblins randomize their idle rate per actor, so a follower drifts against the owner and
   receives periodic `NUDGE`s. Mirroring the owner's rate through `setRate` (slot +0x30) is a
   possible next step.
