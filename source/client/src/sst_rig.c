@@ -255,9 +255,9 @@ static struct {
     _Atomic uint64_t solved, solve_failed, packets, received, rejected, prepared, uniform_ok, uniform_denied, solve_reused;
 } stats;
 // Rigid-solve residual (model units) still streamed: sword swings scale/stretch body bones and
-// fit to ~4-5 units; rejecting them froze peers on the idle pose. Body class only: hand models share
+// fit to ~4-12 units; rejecting them froze peers on the idle pose. Body class only: hand models share
 // palette sizes and still need the strict 2.0 residual to pick the right model.
-#define SST_RIG_SOLVE_MAX_ERROR 8.0f
+#define SST_RIG_SOLVE_MAX_ERROR 16.0f
 #define STAT(field) atomic_fetch_add_explicit(&stats.field, 1, memory_order_relaxed)
 #define STAT_LOAD(field) atomic_load_explicit(&stats.field, memory_order_relaxed)
 SstRigStats sst_rig_stats(void) {

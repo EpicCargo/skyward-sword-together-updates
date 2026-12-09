@@ -57,7 +57,7 @@
     "client/src/sst_resource_world.c": "b2feef3c7ba513c3185bd38a563ab2699c395d908d925350dcdcd4e57e4b7f83",
     "client/src/sst_resource_world.h": "80670d3daf98810c6dc975e92bf543086844b23e40b2da03fc68b6205d2119a5",
     "client/src/sst_reward_catalogue.inc": "d12b1cc3d8ebdd13cc6ca1f208372ad70a122b220bd123883fca7db002317e29",
-    "client/src/sst_rig.c": "4737074ad38b8a3c36d1a1a09087eede621d0f7bc6a6ede979aeaf040d8231b7",
+    "client/src/sst_rig.c": "cf2d7fc0bf5d642d36ca6f999214d9a29048bd669ae09e9ead99c27ddb18f47f",
     "client/src/sst_rig.h": "da3043eb4b705180665ae03511807c269940b498f8c02fc38875bbe31804dd93",
     "client/src/sst_scene_history.c": "94250c62bb6df3d7255191ecbb0722fffe2f29db000ec960aba3566fc9ea50f2",
     "client/src/sst_scene_history.h": "df9e49bda0f4fba439c83a26f18be44159c388bf1623a62e0f5574c23f09292d",
