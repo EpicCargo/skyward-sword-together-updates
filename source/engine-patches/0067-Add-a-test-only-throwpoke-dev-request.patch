@@ -1,14 +1,14 @@
-From 6612c68620ee64334cb479d67778097bd18d52a2 Mon Sep 17 00:00:00 2001
+From 2ac27256ef84595d3d4e426cad1de4cf59e151c7 Mon Sep 17 00:00:00 2001
 From: SST continuation <sst-continuation@localhost>
 Date: Wed, 9 Dec 2026 10:45:21 -0500
 Subject: [PATCH] Add a test-only throwpoke dev request
 
 ---
- runtime/hle/sst_dev.c | 5 +++++
- 1 file changed, 5 insertions(+)
+ runtime/hle/sst_dev.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
 
 diff --git a/runtime/hle/sst_dev.c b/runtime/hle/sst_dev.c
-index b8d8f9d..0e6d2a4 100644
+index b8d8f9d..70cd7c6 100644
 --- a/runtime/hle/sst_dev.c
 +++ b/runtime/hle/sst_dev.c
 @@ -151,6 +151,7 @@ static void finish(bool ok,const char *text) {
@@ -27,12 +27,14 @@ index b8d8f9d..0e6d2a4 100644
      else if(n>=1 && !strcmp(command,"rejoin") && !sst_host_port()){LOG("[sst-dev] rejoin: dropping and reconnecting the co-op link\n");sst_connect();}  // test-only, joiners only
  }
  static void dev_update(Cpu *c) {
-@@ -175,6 +177,9 @@ static void dev_update(Cpu *c) {
+@@ -175,6 +177,11 @@ static void dev_update(Cpu *c) {
      in_dev=true;test_input();uint64_t now=sst_now_ms();SstLocal local={0};bool ready=bindings && ordinary_game(&local);
      if(ready && tracked_actor && (local.player_address!=tracked_actor||local.player_instance!=tracked_instance||!same_scene(&local.scene,&tracked_scene)))clear_motion();
      if(ready){tracked_actor=local.player_address;tracked_instance=local.player_instance;tracked_scene=local.scene;}
 +    if(ready && test_throw_ticks) {  // test-only: proves the rest of the throw path (action 65) without the gesture detector
-+        test_throw_ticks--;uint8_t *trig=(uint8_t *)(uintptr_t)(local.player_address+0x63f1);*trig|=0x80;
++        static unsigned armed;float tilt;memcpy(&tilt,(const void *)(uintptr_t)(local.player_address+0x6534),4);
++        if(++armed>600){test_throw_ticks=0;armed=0;LOG("[sst-dev] throwpoke expired: tilt never passed 0.75\n");}
++        else if(tilt>0.75f||tilt<0.25f){test_throw_ticks--;uint8_t *trig=(uint8_t *)(uintptr_t)(local.player_address+0x63f1);*trig|=0x80;if(!test_throw_ticks)armed=0;}
 +    }
      if(ready && ENV("SST_THROW_TRACE") && local.pose.action>=63 && local.pose.action<=67) {  // test-only throw gate trace
          static unsigned tick;if(++tick%3==0){
