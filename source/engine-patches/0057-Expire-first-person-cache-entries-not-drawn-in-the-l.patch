@@ -1,0 +1,55 @@
+From 411fc091cf07eb60bc3380fabd9eb039d7bf7104 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 9 Dec 2026 03:10:53 -0500
+Subject: [PATCH] Expire first-person cache entries not drawn in the last
+ visible frame
+
+---
+ runtime/nvn/vulkan/exec.c | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/runtime/nvn/vulkan/exec.c b/runtime/nvn/vulkan/exec.c
+index 512bd4e..557af8b 100644
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -2858,7 +2858,7 @@ static void sst_fp_save(uint16_t mesh, const CmdRec *r, bool indexed, const SstL
+ #define SST_FP_MESHES 32
+ typedef struct {
+     bool valid; uint16_t mesh; bool indexed; CmdRec rec; __typeof__(st) state;
+-    void *ubo[6][18]; uint64_t frame; SstScene scene; uint64_t player; uint32_t instance;
++    void *ubo[6][18]; uint64_t frame, seen; SstScene scene; uint64_t player; uint32_t instance;
+ } SstFpEntry;
+ static SstFpEntry sst_fp_cache[SST_FP_MESHES];
+ static uint64_t sst_fp_link_frame = ~0ull, sst_fp_done_frame = ~0ull;
+@@ -2879,7 +2879,9 @@ static void sst_fp_save(uint16_t mesh, const CmdRec *r, bool indexed, const SstL
+         if (sst_fp_cache[i].valid && sst_fp_cache[i].mesh == mesh) { e = &sst_fp_cache[i]; break; }
+         if (!sst_fp_cache[i].valid && !empty) empty = &sst_fp_cache[i];
+     }
+-    if (e && frame - e->frame < 8 && !strcmp(e->scene.stage, local->scene.stage) && e->instance == local->player_instance) return;
++    if (e) e->seen = frame;
++    if (e && frame - e->frame < 8 && !strcmp(e->scene.stage, local->scene.stage) && e->scene.room == local->scene.room &&
++        e->scene.layer == local->scene.layer && e->player == local->player_address && e->instance == local->player_instance) return;
+     if (!e) e = empty;
+     if (!e) return;
+     sst_fp_clear(e);
+@@ -2897,7 +2899,7 @@ static void sst_fp_save(uint16_t mesh, const CmdRec *r, bool indexed, const SstL
+         }
+     e->rec = *r; e->indexed = indexed; e->mesh = mesh; e->frame = frame;
+     e->scene = local->scene; e->player = local->player_address; e->instance = local->player_instance;
+-    e->valid = true;
++    e->valid = true; e->seen = frame;
+     sst_fp_stats.saved++;
+ }
+ static void sst_fp_maybe_replay(void) {
+@@ -2915,6 +2917,8 @@ static void sst_fp_maybe_replay(void) {
+         if (!e->valid) continue;
+         if (strcmp(e->scene.stage, local.scene.stage) || e->scene.room != local.scene.room || e->scene.layer != local.scene.layer ||
+             e->player != local.player_address || e->instance != local.player_instance) { sst_fp_clear(e); continue; }
++        // Only meshes drawn in the last visible frame: anything older may hold freed resources.
++        if (e->seen != sst_fp_link_frame) { sst_fp_clear(e); continue; }
+         if (!memcmp(&e->state.rt, &sst_fp_pass_rt, sizeof(RtState))) any = true;
+     }
+     if (!any) return;
+-- 
+2.43.0
+
