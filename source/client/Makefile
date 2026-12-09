@@ -233,6 +233,7 @@ test: $(B)/prop_roster_test $(B)/origin_test $(B)/geometry_only_test $(B)/phase_
 	./$(B)/rejoin_test
 	./$(B)/host_id_wrap_test
 	./$(B)/host_slow_reader_test
+	./$(B)/skel_host_test
 	./$(B)/lifecycle_soak_test --quiet --seconds 30
 	./$(B)/udp_queue_test
 	python3 tests/queue_e2e.py
@@ -374,3 +375,9 @@ test: $(B)/host_slow_reader_test
 
 $(B)/host_slow_reader_test: tests/host_slow_reader_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ tests/host_slow_reader_test.c $(LIB) $(LDLIBS)
+
+# Streamed skeletons (SKEL 0x12): host scoping, size limits and backpressure.
+test: $(B)/skel_host_test
+
+$(B)/skel_host_test: tests/skel_host_test.c $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ tests/skel_host_test.c $(LIB) $(LDLIBS)

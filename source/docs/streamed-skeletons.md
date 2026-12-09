@@ -52,6 +52,12 @@ peers attached. The cache is dropped on any stage/room/layer or player-instance 
   with zero denials; maximum palette error 0.084 game units, normals 0.0007.
 - `client/tests/rig_test.c`: synthetic codec, malformed-segment, blend and ring checks
   under address/undefined sanitizers.
+- `client/tests/lifecycle_soak_test.c`: seeded SKEL traffic and faults through the real host
+  and client during reconnects, scene changes and rejoins, plus a model-checked fuzz of the
+  remote table (presence isolation, departures, restarted/wrapping ticks, ID churn).
+- `client/tests/skel_host_test.c`: host scoping (stage/room/layer, nothing before the first
+  pose), size limits, and backpressure that drops skeletons but keeps reliable frames, on both
+  the host and the client sender.
 - Live acceptance is recorded separately in the validation folder when available.
 
 ## Limits

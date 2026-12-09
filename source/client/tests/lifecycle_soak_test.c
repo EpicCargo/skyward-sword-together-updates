@@ -12,6 +12,13 @@
 // vanish, presence generations advance, own-client and same-session IDs survive reconnects,
 // reconnects succeed once the host is reachable, the client never stops as FAILED, motion
 // ownership matches ground truth, cached progress converges, queues and heap stay bounded.
+// Streamed skeletons (SKEL 0x12): raw peers and the real client send tagged segment pairs
+// (reordered, duplicated, segment 1 first or lost, stale ticks, restarted counters, wrapping
+// ticks, malformed and over/undersized segments, skeletons before the first pose in an area).
+// The host forwards a SKEL only within the receiver's area (PING/PONG scene barrier); the
+// skeleton the renderer would use always carries the displayed pose's presence/epoch; players
+// absent from the roster have no skeleton at all; a pure fuzz checks the remote table against
+// a reference model, including ID churn past the table size without LEAVE.
 //
 //   lifecycle_soak_test [--seed N] [--seconds N] [--udp] [--quiet]
 // --udp connects the client directly with UDP movement enabled (no proxy faults); raw peers
@@ -22,6 +29,7 @@
 #include "../src/sst_remote.h"
 #include "../src/sst_enemy_motion.h"
 #include "../src/sst_props.h"
+#include "../src/sst_rig.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -92,6 +100,102 @@ static bool decode(const SstPose *p, int *area, int *slot, uint32_t *epoch) {
     if (!isfinite(x) || !isfinite(y) || x != floorf(x) || y != floorf(y) || x < 0 || y < 0 || y > 1e6f) return false;
     int ix = (int)x; *area = ix / 1000; *slot = (ix % 1000) / 10; *epoch = (uint32_t)y;
     return ix % 10 == 0 && *area < AREAS && p->pos[2] == epoch_mark(*epoch);
+}
+
+// ---------------------------------------------------------------- streamed skeletons (SKEL 0x12)
+// Skeletons are self-describing: identity rotations and a three-number tag (+ a nonlinear check)
+// in the translations of joints 0/1 of every class and in every model-only part. Values below
+// 1000 survive the int16 1/32 quantization exactly; a blend of two different tags fails the check.
+// SKEL faults use their own random stream so the existing event schedule stays seed-comparable.
+static uint64_t skel_rng = 0x51e1e7a1ULL;
+static unsigned srnd(unsigned n) {
+    skel_rng ^= skel_rng << 13; skel_rng ^= skel_rng >> 7; skel_rng ^= skel_rng << 17;
+    return n ? (unsigned)((skel_rng >> 11) % n) : 0;
+}
+static unsigned skel_mark(const unsigned tag[3]) { return (tag[0] * 7u + tag[1] * 13u + tag[2] * 31u + tag[1] * tag[2]) % 997u; }
+static void skel_joint(float m[12], float x, float y, float z) {
+    float r[12] = {1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z};
+    memcpy(m, r, sizeof r);
+}
+static void skel_fill(SstRigFrame *f, uint32_t tick, const unsigned tag[3]) {
+    static const uint8_t joints[SST_RIG_CLASSES] = {35, 10, 5, 3};
+    memset(f, 0, sizeof *f);
+    f->tick = tick; f->classes = 0xf;
+    for (unsigned c = 0; c < SST_RIG_CLASSES; c++) {
+        f->joint_count[c] = joints[c];
+        for (unsigned i = 0; i < joints[c]; i++) skel_joint(f->joints[c][i], 0, 0, 0);
+        skel_joint(f->joints[c][0], (float)tag[0], (float)tag[1], (float)tag[2]);
+        skel_joint(f->joints[c][1], (float)skel_mark(tag), (float)c, 0);
+    }
+    f->part_count = 2;
+    for (unsigned i = 0; i < 2; i++) {
+        f->part_mesh[i] = (uint16_t)(46 + i);
+        skel_joint(f->part[i], (float)tag[0], (float)tag[1], (float)tag[2]);
+    }
+}
+static bool near_exact(float a, float b) { return fabsf(a - b) < 1e-3f; }
+static bool skel_identity(const float m[12]) {
+    static const float id[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    for (unsigned r = 0; r < 3; r++) for (unsigned c = 0; c < 3; c++) if (!near_exact(m[4 * r + c], id[3 * r + c])) return false;
+    return true;
+}
+// Reads the tag shared by every class and part present; false if absent, inconsistent or blended.
+static bool skel_tag(const SstRigFrame *f, unsigned tag[3]) {
+    bool have = false;
+    for (unsigned c = 0; c < SST_RIG_CLASSES; c++) {
+        if (!(f->classes & (1u << c))) continue;
+        if (f->joint_count[c] < 2) return false;
+        const float *j0 = f->joints[c][0], *j1 = f->joints[c][1];
+        unsigned t[3];
+        for (unsigned k = 0; k < 3; k++) {
+            float v = j0[4 * k + 3];
+            if (!isfinite(v) || v < 0 || v > 999.5f || !near_exact(v, roundf(v))) return false;
+            t[k] = (unsigned)lroundf(v);
+        }
+        if (!skel_identity(j0) || !skel_identity(j1) || !near_exact(j1[3], (float)skel_mark(t)) || !near_exact(j1[7], (float)c))
+            return false;
+        for (unsigned i = 2; i < f->joint_count[c]; i++)
+            if (!skel_identity(f->joints[c][i]) || !near_exact(f->joints[c][i][3], 0)) return false;
+        if (have && (t[0] != tag[0] || t[1] != tag[1] || t[2] != tag[2])) return false;
+        memcpy(tag, t, sizeof t); have = true;
+    }
+    for (unsigned i = 0; have && i < f->part_count && i < SST_RIG_MAX_PARTS; i++)
+        if (!skel_identity(f->part[i]) || !near_exact(f->part[i][3], (float)tag[0]) ||
+            !near_exact(f->part[i][7], (float)tag[1]) || !near_exact(f->part[i][11], (float)tag[2])) return false;
+    return have;
+}
+static bool skel_same(const unsigned a[3], const unsigned b[3]) { return a[0] == b[0] && a[1] == b[1] && a[2] == b[2]; }
+enum { SKEL_BUF = SST_RIG_SEGMENT_MAX + 16 };
+// Encodes both segments; false if the codec refused the frame.
+static bool skel_segments(uint32_t tick, const unsigned tag[3], uint8_t seg[2][SKEL_BUF], size_t n[2]) {
+    static SstRigFrame f;
+    skel_fill(&f, tick, tag);
+    n[0] = sst_rig_encode(&f, 0, seg[0], SKEL_BUF);
+    n[1] = sst_rig_encode(&f, 1, seg[1], SKEL_BUF);
+    return n[0] && n[1];
+}
+// Structural corruption every receiver must reject. Returns the corrupted length (in out).
+static size_t skel_corrupt(const uint8_t *seg, size_t n, unsigned segment, uint8_t out[SKEL_BUF], unsigned kind) {
+    memcpy(out, seg, n);
+    switch (kind % 8) {
+    case 0: return 1 + srnd((unsigned)n - 1);                                       // truncated
+    case 1: { size_t extra = 1 + srnd(15); memset(out + n, 0x5a, extra); return n + extra; } // trailing bytes
+    case 2: out[0] = (uint8_t)(3 + srnd(250)); return n;                           // unknown version
+    case 3: out[5] = (uint8_t)(2 + srnd(250)); return n;                           // unknown segment
+    case 4: out[6] = segment ? (uint8_t)(out[6] | 1) : (uint8_t)(1 + 2 * (1 + srnd(7))); return n; // class mask
+    case 5: memset(out + 7, 0, 8); return n;                                       // zero quaternion
+    case 6: if (segment) { out[7 + 18 * 14] = (uint8_t)(17 + srnd(200)); return n; } // part count overrun
+            out[6] = 0; return n;                                                  // body segment without body
+    default: memset(out + n, 0, SST_RIG_SEGMENT_MAX + 1 - n); return SST_RIG_SEGMENT_MAX + 1; // oversized
+    }
+}
+// Newest stored frame tick of (id, presence), ignoring freshness (now = 0 is never stale).
+static bool skel_head(uint16_t id, uint32_t presence, uint32_t near, uint32_t *head) {
+    SstRigFrame out;
+    uint32_t far = near + (1u << 20);
+    if (!sst_rig_remote_frame(id, presence, far, far, 0, 0, &out)) return false;
+    *head = out.tick;
+    return true;
 }
 
 // ---------------------------------------------------------------- pure-logic fuzz
@@ -184,6 +288,127 @@ static void fuzz_remote_sample(unsigned rounds) {
         }
     }
     sst_remote_reset();
+}
+
+// Remote skeleton table against a reference model: valid pairs, reordered, duplicated, segment 1
+// first, stale ticks, restarted counters, ticks around UINT32_MAX, malformed segments, late
+// segments of a previous presence, LEAVE, departures without LEAVE, ID churn past the table
+// size, and resets. The table's head tick is observed (skel_head) so acceptance is exact.
+static unsigned long skel_fuzz_queries, skel_fuzz_frames, skel_fuzz_accepts;
+static void fuzz_rig_remote(unsigned rounds) {
+    enum { IDS = 3 * SST_MAX_PLAYERS };
+    typedef struct { uint16_t id; uint32_t presence, tick; bool live, gone; uint64_t entry_at; } Model;
+    for (unsigned round = 0; round < rounds; round++) {
+        sst_rig_remote_reset();
+        Model m[IDS]; memset(m, 0, sizeof m);
+        uint32_t serial = 1 + srnd(1000);
+        for (int i = 0; i < IDS; i++) { m[i].id = (uint16_t)(1 + i + IDS * (round % 20)); m[i].gone = true; }
+        uint64_t now = 100000 + srnd(100000);
+        int live = 0;
+        bool leaves = round % 3 == 0; // other rounds: every departure is silent (lost session, host restart)
+        for (unsigned step = 0; step < 500; step++) {
+            now += srnd(45);
+            int i = (int)srnd(IDS);
+            Model *M = &m[i];
+            unsigned op = srnd(24);
+            if (op == 0 && !leaves) op = 1;
+            unsigned tag[3] = {M->id % 1000, M->presence % 1000, M->presence / 1000 % 1000};
+            uint8_t seg[2][SKEL_BUF]; size_t n[2];
+            if (op == 0 && M->live) {                                   // LEAVE
+                sst_rig_remote_forget(M->id); M->live = false; M->gone = true; M->entry_at = 0; live--;
+            } else if (op == 1 && M->live) {                            // vanished without LEAVE (entry ages out)
+                M->live = false; live--;
+            } else if (op <= 3 && !M->live && live < SST_MAX_PLAYERS) { // JOIN: new presence, restart or continue
+                M->live = true; live++; M->presence = ++serial;
+                M->tick = srnd(2) ? UINT32_MAX - srnd(400) : srnd(3) ? M->tick : srnd(100);
+            } else if (op == 4 && M->live) {                            // SCENE: new presence, counter continues
+                M->presence = ++serial;
+            } else if (op == 5) {                                       // idle past freshness
+                now += SST_RIG_FRESH_MS + srnd(400);
+            } else if (op == 6 && leaves && !srnd(8)) {                 // own reconnect: table reset
+                sst_rig_remote_reset();
+                for (int k = 0; k < IDS; k++) { m[k].entry_at = 0; m[k].gone = true; }
+            } else if (op == 7 && M->live) {                            // malformed: rejected, state unchanged
+                uint8_t bad[SKEL_BUF];
+                if (!skel_segments(M->tick, tag, seg, n)) { violation("skeleton codec refused a valid frame"); continue; }
+                unsigned s = srnd(2);
+                size_t bn = skel_corrupt(seg[s], n[s], s, bad, srnd(8));
+                SstRigFrame probe; unsigned ps;
+                EXPECT(!sst_rig_decode(bad, bn, &probe, &ps), "corrupted segment %u (%zu bytes) decoded", s, bn);
+                uint32_t h0 = 0, h1 = 0;
+                bool had = skel_head(M->id, M->presence, M->tick, &h0);
+                uint64_t before = sst_rig_stats().rejected;
+                // Tagged with a newer presence it still must not wipe the current one.
+                sst_rig_remote_receive(srnd(8) ? M->id : 0, M->presence + srnd(2), bad, bn, now);
+                EXPECT(sst_rig_stats().rejected == before + 1, "malformed skeleton segment not rejected");
+                bool has = skel_head(M->id, M->presence, M->tick, &h1);
+                EXPECT(had == has && h0 == h1, "malformed skeleton segment changed the table");
+            } else if (op == 8 && M->live && M->presence > 1) {         // late segment of the previous presence
+                uint32_t old = M->presence - 1, head;
+                unsigned old_tag[3] = {M->id % 1000, old % 1000, old / 1000 % 1000};
+                if (!skel_segments(M->tick, old_tag, seg, n)) { violation("skeleton codec refused a valid frame"); continue; }
+                sst_rig_remote_receive(M->id, old, seg[0], n[0], now);
+                M->gone = false;
+                if (skel_head(M->id, old, M->tick, &head) && head == M->tick) M->entry_at = now;
+            } else if (M->live) {                                       // a skeleton update
+                uint32_t tick = M->tick;
+                switch (srnd(10)) {
+                case 0: break;                                          // duplicate tick
+                case 1: tick -= 1 + srnd(60); break;                    // late / reordered
+                case 2: tick -= 301 + srnd(100000); break;              // restarted counter
+                case 3: tick += 1 + srnd(5000); break;                  // gap
+                default: tick += 1 + srnd(3); break;
+                }
+                if (!skel_segments(tick, tag, seg, n)) { violation("skeleton codec refused a valid frame"); continue; }
+                unsigned order = srnd(8);
+                int fresh_others = 0;
+                for (int k = 0; k < IDS; k++)
+                    if (k != i && m[k].entry_at && now - m[k].entry_at <= SST_RIG_FRESH_MS) fresh_others++;
+                uint32_t head = 0, after = 0;
+                bool had = skel_head(M->id, M->presence, tick, &head);
+                int32_t ahead = (int32_t)(tick - head);
+                bool expect = order != 3 && (had ? ahead > 0 || ahead < -300 : fresh_others < SST_MAX_PLAYERS);
+                if (order == 1 || order == 2) sst_rig_remote_receive(M->id, M->presence, seg[1], n[1], now); // segment 1 first
+                if (order != 3) sst_rig_remote_receive(M->id, M->presence, seg[0], n[0], now);
+                if (order == 0 || order >= 3) sst_rig_remote_receive(M->id, M->presence, seg[1], n[1], now);
+                if (order == 4) {                                       // duplicated pair
+                    sst_rig_remote_receive(M->id, M->presence, seg[0], n[0], now);
+                    sst_rig_remote_receive(M->id, M->presence, seg[1], n[1], now);
+                }
+                M->gone = false;
+                if (order != 3) M->tick = tick;
+                bool has = skel_head(M->id, M->presence, tick, &after);
+                bool accepted = order != 3 && has && after == tick && !(had && head == tick);
+                if (accepted) { M->entry_at = now; skel_fuzz_accepts++; }
+                if (expect) EXPECT(accepted, "valid skeleton for %u (tick %u) refused (had %d head %u, %d other fresh entries)",
+                                   M->id, tick, had, head, fresh_others);
+                else if (had) EXPECT(!accepted, "stale/duplicate skeleton tick %u replaced head %u", tick, head);
+                SstRigFrame out; unsigned got[3];
+                if (accepted && sst_rig_remote_frame(M->id, M->presence, tick, tick, 0, now, &out)) {
+                    EXPECT(skel_tag(&out, got) && skel_same(got, tag), "skeleton at its own tick shows another presence");
+                    if (order != 1 && order != 2)
+                        EXPECT(out.classes == 0xf && out.part_count == 2, "segment 1 not merged into tick %u (classes %#x)",
+                               tick, out.classes);
+                } else if (accepted) violation("accepted skeleton for %u not presented at its own tick", M->id);
+            }
+            // Random queries: never another presence's or a departed player's skeleton.
+            for (unsigned q = 0; q < 3; q++) {
+                Model *Q = srnd(2) ? M : &m[srnd(IDS)];
+                uint32_t pres = Q->presence + (uint32_t)srnd(3) - 1;
+                uint32_t ta = Q->tick - 20 + srnd(40), tc = ta + srnd(6) - 2;
+                float t = srnd(10) ? (float)srnd(1001) / 1000.0f : srnd(2) ? NAN : -3.0f;
+                SstRigFrame out; unsigned got[3];
+                skel_fuzz_queries++;
+                if (!sst_rig_remote_frame(Q->id, pres, ta, tc, t, now, &out)) continue;
+                skel_fuzz_frames++;
+                unsigned want[3] = {Q->id % 1000, pres % 1000, pres / 1000 % 1000};
+                EXPECT(!Q->gone, "skeleton for departed player %u presented", Q->id);
+                EXPECT(skel_tag(&out, got), "remote skeleton blends two presences or is corrupt (id %u)", Q->id);
+                EXPECT(skel_same(got, want), "skeleton of %u presence %u shows presence tag %u/%u", Q->id, pres, got[1], got[2]);
+            }
+        }
+    }
+    sst_rig_remote_reset();
 }
 
 // ---------------------------------------------------------------- fault-injecting proxy
@@ -337,12 +562,17 @@ typedef struct {
     uint64_t rejoin_at, idle_until, boundary_at, offline_at, dead_until, slow_until;
     unsigned host_gen;
     uint16_t last_id;
+    unsigned area_possible;    // areas the host may still consider ours (bit set), until the PONG barrier
+    uint32_t scene_token;      // PING token sent right after the latest SCENE
+    uint64_t skel_hold_until;  // skeletons resume a little after poses at a boundary
     uint8_t rx[1 << 18];
     size_t rn;
     int others_area[65536 / 64]; // tiny map: id -> area (ids stay small in this test)
 } Peer;
 static Peer peers[PEERS];
 static uint32_t next_epoch = 1;
+static uint32_t ping_serial;
+static unsigned long skel_forwarded, skel_tag_checked, skel_sent_bad, skel_checked, skel_absent_checked;
 enum { STORY_FLAGS = 1202, SCENE_FLAGS = 2800, FLAG_UNIVERSE = STORY_FLAGS + SCENE_FLAGS };
 static uint8_t flag_cached[FLAG_UNIVERSE], flag_delivered[FLAG_UNIVERSE]; // current host session
 static int flag_slot(unsigned kind, unsigned index) {
@@ -364,8 +594,40 @@ static void peer_scene(Peer *p) {
     frame_out(p->fd, 0x10, b, n);
     uint32_t cookie = next_epoch; uint8_t c[4]; memcpy(c, &cookie, 4);
     frame_out(p->fd, 0x0a, c, 4); // reliable UDP scene barrier; enables datagram forwarding
+    // Barrier: once the PONG arrives, every later frame was forwarded under the new scene.
+    p->scene_token = ++ping_serial; uint8_t t[4]; memcpy(t, &p->scene_token, 4);
+    frame_out(p->fd, 0x06, t, 4);
+    p->area_possible |= 1u << p->area;
+    p->skel_hold_until = sst_now_ms() + 150 + srnd(500); // the new presence is displayed before its first skeleton
     p->epoch = next_epoch++;
     p->boundary_at = sst_now_ms();
+}
+// Streamed skeleton pair tagged with (area, slot, epoch) at the current pose tick, with faults.
+// Only frames that the client must reject are corrupted; valid ones always carry the sender's truth.
+static void skel_tag_of(int area, int slot, uint32_t epoch, unsigned tag[3]) {
+    tag[0] = (unsigned)(area * 100 + slot); tag[1] = epoch % 1000; tag[2] = epoch / 1000 % 1000;
+}
+static void peer_skel(Peer *p) {
+    unsigned tag[3]; skel_tag_of(p->area, p->slot, p->epoch, tag);
+    uint8_t seg[2][SKEL_BUF], bad[SKEL_BUF]; size_t n[2];
+    unsigned kind = srnd(100);
+    uint32_t tick = p->tick;
+    if (kind >= 86 && kind < 90) tick -= 1 + srnd(40);                 // stale / reordered tick
+    if (kind >= 90 && kind < 92) tick -= 400 + srnd(5000);             // restarted counter
+    if (!skel_segments(tick, tag, seg, n)) { violation("skeleton codec refused a valid frame"); return; }
+    if (kind < 70) { frame_out(p->fd, 0x12, seg[0], n[0]); frame_out(p->fd, 0x12, seg[1], n[1]); }
+    else if (kind < 76) { frame_out(p->fd, 0x12, seg[1], n[1]); frame_out(p->fd, 0x12, seg[0], n[0]); } // segment 1 first
+    else if (kind < 80) { for (int k = 0; k < 2; k++) { frame_out(p->fd, 0x12, seg[0], n[0]); frame_out(p->fd, 0x12, seg[1], n[1]); } }
+    else if (kind < 83) frame_out(p->fd, 0x12, seg[0], n[0]);           // segment 1 lost
+    else if (kind < 86) frame_out(p->fd, 0x12, seg[1], n[1]);           // segment 0 lost
+    else if (kind < 92) { frame_out(p->fd, 0x12, seg[0], n[0]); frame_out(p->fd, 0x12, seg[1], n[1]); }
+    else if (kind < 98) {                                               // malformed; the host forwards sizes 7..510
+        unsigned s = srnd(2); size_t bn = skel_corrupt(seg[s], n[s], s, bad, srnd(8));
+        frame_out(p->fd, 0x12, bad, bn); skel_sent_bad++;
+    } else {                                                            // too short / too long for the host: dropped
+        uint8_t junk[SST_RIG_SEGMENT_MAX + 1] = {2};
+        frame_out(p->fd, 0x12, junk, srnd(2) ? 1 + srnd(6) : sizeof junk);
+    }
 }
 static void peer_pose(Peer *p) {
     SstPose pose = encode(p->area, p->slot, p->epoch, ++p->tick, p->dead ? 0 : 24);
@@ -459,6 +721,25 @@ static void peer_read(Peer *p) {
                        "host forwarded player %u pose from area %d after its SCENE to area %d",
                        from, area, p->others_area[from] - 1);
         }
+        if (type == 0x07 && n == 4) {
+            uint32_t token; memcpy(&token, b, 4);
+            if (token == p->scene_token) p->area_possible = 1u << p->area;
+        }
+        if (type == 0x12) {
+            skel_forwarded++;
+            uint16_t from = n >= 2 ? (uint16_t)(b[0] | b[1] << 8) : 0;
+            EXPECT(n >= 2 + 7 && n <= 2 + SST_RIG_SEGMENT_MAX, "host forwarded SKEL of size %zu", n);
+            static SstRigFrame f; unsigned seg, tag[3];
+            if (n >= 9 && n <= 2 + SST_RIG_SEGMENT_MAX && sst_rig_decode(b + 2, n - 2, &f, &seg) && skel_tag(&f, tag)) {
+                int area = (int)tag[0] / 100;
+                skel_tag_checked++;
+                EXPECT(area < AREAS && (p->area_possible >> area & 1),
+                       "host forwarded SKEL of area %d to peer %d in area %d", area, p->slot, p->area);
+                if (from < sizeof p->others_area / sizeof *p->others_area && p->others_area[from])
+                    EXPECT(p->others_area[from] - 1 == area, "host forwarded player %u SKEL from area %d after its SCENE to area %d",
+                           from, area, p->others_area[from] - 1);
+            }
+        }
         if (type == 0x20 && n == 6 && b[5]) {
             int slot = flag_slot(b[2], (unsigned)(b[3] | b[4] << 8));
             if (slot >= 0) flag_cached[slot] = 1;
@@ -484,7 +765,7 @@ static bool peer_join(Peer *p, bool new_identity) {
     n += put_s(b + n, name); n += put_s(b + n, "coop"); n += put_s(b + n, "team");
     memcpy(b + n, p->session, 16); n += 16;
     frame_out(p->fd, 0x01, b, n);
-    p->rn = 0; p->online = false;
+    p->rn = 0; p->online = false; p->area_possible = 0;
     memset(p->others_area, 0, sizeof p->others_area);
     uint64_t deadline = sst_now_ms() + 2000;
     while (!p->online && p->fd >= 0 && sst_now_ms() < deadline) { peer_read(p); usleep(1000); }
@@ -526,6 +807,15 @@ static void local_pose(void) {
     SstPose p = encode(local_area, LOCAL_SLOT, local_epoch, ++local_tick, local_dead ? 0 : 24);
     if (local_cutscene) p.equip_flags |= 0x40;
     sst_net_send_pose(&p);
+}
+// The real client streams its own tagged skeleton through sst_net_send_skeleton (live/droppable).
+static void local_skel(void) {
+    unsigned tag[3]; skel_tag_of(local_area, LOCAL_SLOT, local_epoch, tag);
+    uint8_t seg[2][SKEL_BUF]; size_t n[2];
+    if (!skel_segments(local_tick, tag, seg, n)) { violation("skeleton codec refused a valid frame"); return; }
+    unsigned first = srnd(10) ? 0 : 1;
+    sst_net_send_skeleton(seg[first], n[first]);
+    sst_net_send_skeleton(seg[!first], n[!first]);
 }
 
 // ---------------------------------------------------------------- invariants
@@ -690,6 +980,45 @@ static void check_client(uint64_t frame) {
             Peer *src = &peers[slot];
             EXPECT(src->online || now - src->offline_at < 2000, "departed peer %d still displayed", slot);
         }
+        // The streamed skeleton the renderer would use (same arguments as the render path):
+        // only this presence's, never a blend with another presence, area or departed peer.
+        SstRigFrame rf; unsigned tag[3], want[3];
+        if (sst_rig_remote_frame(shown[i].id, shown[i].presence_generation, shown[i].tick_a, shown[i].tick_c,
+                                 shown[i].tick_t, sst_now_ms(), &rf)) {
+            skel_checked++;
+            skel_tag_of(area, slot, epoch, want);
+            bool tagged = skel_tag(&rf, tag);
+            EXPECT(tagged, "skeleton of %u blends presences or is corrupt", shown[i].id);
+            if (tagged)
+                EXPECT(skel_same(tag, want), "skeleton of %u (presence %u) shows area/slot %u epoch %u; its pose: area %d slot %d epoch %u",
+                       shown[i].id, shown[i].presence_generation, tag[0], tag[1] + 1000 * tag[2], area, slot, epoch);
+        }
+    }
+    // Players absent from the roster have no skeleton at all (LEAVE forgets, reconnects reset).
+    static uint8_t ever[65536];
+    static uint32_t max_presence;
+    for (int i = 0; i < n; i++) {
+        ever[ps[i].id] = 1;
+        if (ps[i].presence_generation > max_presence) max_presence = ps[i].presence_generation;
+    }
+    ever[0x7ffe] = 1; // proxy-injected skeletons for a player that never joined
+    if (frame % 50 == 0) {
+        SstPlayer again[SST_MAX_PLAYERS];
+        for (unsigned id = 1; id < 65536; id++) {
+            if (!ever[id]) continue;
+            bool listed = false;
+            for (int i = 0; i < n; i++) if (ps[i].id == id) listed = true;
+            if (listed) continue;
+            for (uint32_t pres = 0; pres <= max_presence + 2; pres++) {
+                SstRigFrame rf;
+                skel_absent_checked++;
+                if (!sst_rig_remote_frame((uint16_t)id, pres, 0, 0, 0, 0, &rf)) continue;
+                int m = sst_net_players(again, SST_MAX_PLAYERS);
+                for (int i = 0; i < m; i++) if (again[i].id == id) listed = true;
+                EXPECT(listed, "skeleton kept for absent player %u (presence %u)", id, pres);
+                break;
+            }
+        }
     }
     // Liveness: a stable, live, same-area peer is displayed with its current incarnation.
     if (status == SST_ONLINE && now - local_stable_at > 1500)
@@ -703,7 +1032,15 @@ static void check_client(uint64_t frame) {
             for (int i = 0; i < count; i++) {
                 int area, slot; uint32_t epoch;
                 if (shown[i].id == src->id && decode(&shown[i].pose, &area, &slot, &epoch) && slot == k &&
-                    epoch == src->epoch) found = true;
+                    epoch == src->epoch) {
+                    found = true;
+                    SstRigFrame rf;
+                    if (!src->dead && !sst_rig_remote_frame(shown[i].id, shown[i].presence_generation, shown[i].tick_a,
+                                                            shown[i].tick_c, shown[i].tick_t, sst_now_ms(), &rf)) {
+                        violation("stable peer %d (id %u) displayed without its streamed skeleton", k, src->id);
+                        src->boundary_at = now;
+                    }
+                }
             }
             if (!found) {
                 violation("stable peer %d (id %u, epoch %u, tick %u) not displayed in shared area %d", k, src->id,
@@ -745,6 +1082,23 @@ static void malformed_to_client(void) {
     case 9: proxy_frame(0x33, b, 9, 10); break;                                     // PICKUP garbage
     case 10: proxy_frame(0x0a, b, 3, 4); break;                                     // UDP_SCENE short
     default: proxy_frame(0x6f, b, 1, 2); break;                                     // unknown type
+    }
+}
+
+// Injected SKEL at frame boundaries: corrupted segments for a live player (must be rejected) and
+// valid segments for an ID that never joined (must be ignored).
+static void skel_to_client(void) {
+    uint8_t b[2 + SKEL_BUF], seg[2][SKEL_BUF]; size_t n[2];
+    unsigned tag[3] = {999, 999, 999};
+    if (!skel_segments(UINT32_MAX - srnd(4), tag, seg, n)) return;
+    unsigned s = srnd(2);
+    if (srnd(2)) {
+        uint16_t id = peers[srnd(PEERS)].id; b[0] = (uint8_t)id; b[1] = (uint8_t)(id >> 8);
+        size_t bn = skel_corrupt(seg[s], n[s], s, b + 2, srnd(8));
+        proxy_frame(0x12, b, (uint32_t)(2 + bn), (uint32_t)(3 + bn));
+    } else {
+        b[0] = 0xfe; b[1] = 0x7f; memcpy(b + 2, seg[s], n[s]);
+        proxy_frame(0x12, b, (uint32_t)(2 + n[s]), (uint32_t)(3 + n[s]));
     }
 }
 
@@ -812,7 +1166,10 @@ static void soak(unsigned seconds) {
                     EXPECT(p->id == old, "peer %d same-session rejoin changed id %u -> %u", i, old, p->id);
                 p->last_id = p->id; p->host_gen = host_generation;
             }
-            if (p->online && p->fd >= 0 && now >= p->idle_until && frame % 3 == (unsigned)i % 3) peer_pose(p);
+            if (p->online && p->fd >= 0 && now >= p->idle_until && frame % 3 == (unsigned)i % 3) {
+                peer_pose(p);
+                if (frame % 6 == (unsigned)i % 3 && now >= p->skel_hold_until) peer_skel(p);
+            }
             if (p->online && p->fd >= 0 && now >= p->idle_until && frame % 10 == (unsigned)i) peer_motion(p);
             if (p->online && p->fd >= 0 && now >= p->idle_until && !p->dead && !p->cutscene && frame % 10 == (unsigned)i + 4)
                 peer_prop(p);
@@ -821,6 +1178,7 @@ static void soak(unsigned seconds) {
             local_dead = false; local_scene(); note("local reloaded after death");
         }
         if (sst_net_status(NULL, 0) == SST_ONLINE && frame % 3 == 0) local_pose();
+        if (sst_net_status(NULL, 0) == SST_ONLINE && frame % 6 == 3) local_skel();
         owner_now = expected_owner(now);
         // Drain consumer queues as the game bridge would, except while a native menu/load stalls it.
         if (now >= stall_until) {
@@ -838,7 +1196,9 @@ static void soak(unsigned seconds) {
             Peer *p = &peers[rnd(PEERS)];
             unsigned kind = rnd(100);
             if (kind < 18 && p->online) {                                  // peer area change / same-area reload
-                events[0]++; p->area = rnd(3) ? pick_area() : p->area; peer_scene(p); peer_pose(p);
+                events[0]++; p->area = rnd(3) ? pick_area() : p->area; peer_scene(p);
+                if (!srnd(3)) peer_skel(p);
+                peer_pose(p);
                 note("peer %d -> area %d epoch %u", p->slot, p->area, p->epoch);
             } else if (kind < 24 && p->online && !p->dead) {               // death, game over, reload
                 events[1]++; p->dead = true; p->dead_until = now + 800 + rnd(1500); p->boundary_at = now; peer_pose(p);
@@ -899,6 +1259,7 @@ static void soak(unsigned seconds) {
                 note("client restarted (new session)");
             } else if (kind < 82 && !udp_mode) {                           // malformed frames to the client
                 events[10]++; for (unsigned k = 1 + rnd(4); k; k--) malformed_to_client();
+                for (unsigned k = srnd(4); k; k--) skel_to_client();
             } else if (kind < 84 && !udp_mode) {                           // corrupt framing to the client
                 events[11]++; uint8_t b[1] = {0}; proxy_frame(0x11, b, 0, rnd(2) ? 0 : 1u << 20);
                 if (sst_net_status(NULL, 0) == SST_ONLINE && host_up) local_reconnect_deadline = sst_now_ms() + 3000;
@@ -974,6 +1335,10 @@ int main(int argc, char **argv) {
     t_start = sst_now_ms();
     fuzz_pose_buffer(200);
     fuzz_remote_sample(400);
+    fuzz_rig_remote(300);
+    fprintf(stderr, "skeleton fuzz: %lu accepted updates, %lu/%lu queries presented\n", skel_fuzz_accepts,
+            skel_fuzz_frames, skel_fuzz_queries);
+    EXPECT(skel_fuzz_accepts > 1000 && skel_fuzz_frames > 1000, "skeleton fuzz exercised too little");
     unsigned pure = violations;
     fprintf(stderr, "lifecycle soak: pure playout fuzz %s\n", pure ? "FAILED" : "passed");
     if (seconds) soak(seconds);
@@ -984,6 +1349,9 @@ int main(int argc, char **argv) {
             events[9], events[10], events[11], events[12], events[13], events[14], events[15], events[16], events[17]);
     fprintf(stderr, "queues: %lu automatic recoveries; props: %lu replayed carries checked\n", recoveries_seen, props_checked);
     fprintf(stderr, "udp: %u datagrams received by the client\n", udp_received_total);
+    fprintf(stderr, "skeletons: %lu forwarded to peers (%lu tag-checked), %lu malformed sent, %lu displayed checked, "
+            "%lu absent-player probes\n", skel_forwarded, skel_tag_checked, skel_sent_bad, skel_checked, skel_absent_checked);
+    if (seconds >= 10) EXPECT(skel_checked > 0 && skel_tag_checked > 0, "soak never checked a streamed skeleton");
     fprintf(stderr, "checked: %lu roster poses, %lu displayed remotes, %lu liveness, %lu client handshakes, "
             "%lu owner elections, %lu owned movement samples\n",
             checked_poses, checked_displays, checked_live, handshakes_seen, checked_owner, motion_from_owner);

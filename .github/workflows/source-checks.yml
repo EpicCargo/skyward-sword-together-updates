@@ -45,7 +45,7 @@ jobs:
             build/enemy_motion_merge_test build/pickup_net_test \
             build/carry_cohort_test build/resource_pose_test build/resource_model_test build/resource_world_test build/rig_test build/motion_reconcile_test build/enemy_anim_test \
             build/prop_lifecycle_test build/prop_contention_test build/prop_event_host_test build/prop_event_net_test \
-            build/net_regress_test build/host_id_wrap_test build/host_slow_reader_test build/lifecycle_soak_test \
+            build/net_regress_test build/host_id_wrap_test build/host_slow_reader_test build/skel_host_test build/lifecycle_soak_test \
             build/probe_tracks_test build/pose_probe_test build/animation_test \
             build/render_local_test build/geometry_only_test build/phase_admission_test \
             build/sst-session-host build/host_fixture
@@ -69,7 +69,7 @@ jobs:
             client/build/motion_reconcile_test
           ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
             client/build/enemy_anim_test
-          for check in net_regress_test host_id_wrap_test host_slow_reader_test; do "client/build/$check"; done
+          for check in net_regress_test host_id_wrap_test host_slow_reader_test skel_host_test; do "client/build/$check"; done
           client/build/lifecycle_soak_test --seconds 30 --quiet
           for check in prop_lifecycle_test prop_contention_test prop_event_host_test prop_event_net_test; do
             ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 "client/build/$check"
