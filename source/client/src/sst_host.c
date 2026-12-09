@@ -177,7 +177,9 @@ static void forward(Host *h, Peer *from, unsigned type, const uint8_t *body, siz
             if (type==MOTION ? sst_udp_spend_reserve(&to->udp_budget,sst_now_ms(),SST_UDP_HEADER+10+n,SST_UDP_POSE_RESERVE)
                              : sst_udp_spend(&to->udp_budget,sst_now_ms(),SST_UDP_HEADER+10+n))
                 udp_send(h,to,type,live,10+n);
-            // Movement is replaceable. Rate limiting must not spill into TCP.
+            else if (type==POSE && to->tx_n < TX_MAX / 4)
+                packet(to, type, &b); // a starved UDP budget must not freeze avatars or owner election
+            // Enemy motion is replaceable: its rate limiting never spills into TCP.
         } else packet(to, type, &b);
     }
 }

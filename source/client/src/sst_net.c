@@ -267,6 +267,11 @@ static void udp_tick(uint64_t now) {
                 uint8_t body[132]; sst_udp_put32(body,udp_scene); memcpy(body+4,live->body,live->n);
                 sent=udp_write(live->type,body,live->n+4);
                 if (sent && live->type==T_POSE) udp_pose_at=now;
+            } else if (live->type==T_POSE && now-udp_pose_at>=100 && send_len<16*1024) {
+                // Budget-starved pose: fall back to TCP (at most 10/s) so peers keep a fresh avatar.
+                Buf b={0}; memcpy(b.b,live->body,live->n); b.n=live->n;
+                sent=queue_frame(live->type,&b);
+                if (sent) udp_pose_at=now;
             }
             if (sent) {
                 if (live->type==T_MOTION) udp_cursor=(slot+1)%(SST_ENEMIES+1);
