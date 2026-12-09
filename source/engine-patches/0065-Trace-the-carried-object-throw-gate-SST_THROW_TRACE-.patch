@@ -1,0 +1,31 @@
+From 187d6d054439d2cae7f36b038562c3575e361cd4 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 9 Dec 2026 10:09:38 -0500
+Subject: [PATCH] Trace the carried-object throw gate (SST_THROW_TRACE, debug
+ data only)
+
+---
+ runtime/hle/sst_dev.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/runtime/hle/sst_dev.c b/runtime/hle/sst_dev.c
+index 1a4a833..b8d8f9d 100644
+--- a/runtime/hle/sst_dev.c
++++ b/runtime/hle/sst_dev.c
+@@ -175,6 +175,13 @@ static void dev_update(Cpu *c) {
+     in_dev=true;test_input();uint64_t now=sst_now_ms();SstLocal local={0};bool ready=bindings && ordinary_game(&local);
+     if(ready && tracked_actor && (local.player_address!=tracked_actor||local.player_instance!=tracked_instance||!same_scene(&local.scene,&tracked_scene)))clear_motion();
+     if(ready){tracked_actor=local.player_address;tracked_instance=local.player_instance;tracked_scene=local.scene;}
++    if(ready && ENV("SST_THROW_TRACE") && local.pose.action>=63 && local.pose.action<=67) {  // test-only throw gate trace
++        static unsigned tick;if(++tick%3==0){
++            float tilt,pv[3];uint8_t trig;uint16_t anim;const uint8_t *pl=(const uint8_t *)(uintptr_t)local.player_address;
++            memcpy(&tilt,pl+0x6534,4);memcpy(&trig,pl+0x63f1,1);memcpy(pv,pl+0x6600,12);memcpy(&anim,pl+0x1a44,2);
++            LOG("[sst-throw] action=%u tilt=%.2f trig=0x%02x anim=0x%x pitchv=%.2f,%.2f,%.2f\n",(unsigned)local.pose.action,tilt,trig,anim,pv[0],pv[1],pv[2]);
++        }
++    }
+     if(ready && test_place_pending) {  // LARECOMP_DEBUG_DATA test placement (x/z only, height kept)
+         test_place_pending=false;
+         for(unsigned copy=0;copy<1;copy++){
+-- 
+2.43.0
+
