@@ -1,7 +1,7 @@
 {
   "base_commit": "506a9bc5aead5fc9598bb8f4a521f3b26f8897e8",
-  "engine_tree": "106104fdcc2d05891f621b7a0ce9c29cf0748d4c",
-  "engine_patches": 63,
+  "engine_tree": "9759df9e98cc9b7659fda85f67fda69761a22e46",
+  "engine_patches": 64,
   "native_file_sha256": {
     "client/Makefile": "a64e60d756c44449524c3e79121f32877582ce4dc037c1b3f8f00f8d400cfcb8",
     "client/src/sst_animation.c": "a0e2799fa417033c65f7d05652e7f4f48e571d9b63b2842f27291f6c92b6fe8c",
@@ -217,6 +217,7 @@
     "engine-patches/0061-Replay-first-person-peer-sources-into-the-live-world.patch": "150f40ac9ef98b52fb76c64fad0a6b6d575f24dd2177e5303eca4e77221767be",
     "engine-patches/0062-Wire-object-lifecycle-events-into-the-prop-bridge.patch": "10b272cdcfa592793e303914128135441d4c9b1cdfbf7d20cf9fbcba9447b994",
     "engine-patches/0063-Sync-enemy-animation-and-AI-state.patch": "1b8c598035329ac521e11532c7dac91d5e5b35c53960dc68471fe28bc8eb7509",
+    "engine-patches/0064-Add-a-test-only-rejoin-dev-request-for-reconnect-tes.patch": "1d9c5f490f2e24c2af19c7b363361f316f7e3057fd2b6a002f8987d37cfd74bd",
     "engine/runtime/cpu.h": "0e601f6c37ac49ec3b7c7f2f76327f5089e6a58795dffb9f7b2f00cc3e10fe15",
     "engine/runtime/dispatch.c": "26b6215098f157b86e1c2a903a936848f7734521bf64b4c045043c9c7c9097ad",
     "engine/runtime/fnprof.c": "00ac0607ccc8c9b4b914a06d358a01658531b3faff18c693b929aa7cb3ecaf97",
@@ -251,7 +252,7 @@
     "engine/runtime/hle/shopsanity.c": "49481f740db55587194ce06e335c537d94b4bd2f0e87db22471bae19b9c15087",
     "engine/runtime/hle/souls.c": "c2149642f2edaf2ad780d601a2da4055171dfc2b89997b91874a6bc23e5fc1a9",
     "engine/runtime/hle/sst.c": "8c0d45cf613975e911f9fa050349622681ac889402e82a65417b72ee6235d7c7",
-    "engine/runtime/hle/sst_dev.c": "7d5738ceac260a9eae306609532b48b079b7fca4be4ec650fccfba642b19db28",
+    "engine/runtime/hle/sst_dev.c": "33814750595c46e8f202e80888ef9951eb05bb8d4ee05b401d3ef22d21983fc0",
     "engine/runtime/hle/sst_dev.h": "90c719f26f9466c4e0f8c39308caba7729f4239ba5326565da0dc99d6588c948",
     "engine/runtime/hle/sst_pickup_bridge.h": "9a4eb3b02fd24279195906b2b98ee3ecee9abccbea7c7183d5621bacecf88c6b",
     "engine/runtime/hle/sst_prop_bridge.h": "01fe6a132e03f6c246c5d5b6122c824e5dbc7ab48462418eb813159a601d2548",

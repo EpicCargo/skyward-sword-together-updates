@@ -1,0 +1,32 @@
+From fa596b879d608bc53c607c597f43a5196211df25 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 9 Dec 2026 09:49:45 -0500
+Subject: [PATCH] Add a test-only rejoin dev request for reconnect tests
+
+---
+ runtime/hle/sst_dev.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/runtime/hle/sst_dev.c b/runtime/hle/sst_dev.c
+index 2a372e1..1a4a833 100644
+--- a/runtime/hle/sst_dev.c
++++ b/runtime/hle/sst_dev.c
+@@ -7,6 +7,7 @@
+ #include "../sst/sst_dev_tools.h"
+ #include "../sst/sst_destinations.h"
+ #include "../sst/sst_teleport.h"
++#include "../sst/sst_host.h"
+ #include <math.h>
+ #include <pthread.h>
+ extern bool menu_input_captured(void);
+@@ -167,6 +168,7 @@ static void test_input(void) {
+     else if(n>=2 && (!strcmp(command,"moon")||!strcmp(command,"noclip"))) {
+         SstDevControls v=sst_dev_controls();if(!strcmp(command,"moon"))v.moon_jump=number!=0;else v.noclip=number!=0;sst_dev_set_controls(v);
+     } else if(n>=3 && !strcmp(command,"speed")){SstDevControls v=sst_dev_controls();v.flight_speed=speed;sst_dev_set_controls(v);}
++    else if(n>=1 && !strcmp(command,"rejoin") && !sst_host_port()){LOG("[sst-dev] rejoin: dropping and reconnecting the co-op link\n");sst_connect();}  // test-only, joiners only
+ }
+ static void dev_update(Cpu *c) {
+     if(!g_is_skyward || in_dev)return;
+-- 
+2.43.0
+
