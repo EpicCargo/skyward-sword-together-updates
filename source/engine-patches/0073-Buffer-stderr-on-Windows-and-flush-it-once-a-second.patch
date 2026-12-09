@@ -1,0 +1,90 @@
+From 41c507270f4f3d57ebab792b689b59392249d181 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 9 Dec 2026 13:09:04 -0500
+Subject: [PATCH] Buffer stderr on Windows and flush it once a second
+
+---
+ runtime/main.c              | 6 +++++-
+ runtime/nvn/vulkan/device.c | 6 ++++++
+ runtime/platform/windows.c  | 6 ++++--
+ 3 files changed, 15 insertions(+), 3 deletions(-)
+
+diff --git a/runtime/main.c b/runtime/main.c
+index e796385..17cc1cd 100644
+--- a/runtime/main.c
++++ b/runtime/main.c
+@@ -211,7 +211,11 @@ static void boot(const char *root) {
+ int main(int argc, char **argv) {
+     plat_init();
+ #ifdef _WIN32
+-    setvbuf(stderr, NULL, _IONBF, 0);  // the Windows CRT treats _IOLBF as full buffering
++    // Unbuffered stderr made every log line a separate write; with the log redirected to a slow drive
++    // each costs tens to hundreds of ms, which collapsed the frame rate under tracing. Buffer it and let
++    // the presenter flush it once a second (crash paths flush too). LARECOMP_UNBUFFERED_LOG=1 restores it.
++    if (getenv("LARECOMP_UNBUFFERED_LOG")) setvbuf(stderr, NULL, _IONBF, 0);
++    else setvbuf(stderr, NULL, _IOFBF, 1 << 16);
+ #else
+     setvbuf(stderr, NULL, _IOLBF, 0);
+ #endif
+diff --git a/runtime/nvn/vulkan/device.c b/runtime/nvn/vulkan/device.c
+index 3c6509d..5a6555f 100644
+--- a/runtime/nvn/vulkan/device.c
++++ b/runtime/nvn/vulkan/device.c
+@@ -1,3 +1,4 @@
++#include <time.h>
+ // Vulkan device, window, swapchain and presentation (counterpart of the window/present half of metal.m).
+ #include <SDL3/SDL.h>
+ #include <SDL3/SDL_vulkan.h>
+@@ -545,6 +546,11 @@ void backend_represent(void) {
+ void backend_present(NvnTexture *t) {
+     static uint64_t pres_count;
+     if (++pres_count % 60 == 1) LOG("[vk] present frame %llu\n", (unsigned long long)pres_count);
++    {   // buffered stderr (main.c): flush at most once a second from the presenter
++        static uint64_t flushed_ms; struct timespec ts; timespec_get(&ts, TIME_UTC);
++        uint64_t ms = (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
++        if (ms - flushed_ms >= 1000) { flushed_ms = ms; fflush(stderr); }
++    }
+     g_last_presented = t;
+     TexBackend *b = vk_tex(t, true);
+     b->presented = true;
+diff --git a/runtime/platform/windows.c b/runtime/platform/windows.c
+index bcbd5f2..059c064 100644
+--- a/runtime/platform/windows.c
++++ b/runtime/platform/windows.c
+@@ -220,7 +220,7 @@ static void require_cpu(void) {
+     if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && __builtin_cpu_supports("bmi2")) return;
+     MessageBoxA(NULL, "Sky Recomp needs a CPU with AVX2 (Intel Haswell / 2013 or newer, AMD Excavator / Zen or newer).",
+                 "Sky Recomp", MB_ICONERROR | MB_OK);
+-    ExitProcess(1);
++    fflush(stderr); ExitProcess(1);
+ }
+ 
+ // Fatal error (rt_fatal_trace): the last FATAL / exception line of the log in a message box, when there is no console.
+@@ -316,7 +316,7 @@ void plat_exec(char *const argv[]) {
+     if (!ok) return;
+     CloseHandle(pi.hThread);
+     CloseHandle(pi.hProcess);
+-    ExitProcess(0);
++    fflush(stderr); ExitProcess(0);
+ }
+ 
+ // ---- diagnostics
+@@ -354,6 +354,7 @@ void plat_print_backtrace(void) {
+ }
+ 
+ static LONG WINAPI unhandled_filter(EXCEPTION_POINTERS *ep) {
++    fflush(stderr);  // stderr is buffered (main.c): keep the log tail before the fault report
+     EXCEPTION_RECORD *er = ep->ExceptionRecord;
+     uint64_t fa = er->NumberParameters >= 2 ? er->ExceptionInformation[1] : 0;
+     MEMORY_BASIC_INFORMATION fault_mem;
+@@ -369,6 +370,7 @@ static LONG WINAPI unhandled_filter(EXCEPTION_POINTERS *ep) {
+     if (VirtualQuery((void *)(uintptr_t)ep->ContextRecord->Rsp, &mi, sizeof mi) && mi.State == MEM_COMMIT)
+         lr = *(uint64_t *)(uintptr_t)ep->ContextRecord->Rsp;
+     rt_fault_report(what, fa, ep->ContextRecord->Rip, lr);
++    fflush(stderr);
+ }
+ 
+ void plat_crash_handler_install(void) {
+-- 
+2.43.0
+
