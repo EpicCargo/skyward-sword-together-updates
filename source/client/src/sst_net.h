@@ -162,6 +162,28 @@ void sst_net_send_motion(const SstEnemyMotion *motion); // live/droppable; never
 void sst_net_poll_motion(SstMotionFn fn, void *user);
 uint16_t sst_net_motion_owner(const SstScene *scene, bool local_eligible);
 
+// Optional ENEMY_ANIM 0x35 (docs/enemy-animation-sync.md). Same owner/area/actor identity as
+// MOTION; carries the owner's native AI state and character-animation clip/frame. Older
+// hosts and clients ignore the type, so mixed versions simply keep local animation.
+typedef struct {
+    SstScene scene;
+    uint64_t key;
+    uint32_t sequence;
+    uint16_t profile, from;
+    uint32_t state;        // opaque native state reference, 0 = unknown
+    uint32_t clip;         // opaque character-animation clip reference, 0 = unknown
+    uint8_t state_serial;  // advances on every owner state entry (repeats included)
+    uint8_t clip_serial;   // advances on every owner clip (re)start
+    uint8_t mode;          // native play mode 0..4 (bit0 one-shot clamp, bit1 reverse)
+    float frame, length;   // owner frame and clip end frame (0 when clip unknown)
+    float speed;           // measured owner frames per second (signed)
+    uint64_t received_ms; // local receive time; never serialized
+    uint32_t presence_generation; // local sender incarnation; never serialized
+} SstEnemyAnim;
+typedef void (*SstAnimFn)(const SstEnemyAnim *, void *);
+void sst_net_send_anim(const SstEnemyAnim *anim); // live/droppable TCP; never queued offline
+void sst_net_poll_anim(SstAnimFn fn, void *user);
+
 // Optional protocol-45 extensions (legacy vase0x32, generalized props0x34). Props use reliable
 // scene/team-scoped events, without host world-cache replay or assets on the wire.
 typedef struct SstProp SstProp;

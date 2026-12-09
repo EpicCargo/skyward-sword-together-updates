@@ -18,7 +18,7 @@ const containerScenes = new Set(require('./reward-catalogue.json').filter(([i]) 
 const MAX_FRAME = 65536;
 const T = {
   HELLO: 0x01, WELCOME: 0x02, PLAYER_JOIN: 0x03, PLAYER_LEAVE: 0x04, ERROR: 0x05, PING: 0x06, PONG: 0x07,
-  SCENE: 0x10, POSE: 0x11, SKEL: 0x12, FLAG: 0x20, WORLD_REQUEST: 0x21, RESYNC: 0x22, CHEST: 0x23, WORLD_DONE: 0x24, ENEMY: 0x30, MOTION: 0x31,
+  SCENE: 0x10, POSE: 0x11, SKEL: 0x12, FLAG: 0x20, WORLD_REQUEST: 0x21, RESYNC: 0x22, CHEST: 0x23, WORLD_DONE: 0x24, ENEMY: 0x30, MOTION: 0x31, ANIM: 0x35,
 };
 const regularEnemies = new Set([
   0x14f, 0x156, 0x158, 0x15a, 0x15c, 0x15f, 0x162, 0x163, 0x164, 0x166,
@@ -225,6 +225,22 @@ function createRelay({ log = () => {} } = {}) {
         if (!valid || others(p).some(o => o.team === p.team && o.id < p.id && sameArea(o.scene, area) && motionEligible(o))) break;
         for (const o of others(p)) if (o.team === p.team && sameArea(o.scene, area) && o.sock.writableLength < 65536)
           send(o, forwarded(T.MOTION, p, body));
+        break;
+      }
+      case T.ANIM: { // optional enemy animation state (docs/enemy-animation-sync.md); never fatal
+        const n = body.length ? body[0] : 0;
+        if (n < 1 || n > 7 || body.length !== 1 + n + 2 + 37) break;
+        const area = { stage: body.subarray(1, 1 + n).toString('latin1'), room: body[1 + n], layer: body[2 + n] };
+        const data = body.subarray(3 + n), profile = data.readUInt16LE(12);
+        if (!regularEnemies.has(profile) || data.readUInt16LE(2) !== profile || data.readUInt16LE(0) === 0xffff ||
+          !/^[DF][A-Za-z0-9_]{1,6}$/.test(area.stage) || ['F403', 'F406'].includes(area.stage) || data[24] > 4 ||
+          !sameArea(p.scene, area) || !motionEligible(p)) break;
+        const frameAt = data.readFloatLE(25), length = data.readFloatLE(29), speed = data.readFloatLE(33);
+        if (![frameAt, length, speed].every(Number.isFinite) || Math.abs(speed) > 600 || length < 0 || length > 65536 ||
+          frameAt < 0 || frameAt > length) break;
+        if (others(p).some(o => o.team === p.team && o.id < p.id && sameArea(o.scene, area) && motionEligible(o))) break;
+        for (const o of others(p)) if (o.team === p.team && sameArea(o.scene, area) && o.sock.writableLength < 32768)
+          send(o, forwarded(T.ANIM, p, body));
         break;
       }
       default: break;  // unknown types are ignored, so newer clients can add optional messages

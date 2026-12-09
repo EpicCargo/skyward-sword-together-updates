@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: MIT
+// Enemy animation/action-state sync (ENEMY_ANIM 0x35): wire codec, owner change detection,
+// follower ordering/ownership and steering policy, plus a two-client playout simulation.
+// Pure: no game, no sockets.
+#include "../src/sst_enemy_anim.h"
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+
+static unsigned checks, failures;
+#define CHECK(x) do { checks++; if (!(x)) { failures++; fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #x); } } while (0)
+
+static const SstScene area = {"D100", 2, 0, 0};
+#define PROFILE 0x16d
+#define KEY ((uint64_t)7 << 32 | (uint64_t)PROFILE << 16 | 42)
+#define INSTANCE 9001u
+#define IDLE 0x1000u
+#define ATTACK 0x2000u
+#define WALK 0x3000u
+#define S_WAIT 0x51u
+#define S_ATTACK 0x52u
+
+static SstEnemyAnim sample(void) {
+    return (SstEnemyAnim){.scene = area, .key = KEY, .sequence = 1, .profile = PROFILE, .from = 2,
+                          .state = S_WAIT, .clip = IDLE, .state_serial = 3, .clip_serial = 9, .mode = 0,
+                          .frame = 12.5f, .length = 60, .speed = 30, .presence_generation = 1};
+}
+
+static void test_codec(void) {
+    SstEnemyAnim a = sample(), b;
+    uint8_t buf[SST_ANIM_WIRE_MAX + 8];
+    size_t n = sst_anim_encode(&a, buf, sizeof buf);
+    CHECK(n == 1 + 4 + 2 + SST_ANIM_WIRE_SUFFIX && n <= SST_ANIM_WIRE_MAX && SST_ANIM_WIRE_MAX + 2 <= 512);
+    CHECK(sst_anim_decode(buf, n, &b));
+    CHECK(!strcmp(b.scene.stage, "D100") && b.scene.room == 2 && b.scene.layer == 0 && b.key == KEY);
+    CHECK(b.sequence == 1 && b.profile == PROFILE && b.state == S_WAIT && b.clip == IDLE);
+    CHECK(b.state_serial == 3 && b.clip_serial == 9 && b.mode == 0);
+    CHECK(b.frame == 12.5f && b.length == 60 && b.speed == 30);
+    CHECK(b.from == 0 && b.received_ms == 0 && b.presence_generation == 0); // local-only fields
+    // Byte layout shared with relay.js: offsets after stage/room/layer.
+    const uint8_t *d = buf + 1 + 4 + 2;
+    CHECK(d[12] == (PROFILE & 0xff) && d[13] == PROFILE >> 8 && d[2] == (PROFILE & 0xff));
+    CHECK(d[18] == 3 && d[23] == 9 && d[24] == 0);
+    float f; memcpy(&f, d + 25, 4); CHECK(f == 12.5f);
+    memcpy(&f, d + 29, 4); CHECK(f == 60);
+    memcpy(&f, d + 33, 4); CHECK(f == 30);
+    // Exact length only: truncated or extended bodies are ignored.
+    CHECK(!sst_anim_decode(buf, n - 1, &b) && !sst_anim_decode(buf, n + 1, &b) && !sst_anim_decode(buf, 0, &b));
+    CHECK(!sst_anim_encode(&a, buf, n - 1));
+    uint8_t bad[sizeof buf]; memcpy(bad, buf, n); bad[2] = 0; CHECK(!sst_anim_decode(bad, n, &b)); // NUL in stage
+    memcpy(bad, buf, n); bad[0] = 0; CHECK(!sst_anim_decode(bad, n, &b));
+    memcpy(bad, buf, n); bad[7 + 24] = 5; CHECK(!sst_anim_decode(bad, n, &b)); // play mode
+    // Semantic validation.
+    SstEnemyAnim v;
+    v = a; strcpy(v.scene.stage, "B100"); CHECK(!sst_anim_valid(&v));   // boss arena
+    v = a; strcpy(v.scene.stage, "F403"); CHECK(!sst_anim_valid(&v));
+    v = a; strcpy(v.scene.stage, "S000"); CHECK(!sst_anim_valid(&v));   // sky/other prefixes
+    v = a; strcpy(v.scene.stage, "D1-0"); CHECK(!sst_anim_valid(&v));
+    v = a; strcpy(v.scene.stage, "D1000000"); CHECK(!sst_anim_valid(&v));
+    v = a; v.profile = 0x1f0; CHECK(!sst_anim_valid(&v));               // not a regular enemy
+    v = a; v.key = (uint64_t)7 << 32 | (uint64_t)0x16e << 16 | 42; CHECK(!sst_anim_valid(&v));
+    v = a; v.key = (uint64_t)PROFILE << 16 | 0xffff; CHECK(!sst_anim_valid(&v));
+    v = a; v.frame = NAN; CHECK(!sst_anim_valid(&v));
+    v = a; v.frame = 61; CHECK(!sst_anim_valid(&v));
+    v = a; v.frame = -1; CHECK(!sst_anim_valid(&v));
+    v = a; v.length = 0; CHECK(!sst_anim_valid(&v));
+    v = a; v.length = INFINITY; CHECK(!sst_anim_valid(&v));
+    v = a; v.speed = 601; CHECK(!sst_anim_valid(&v));
+    v = a; v.speed = NAN; CHECK(!sst_anim_valid(&v));
+    v = a; v.clip = 0; CHECK(!sst_anim_valid(&v));                     // unknown clip carries no frame
+    v.frame = v.length = v.speed = 0; CHECK(sst_anim_valid(&v));
+    v = a; v.state = 0; CHECK(sst_anim_valid(&v));                     // unknown state is allowed
+    v = a; v.speed = -45; v.mode = 2; CHECK(sst_anim_valid(&v));       // reversed clips
+}
+
+static void test_predict(void) {
+    SstEnemyAnim a = sample(); // loop, 60 frames, 30 fps from frame 12.5
+    CHECK(fabsf(sst_anim_predict(&a, 0) - 12.5f) < 1e-4f);
+    CHECK(fabsf(sst_anim_predict(&a, 100) - 15.5f) < 1e-3f);
+    a.frame = 58; CHECK(fabsf(sst_anim_predict(&a, 200) - 4) < 1e-3f);   // loop wraps
+    CHECK(fabsf(sst_anim_predict(&a, 10000) - sst_anim_predict(&a, SST_ANIM_EXTRAP_MS)) < 1e-4f);
+    a.mode = 1; a.length = 30; a.frame = 25; // one-shot clamps at end-1
+    CHECK(fabsf(sst_anim_predict(&a, 300) - 29) < 1e-4f);
+    a.frame = 30; CHECK(sst_anim_predict(&a, 0) == 30);
+    a.mode = 3; a.speed = -30; a.frame = 2; CHECK(sst_anim_predict(&a, 300) == 0); // reverse one-shot
+    a.clip = 0; CHECK(sst_anim_predict(&a, 50) == 0);
+    CHECK(fabsf(sst_anim_frame_error(1, 59, 60, true) - 2) < 1e-4f);
+    CHECK(fabsf(sst_anim_frame_error(59, 1, 60, true) + 2) < 1e-4f);
+    CHECK(fabsf(sst_anim_frame_error(1, 59, 60, false) + 58) < 1e-4f);
+}
+
+static SstAnimSender sender;
+static bool owner_tick(const SstAnimNative *n, uint64_t now, SstEnemyAnim *out) {
+    return sst_anim_sender_observe(&sender, KEY, INSTANCE, PROFILE, n, now, out);
+}
+static void test_sender(void) {
+    memset(&sender, 0, sizeof sender);
+    SstEnemyAnim out = {0};
+    SstAnimNative n = {.state = S_WAIT, .clip = IDLE, .mode = 0, .frame = 0, .length = 60};
+    CHECK(!owner_tick(&n, 1000, &out));                // not begun: no area
+    sst_anim_sender_begin(&sender, &area, 1);
+    CHECK(owner_tick(&n, 1000, &out) && out.sequence == 1 && out.speed == 0);
+    uint8_t first_state = out.state_serial, first_clip = out.clip_serial;
+    n.frame = 1; CHECK(owner_tick(&n, 1033, &out)); // first measured rate goes out at once
+    CHECK(out.sequence == 2 && fabsf(out.speed - 30.3f) < 0.5f);
+    unsigned sent = 0; uint64_t t = 1033;
+    for (; t + 33 < 1033 + SST_ANIM_REFRESH_MS; t += 33) { n.frame = fmodf(n.frame + 1, 60); sent += owner_tick(&n, t + 33, &out); }
+    CHECK(sent == 0);                                  // unchanged: wait for the refresh
+    n.frame = fmodf(n.frame + 1, 60); CHECK(owner_tick(&n, 1033 + 264, &out) && out.sequence == 3);
+    CHECK(out.state_serial == first_state && out.clip_serial == first_clip && fabsf(out.speed - 30.3f) < 0.6f);
+    // Loop wrap: neither a restart nor a speed glitch.
+    uint64_t now = 1033 + 264;
+    n.frame = 59.5f; owner_tick(&n, now += 16, &out);
+    n.frame = 0.5f; bool s = owner_tick(&n, now += 33, &out);
+    CHECK(!s || out.clip_serial == first_clip);
+    // State change: immediate, serial advances; clip unchanged.
+    n.state = S_ATTACK; CHECK(owner_tick(&n, now += 33, &out) && out.state_serial == (uint8_t)(first_state + 1));
+    CHECK(out.clip_serial == first_clip);
+    // Clip change: immediate with speed 0, then the first measured speed right after.
+    n.clip = ATTACK; n.mode = 1; n.length = 30; n.frame = 0;
+    CHECK(owner_tick(&n, now += 33, &out) && out.clip == ATTACK && out.clip_serial == (uint8_t)(first_clip + 1) && out.speed == 0);
+    n.frame = 2; CHECK(owner_tick(&n, now += 33, &out) && out.speed > 50 && out.speed < 70);
+    n.frame = 4; CHECK(!owner_tick(&n, now += 33, &out));
+    // One-shot restart of the same clip (attack twice) is a new clip serial.
+    uint8_t before = out.clip_serial;
+    n.frame = 0; CHECK(owner_tick(&n, now += 33, &out) && out.clip_serial == (uint8_t)(before + 1));
+    // A finished one-shot holding its end is not a restart.
+    n.frame = 29; owner_tick(&n, now += 33, &out); before = out.clip_serial;
+    n.frame = 29; owner_tick(&n, now += 300, &out); CHECK(out.clip_serial == before);
+    // Unknown clip is sent canonically; invalid native data is never sent.
+    n.clip = 0; n.frame = 0; n.length = 0; CHECK(owner_tick(&n, now += 33, &out) && out.clip == 0 && out.frame == 0);
+    SstAnimNative bad = n; bad.clip = WALK; bad.length = 10; bad.frame = 11; CHECK(!owner_tick(&bad, now += 33, &out));
+    bad.frame = NAN; CHECK(!owner_tick(&bad, now += 33, &out));
+    // A respawned actor (new instance) restarts sequence and serials.
+    n = (SstAnimNative){.state = S_WAIT, .clip = IDLE, .length = 60};
+    CHECK(sst_anim_sender_observe(&sender, KEY, INSTANCE + 1, PROFILE, &n, now += 33, &out) && out.sequence == 1);
+    CHECK(!sst_anim_sender_observe(&sender, KEY, INSTANCE + 1, 0x1f0, &n, now += 300, &out)); // not an enemy
+    // New area wipes sources.
+    SstScene other = area; other.room = 3;
+    sst_anim_sender_begin(&sender, &other, 1);
+    CHECK(owner_tick(&n, now += 1, &out) && out.sequence == 1 && out.scene.room == 3);
+}
+
+static SstAnimState follower;
+static SstEnemyAnim arriving(uint16_t from, uint32_t seq, uint64_t at) {
+    SstEnemyAnim a = sample(); a.from = from; a.sequence = seq; a.received_ms = at; return a;
+}
+static void fresh(uint16_t owner, uint64_t now, SstAnimPolicy policy) {
+    memset(&follower, 0, sizeof follower);
+    follower.policy = policy;
+    sst_anim_begin_at(&follower, &area, 1, owner, now);
+    sst_anim_observe(&follower, KEY, INSTANCE, PROFILE);
+}
+static void test_receive(void) {
+    fresh(2, 1000, SST_ANIM_POLICY_STATES);
+    CHECK(follower.policy == SST_ANIM_POLICY_STATES);
+    SstEnemyAnim a = arriving(2, 5, 1000);
+    CHECK(sst_anim_receive(&follower, &a, 1000));
+    a = arriving(2, 5, 1010); CHECK(!sst_anim_receive(&follower, &a, 1010));  // duplicate
+    a = arriving(2, 4, 1010); CHECK(!sst_anim_receive(&follower, &a, 1010));  // older
+    a = arriving(3, 6, 1010); CHECK(!sst_anim_receive(&follower, &a, 1010));  // not the owner
+    a = arriving(2, 6, 300); CHECK(!sst_anim_receive(&follower, &a, 1010));   // stale
+    a = arriving(2, 6, 1010); a.scene.room = 3; CHECK(!sst_anim_receive(&follower, &a, 1010));
+    a = arriving(2, 6, 1010); a.key ^= 1; CHECK(!sst_anim_receive(&follower, &a, 1010)); // unknown actor
+    a = arriving(2, 6, 1010); CHECK(sst_anim_receive(&follower, &a, 1010));
+    // Reconnect: lower sequence with a newer presence generation is a new stream.
+    a = arriving(2, 1, 1020); a.presence_generation = 2; CHECK(sst_anim_receive(&follower, &a, 1020));
+    a = arriving(2, 50, 1030); a.presence_generation = 1; CHECK(!sst_anim_receive(&follower, &a, 1030));
+    // Handoff: the previous owner may finish in-flight samples for a short grace only.
+    sst_anim_begin_at(&follower, &area, 1, 3, 1100);
+    a = arriving(2, 2, 1100); a.presence_generation = 2; CHECK(sst_anim_receive(&follower, &a, 1100));
+    a = arriving(2, 3, 1600); a.presence_generation = 2; CHECK(!sst_anim_receive(&follower, &a, 1600));
+    a = arriving(3, 1, 1600); CHECK(sst_anim_receive(&follower, &a, 1600));
+    // Owner change keeps tracks; a new load wipes them, but keeps the configured policy.
+    CHECK(follower.actors[0].has_target);
+    sst_anim_begin_at(&follower, &area, 2, 3, 1700);
+    CHECK(!follower.actors[0].used && follower.policy == SST_ANIM_POLICY_STATES);
+    // No owner: nothing is accepted.
+    fresh(0, 1000, SST_ANIM_POLICY_CLIPS);
+    a = arriving(2, 1, 1000); CHECK(!sst_anim_receive(&follower, &a, 1000));
+}
+
+static SstAnimCommand steer(const SstAnimNative *n, uint64_t now) {
+    return sst_anim_steer(&follower, KEY, INSTANCE, n, now);
+}
+static void test_steer(void) {
+    fresh(2, 1000, SST_ANIM_POLICY_CLIPS);
+    SstAnimNative n = {.state = S_WAIT, .clip = IDLE, .mode = 0, .frame = 12.5f, .length = 60};
+    CHECK(steer(&n, 1000).action == SST_ANIM_NONE);   // no owner data yet: native untouched
+    SstEnemyAnim a = arriving(2, 1, 1000);
+    sst_anim_receive(&follower, &a, 1000);
+    SstAnimCommand c = steer(&n, 1000);
+    CHECK(c.action == SST_ANIM_KEEP && !c.change_state);
+    n.frame = 14.5f; c = steer(&n, 1000);              // 2 frames ahead: gentle pull back
+    CHECK(c.action == SST_ANIM_NUDGE && c.frame < 14.5f && c.frame > 12.5f);
+    n.frame = 40; c = steer(&n, 1000);
+    CHECK(c.action == SST_ANIM_SET_FRAME && fabsf(c.frame - 12.5f) < 1e-3f);
+    n.frame = 12.5f; c = steer(&n, 1100);              // owner advanced 3 frames meanwhile
+    CHECK(c.action == SST_ANIM_NUDGE && c.frame > 12.5f);
+    // Loop seam: native 59.5 vs owner 0.5 is a 1-frame error, not 59.
+    a = arriving(2, 2, 1200); a.frame = 0.5f; sst_anim_receive(&follower, &a, 1200);
+    n.frame = 59.5f; CHECK(steer(&n, 1200).action == SST_ANIM_KEEP);
+    // Different clip: forced once, then a cooldown while native AI disagrees.
+    a = arriving(2, 3, 1300); a.clip = ATTACK; a.mode = 1; a.length = 30; a.frame = 3; a.speed = 30; a.clip_serial = 10;
+    sst_anim_receive(&follower, &a, 1300);
+    n.frame = 20; c = steer(&n, 1310);
+    CHECK(c.action == SST_ANIM_SET_CLIP && c.clip == ATTACK && c.mode == 1 && c.blend > 0 && fabsf(c.frame - 3.3f) < 0.01f);
+    CHECK(steer(&n, 1340).action == SST_ANIM_KEEP);                       // native refused: no thrash
+    CHECK(steer(&n, 1310 + SST_ANIM_SWITCH_COOLDOWN_MS).action == SST_ANIM_SET_CLIP); // retry later
+    // Once native plays the owner clip, frames converge.
+    SstAnimNative m = {.state = S_WAIT, .clip = ATTACK, .mode = 1, .frame = 3.3f, .length = 30};
+    CHECK(steer(&m, 1310).action == SST_ANIM_KEEP);
+    // Owner restarts the same one-shot (new serial): rephase without a clip blend.
+    a = arriving(2, 4, 1700); a.clip = ATTACK; a.mode = 1; a.length = 30; a.frame = 0; a.speed = 30; a.clip_serial = 11;
+    sst_anim_receive(&follower, &a, 1700);
+    m.frame = 29; c = steer(&m, 1700);
+    CHECK(c.action == SST_ANIM_SET_FRAME && c.frame == 0);
+    // FRAMES policy never changes clips.
+    follower.policy = SST_ANIM_POLICY_FRAMES;
+    CHECK(steer(&n, 2000).action == SST_ANIM_KEEP);
+    // Timeout: stop steering, native continues alone.
+    CHECK(steer(&m, 1700 + SST_ANIM_TIMEOUT_MS + 1).action == SST_ANIM_NONE);
+    // Unknown owner clip: keep native.
+    follower.policy = SST_ANIM_POLICY_CLIPS;
+    a = arriving(2, 5, 3000); a.clip = 0; a.frame = a.length = a.speed = 0; sst_anim_receive(&follower, &a, 3000);
+    CHECK(steer(&n, 3000).action == SST_ANIM_KEEP);
+    // Wrong instance (respawned actor) is never steered by the old track.
+    CHECK(sst_anim_steer(&follower, KEY, INSTANCE + 1, &n, 3000).action == SST_ANIM_NONE);
+    SstAnimNative invalid = n; invalid.frame = NAN; CHECK(steer(&invalid, 3000).action == SST_ANIM_NONE);
+}
+
+static void test_states(void) {
+    fresh(2, 1000, SST_ANIM_POLICY_STATES);
+    SstEnemyAnim a = arriving(2, 1, 1000); a.state = S_ATTACK; a.clip = ATTACK; a.mode = 1; a.length = 30; a.frame = 0; a.speed = 30;
+    sst_anim_receive(&follower, &a, 1000);
+    SstAnimNative n = {.state = S_WAIT, .clip = IDLE, .mode = 0, .frame = 5, .length = 60};
+    SstAnimCommand c = steer(&n, 1000);
+    CHECK(c.action == SST_ANIM_KEEP && !c.change_state);              // hold: owner state may be brief
+    c = steer(&n, 1000 + SST_ANIM_STATE_HOLD_MS);
+    CHECK(c.change_state && c.state == S_ATTACK && c.action == SST_ANIM_KEEP); // never force a clip across states
+    CHECK(!steer(&n, 1000 + SST_ANIM_STATE_HOLD_MS + 33).change_state);       // no per-tick re-entry
+    // Refresh packets of the same state do not restart the hold.
+    a.sequence = 2; a.received_ms = 1400; sst_anim_receive(&follower, &a, 1400);
+    CHECK(steer(&n, 1000 + SST_ANIM_STATE_HOLD_MS + SST_ANIM_STATE_COOLDOWN_MS).change_state);
+    // States agree: clip/frame logic takes over.
+    n.state = S_ATTACK; n.clip = ATTACK; n.mode = 1; n.length = 30; n.frame = 25;
+    c = steer(&n, 1700);
+    CHECK(!c.change_state && c.action == SST_ANIM_SET_FRAME);
+    // Unknown native state: fall back to clip logic.
+    n.state = 0; n.clip = IDLE; n.mode = 0; n.length = 60;
+    CHECK(steer(&n, 1700).action == SST_ANIM_SET_CLIP);
+    CHECK(follower.state_changes == 2 && follower.clip_switches == 1);
+}
+
+// Two clients: the owner's AI picks clips; the follower's AI keeps idling on its own phase and
+// only reacts to steering commands. Packets travel encoded with 60 ms latency and 15% loss.
+typedef struct { uint32_t state, clip; uint8_t mode; float frame, length; } Native;
+static void advance(Native *n, float frames) {
+    n->frame += frames;
+    if (n->mode & 1) { if (n->frame > n->length - 1) n->frame = n->length - 1; }
+    else n->frame = fmodf(n->frame, n->length);
+}
+static void test_playout(void) {
+    memset(&sender, 0, sizeof sender);
+    sst_anim_sender_begin(&sender, &area, 1);
+    fresh(2, 0, SST_ANIM_POLICY_CLIPS);
+    follower.latency_ms = 60; // the engine feeds RTT/2 from the network diagnostics
+    Native owner = {S_WAIT, IDLE, 0, 0, 60}, local = {S_WAIT, IDLE, 0, 37, 60};
+    struct { uint8_t b[SST_ANIM_WIRE_MAX]; size_t n; uint64_t at; } wire[64]; unsigned queued = 0;
+    unsigned owner_switches = 0, clip_commands = 0, mismatched_ms = 0, rng = 12345;
+    float worst_steady = 0;
+    uint64_t last_switch = 0;
+    for (uint64_t t = 0; t < 6000; t += 16) {
+        // Owner AI script: attack every 1.5 s, idle in between.
+        uint32_t want = (t % 1500) >= 900 && (t % 1500) < 1500 ? ATTACK : IDLE;
+        if (want != owner.clip) {
+            owner = want == ATTACK ? (Native){S_ATTACK, ATTACK, 1, 0, 30} : (Native){S_WAIT, IDLE, 0, 0, 60};
+            owner_switches++; last_switch = t;
+        } else advance(&owner, 30.0f * 16 / 1000);
+        SstEnemyAnim out;
+        SstAnimNative on = {owner.state, owner.clip, owner.mode, owner.frame, owner.length};
+        if (sst_anim_sender_observe(&sender, KEY, INSTANCE, PROFILE, &on, t, &out)) {
+            out.from = 2;
+            rng = rng * 1103515245u + 12345u;
+            if ((rng >> 16) % 100 >= 15 && queued < 64) {
+                wire[queued].n = sst_anim_encode(&out, wire[queued].b, sizeof wire[queued].b);
+                CHECK(wire[queued].n);
+                wire[queued].at = t + 60; queued++;
+            }
+        }
+        for (unsigned i = 0; i < queued;) {
+            if (wire[i].at > t) { i++; continue; }
+            SstEnemyAnim in;
+            CHECK(sst_anim_decode(wire[i].b, wire[i].n, &in));
+            in.from = 2; in.received_ms = t; in.presence_generation = 1;
+            sst_anim_receive(&follower, &in, t);
+            wire[i] = wire[--queued];
+        }
+        // Follower native: idles on its own unless told otherwise.
+        advance(&local, 30.0f * 16 / 1000);
+        SstAnimNative ln = {local.state, local.clip, local.mode, local.frame, local.length};
+        SstAnimCommand c = sst_anim_steer(&follower, KEY, INSTANCE, &ln, t);
+        if (c.action == SST_ANIM_SET_CLIP) {
+            clip_commands++;
+            local = (Native){c.state, c.clip, c.mode, c.frame, c.clip == ATTACK ? 30 : 60};
+        } else if (c.action == SST_ANIM_NUDGE || c.action == SST_ANIM_SET_FRAME) local.frame = c.frame;
+        // The local AI returns to idle by itself once its attack finishes (as native AI would).
+        if (local.clip == ATTACK && local.frame >= 29 && owner.clip == IDLE && c.action == SST_ANIM_NONE)
+            local = (Native){S_WAIT, IDLE, 0, 0, 60};
+        if (t < 300) continue;
+        if (local.clip != owner.clip) mismatched_ms += 16;
+        else if (t - last_switch > 500) {
+            float err = fabsf(sst_anim_frame_error(owner.frame, local.frame, owner.length, !(owner.mode & 1)));
+            if (err > worst_steady) worst_steady = err;
+            if (getenv("ANIM_TRACE") && err > 2) printf("t=%llu clip=%x owner=%.2f local=%.2f act=%d\n", (unsigned long long)t, owner.clip, owner.frame, local.frame, c.action);
+        }
+    }
+    // Every owner clip change reaches the follower about one latency later, without thrash.
+    CHECK(clip_commands >= owner_switches - 1 && clip_commands <= owner_switches + 2);
+    CHECK(mismatched_ms <= owner_switches * 200);
+    // Steady state (500 ms after a switch, 15% loss, 60 ms latency) stays near the dead zone.
+    CHECK(worst_steady <= SST_ANIM_FRAME_DEADZONE + 1.0f); // refresh/loss transients stay near one frame
+    printf("playout: owner switches %u, follower clip commands %u, mismatched %u ms, worst steady error %.2f frames\n",
+           owner_switches, clip_commands, mismatched_ms, worst_steady);
+}
+
+int main(void) {
+    test_codec();
+    test_predict();
+    test_sender();
+    test_receive();
+    test_steer();
+    test_states();
+    test_playout();
+    printf("enemy_anim_test: %u checks, %u failures\n", checks, failures);
+    return failures != 0;
+}

@@ -2,6 +2,7 @@
 #include "sst_net.h"
 #include "sst_socket.h"
 #include "sst_enemy_motion.h"
+#include "sst_enemy_anim.h"
 #include "sst_udp.h"
 #include "sst_props.h"
 #include "sst_pickup.h"
@@ -16,7 +17,7 @@
 
 enum { HELLO = 1, WELCOME, JOIN, LEAVE, HOST_ERROR, PING, PONG, SCENE = 0x10, POSE, SKEL,
        FLAG = 0x20, WORLD_REQUEST, RESYNC, CHEST, WORLD_DONE, ENEMY = 0x30, MOTION = 0x31, PROP = 0x32,
-       PICKUP = 0x33, PROPS_ALL = 0x34 };
+       PICKUP = 0x33, PROPS_ALL = 0x34, ANIM = SST_ANIM_TYPE };
 #define CONNECTIONS 8 // includes pending handshakes and a reconnect replacing an old socket
 #define FRAME_MAX 512
 #define TX_MAX (128 * 1024)
@@ -155,7 +156,9 @@ static void forward(Host *h, Peer *from, unsigned type, const uint8_t *body, siz
             continue;
         if (type == MOTION && to->tx_n >= TX_MAX / 2 && !udp_live(to,sst_now_ms())) continue;
         if (type == SKEL && to->tx_n >= TX_MAX / 4) continue; // replaceable; never delays reliable frames
-        if ((type == POSE || type == SKEL || type == ENEMY || type == MOTION || type == PROP || type == PROPS_ALL) && (strcmp(to->scene.stage, from->scene.stage) ||
+        if (type == ANIM && to->tx_n >= TX_MAX / 2) continue;  // refreshed by the owner; droppable
+        if (type == ANIM && strcmp(to->team, from->team)) continue;
+        if ((type == POSE || type == SKEL || type == ANIM || type == ENEMY || type == MOTION || type == PROP || type == PROPS_ALL) && (strcmp(to->scene.stage, from->scene.stage) ||
                              to->scene.room != from->scene.room || to->scene.layer != from->scene.layer))
             continue;
         if ((type == PROP || type == PROPS_ALL) && strcmp(to->team, from->team)) continue;
@@ -518,6 +521,12 @@ static void receive_frame(Host *h, Peer *p, unsigned type, const uint8_t *b, siz
         memcpy(m.rot, b + off, 6); off += 6; memcpy(m.velocity, b + off, 12);
         if (sst_motion_valid(&m) && sst_world_same_area(&m.scene, &p->scene) && motion_owner(h, p))
             forward(h, p, MOTION, b, n);
+        break;
+    }
+    case ANIM: { // optional enemy animation state; malformed bodies are ignored, never fatal
+        SstEnemyAnim a;
+        if (sst_anim_decode(b, n, &a) && sst_world_same_area(&a.scene, &p->scene) && motion_owner(h, p))
+            forward(h, p, ANIM, b, n);
         break;
     }
     case PICKUP:

@@ -1,0 +1,281 @@
+#include "sst_enemy_anim.h"
+#include <math.h>
+#include <stdatomic.h>
+#include <string.h>
+
+static atomic_bool enabled = true;
+void sst_anim_configure(bool v) { atomic_store(&enabled, v); }
+bool sst_anim_enabled(void) { return atomic_load(&enabled); }
+
+static bool stage_ok(const char *stage) {
+    size_t n = strnlen(stage, SST_STR);
+    if (!n || n > 7 || (stage[0] != 'D' && stage[0] != 'F') || sst_world_boss_stage(stage)) return false;
+    for (size_t i = 0; i < n; i++) {
+        char c = stage[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
+    }
+    return true;
+}
+static bool frame_fields_ok(uint32_t clip, float frame, float length) {
+    if (!isfinite(frame) || !isfinite(length)) return false;
+    if (!clip) return frame == 0 && length == 0;
+    return length > 0 && length <= SST_ANIM_MAX_FRAME && frame >= 0 && frame <= length;
+}
+bool sst_anim_valid(const SstEnemyAnim *a) {
+    if (!a || !stage_ok(a->scene.stage) || !sst_world_enemy_profile(a->profile) ||
+        (uint16_t)(a->key >> 16) != a->profile || (uint16_t)a->key == 0xffff || a->mode > 4 ||
+        !frame_fields_ok(a->clip, a->frame, a->length) || !isfinite(a->speed) ||
+        fabsf(a->speed) > SST_ANIM_MAX_SPEED || (!a->clip && a->speed != 0)) return false;
+    return true;
+}
+bool sst_anim_native_valid(const SstAnimNative *n) {
+    return n && n->mode <= 4 && frame_fields_ok(n->clip, n->frame, n->length);
+}
+
+// ---- Wire codec (little endian) ------------------------------------------------------------
+static void w8(uint8_t **p, uint8_t v) { *(*p)++ = v; }
+static void w16(uint8_t **p, uint16_t v) { w8(p, (uint8_t)v); w8(p, (uint8_t)(v >> 8)); }
+static void w32(uint8_t **p, uint32_t v) { w16(p, (uint16_t)v); w16(p, (uint16_t)(v >> 16)); }
+static void wf(uint8_t **p, float f) { uint32_t v; memcpy(&v, &f, 4); w32(p, v); }
+static uint16_t r16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
+static uint32_t r32(const uint8_t *p) { return (uint32_t)r16(p) | (uint32_t)r16(p + 2) << 16; }
+static float rf(const uint8_t *p) { uint32_t v = r32(p); float f; memcpy(&f, &v, 4); return f; }
+
+size_t sst_anim_encode(const SstEnemyAnim *a, uint8_t *out, size_t cap) {
+    if (!sst_anim_valid(a) || !out) return 0;
+    size_t n = strnlen(a->scene.stage, SST_STR), need = 1 + n + 2 + SST_ANIM_WIRE_SUFFIX;
+    if (cap < need) return 0;
+    uint8_t *p = out;
+    w8(&p, (uint8_t)n); memcpy(p, a->scene.stage, n); p += n;
+    w8(&p, a->scene.room); w8(&p, a->scene.layer);
+    w32(&p, (uint32_t)a->key); w32(&p, (uint32_t)(a->key >> 32));
+    w32(&p, a->sequence); w16(&p, a->profile);
+    w32(&p, a->state); w8(&p, a->state_serial);
+    w32(&p, a->clip); w8(&p, a->clip_serial); w8(&p, a->mode);
+    wf(&p, a->frame); wf(&p, a->length); wf(&p, a->speed);
+    return (size_t)(p - out);
+}
+bool sst_anim_decode(const uint8_t *b, size_t n, SstEnemyAnim *out) {
+    if (!b || !out || n < 1) return false;
+    size_t len = b[0];
+    if (!len || len > 7 || n != 1 + len + 2 + SST_ANIM_WIRE_SUFFIX || memchr(b + 1, 0, len)) return false;
+    SstEnemyAnim a = {0};
+    memcpy(a.scene.stage, b + 1, len);
+    const uint8_t *p = b + 1 + len;
+    a.scene.room = p[0]; a.scene.layer = p[1]; p += 2;
+    a.key = r32(p) | (uint64_t)r32(p + 4) << 32; p += 8;
+    a.sequence = r32(p); p += 4; a.profile = r16(p); p += 2;
+    a.state = r32(p); p += 4; a.state_serial = *p++;
+    a.clip = r32(p); p += 4; a.clip_serial = *p++; a.mode = *p++;
+    a.frame = rf(p); a.length = rf(p + 4); a.speed = rf(p + 8);
+    if (!sst_anim_valid(&a)) return false;
+    *out = a;
+    return true;
+}
+
+// ---- Frame arithmetic ----------------------------------------------------------------------
+static bool looping(uint8_t mode) { return !(mode & 1); }
+float sst_anim_frame_error(float target, float native, float length, bool loop) {
+    float d = target - native;
+    if (loop && length > 0) d = remainderf(d, length);
+    return d;
+}
+static float wrap_or_clamp(float f, float length, uint8_t mode) {
+    if (!(length > 0)) return 0;
+    if (looping(mode)) {
+        f = fmodf(f, length);
+        if (f < 0) f += length;
+        return f >= length ? 0 : f;
+    }
+    float hi = length >= 1 ? length - 1 : 0; // native one-shots stop at end-1 (or start when reversed)
+    return f < 0 ? 0 : f > hi ? hi : f;
+}
+float sst_anim_predict(const SstEnemyAnim *a, uint64_t age_ms) {
+    if (!a || !a->clip) return 0;
+    if (age_ms > SST_ANIM_EXTRAP_MS) age_ms = SST_ANIM_EXTRAP_MS;
+    float f = a->frame + a->speed * (float)age_ms / 1000.0f;
+    // A one-shot sample may legitimately sit exactly on its end; keep it there.
+    if (!looping(a->mode) && age_ms == 0) return a->frame;
+    return wrap_or_clamp(f, a->length, a->mode);
+}
+
+// ---- Owner side ----------------------------------------------------------------------------
+void sst_anim_sender_begin(SstAnimSender *s, const SstScene *scene, uint32_t load) {
+    if (!s) return;
+    if (!scene) { memset(s, 0, sizeof *s); return; }
+    if (s->load != load || !sst_world_same_area(&s->scene, scene)) {
+        memset(s, 0, sizeof *s); s->scene = *scene; s->load = load;
+    }
+}
+static SstAnimSource *source(SstAnimSender *s, uint64_t key, uint32_t instance, uint16_t profile) {
+    SstAnimSource *slot = NULL;
+    for (unsigned i = 0; i < SST_ENEMIES; i++) {
+        SstAnimSource *a = &s->actors[i];
+        if (a->used && a->key == key) { slot = a; break; }
+        if (!a->used && !slot) slot = a;
+    }
+    if (slot && (!slot->used || slot->instance != instance || slot->profile != profile))
+        *slot = (SstAnimSource){.used = true, .key = key, .instance = instance, .profile = profile};
+    return slot;
+}
+static bool restarted(const SstAnimNative *prev, const SstAnimNative *n) {
+    if (looping(n->mode)) return false;  // a loop wrapping is not a restart
+    if (n->mode & 2) return n->frame > prev->frame + 1.0f; // reversed one-shot runs backwards
+    return n->frame + 1.0f < prev->frame;
+}
+bool sst_anim_sender_observe(SstAnimSender *s, uint64_t key, uint32_t instance, uint16_t profile,
+                             const SstAnimNative *native, uint64_t now, SstEnemyAnim *out) {
+    if (!s || !native || !out || !s->scene.stage[0] || !sst_world_enemy_profile(profile) ||
+        !sst_anim_native_valid(native)) return false;
+    SstAnimSource *a = source(s, key, instance, profile);
+    if (!a) return false;
+    SstAnimNative n = *native;
+    bool state_changed = !a->has_prev || a->prev.state != n.state;
+    bool clip_changed = !a->has_prev || a->prev.clip != n.clip || a->prev.mode != n.mode ||
+                        (n.clip && restarted(&a->prev, &n));
+    if (state_changed && a->has_prev) a->state_serial++;
+    if (clip_changed) {
+        if (a->has_prev) a->clip_serial++;
+        a->has_speed = false; a->speed = 0; a->speed_pending = true; // a new clip may play at another rate
+    } else if (n.clip && now > a->prev_ms) {
+        float delta = sst_anim_frame_error(n.frame, a->prev.frame, n.length, looping(n.mode));
+        float raw = delta * 1000.0f / (float)(now - a->prev_ms);
+        if (isfinite(raw) && fabsf(raw) <= SST_ANIM_MAX_SPEED) {
+            a->speed = a->has_speed ? a->speed * 0.75f + raw * 0.25f : raw;
+            a->has_speed = true;
+        }
+    }
+    a->prev = n; a->prev_ms = now; a->has_prev = true;
+    bool due = !a->sent_ms || now - a->sent_ms >= SST_ANIM_REFRESH_MS;
+    bool speed_ready = a->speed_pending && a->has_speed; // first measured rate of a new clip
+    bool recent = a->sent_ms && now - a->sent_ms < SST_ANIM_MIN_GAP_MS;
+    if (!(state_changed || clip_changed || due || (speed_ready && !recent))) return false;
+    SstEnemyAnim m = {.scene = s->scene, .key = key, .sequence = a->sequence + 1, .profile = profile,
+                      .state = n.state, .clip = n.clip, .state_serial = a->state_serial,
+                      .clip_serial = a->clip_serial, .mode = n.mode};
+    if (n.clip) { m.frame = n.frame; m.length = n.length; m.speed = a->has_speed ? a->speed : 0; }
+    if (!sst_anim_valid(&m)) return false;
+    a->sequence++; a->sent_ms = now ? now : 1;
+    if (a->has_speed) a->speed_pending = false;
+    *out = m;
+    return true;
+}
+
+// ---- Follower side -------------------------------------------------------------------------
+static uint64_t age(uint64_t t, uint64_t now) { return t >= now ? 0 : now - t; }
+static bool live(uint64_t t, uint64_t now) {
+    return t && (t <= now ? now - t <= SST_ANIM_TIMEOUT_MS : t - now <= SST_ANIM_FUTURE_MS);
+}
+void sst_anim_begin_at(SstAnimState *s, const SstScene *scene, uint32_t load, uint16_t owner, uint64_t now) {
+    if (!s) return;
+    SstAnimPolicy policy = s->policy; unsigned latency = s->latency_ms;
+    if (!scene) { memset(s, 0, sizeof *s); s->policy = policy; s->latency_ms = latency; return; }
+    if (s->load != load || !sst_world_same_area(&s->scene, scene)) {
+        memset(s, 0, sizeof *s);
+        s->policy = policy; s->latency_ms = latency; s->scene = *scene; s->load = load; s->owner = owner; s->owner_since_ms = now;
+        return;
+    }
+    if (s->owner != owner) {
+        s->previous_owner = s->owner; s->owner = owner; s->owner_since_ms = now;
+    }
+}
+void sst_anim_observe(SstAnimState *s, uint64_t key, uint32_t instance, uint16_t profile) {
+    if (!s || !sst_world_enemy_profile(profile)) return;
+    SstAnimTrack *slot = NULL;
+    for (unsigned i = 0; i < SST_ENEMIES; i++) {
+        SstAnimTrack *a = &s->actors[i];
+        if (a->used && a->key == key) { slot = a; break; }
+        if (!a->used && !slot) slot = a;
+    }
+    if (slot && (!slot->used || slot->instance != instance || slot->profile != profile))
+        *slot = (SstAnimTrack){.used = true, .key = key, .instance = instance, .profile = profile};
+}
+static bool reject(SstAnimState *s) { s->rejected++; return false; }
+bool sst_anim_receive(SstAnimState *s, const SstEnemyAnim *m, uint64_t now) {
+    if (!s || !m) return false;
+    if (!s->owner || !m->from || !sst_world_same_area(&s->scene, &m->scene) || !sst_anim_valid(m) ||
+        !live(m->received_ms, now)) return reject(s);
+    bool handoff = m->from != s->owner;
+    if (handoff && (m->from != s->previous_owner || age(s->owner_since_ms, now) > SST_ANIM_HANDOFF_MS))
+        return reject(s);
+    for (unsigned i = 0; i < SST_ENEMIES; i++) {
+        SstAnimTrack *a = &s->actors[i];
+        if (!a->used || a->key != m->key || a->profile != m->profile) continue;
+        if (handoff && (!a->has_target || a->target.from != m->from)) return reject(s);
+        bool same = a->has_target && a->target.from == m->from;
+        if (same && a->presence_generation != m->presence_generation) {
+            if ((int32_t)(m->presence_generation - a->presence_generation) < 0) return reject(s);
+            same = false; // reconnect: a new serial namespace
+        }
+        if (same && (int32_t)(m->sequence - a->target.sequence) <= 0) return reject(s);
+        bool state_new = !a->has_target || a->target.state != m->state ||
+                         (same && a->target.state_serial != m->state_serial);
+        if (state_new) a->state_since_ms = now;
+        if (!same) { a->has_applied_clip = false; a->has_applied_state = false; }
+        a->target = *m; a->presence_generation = m->presence_generation; a->has_target = true;
+        s->accepted++;
+        return true;
+    }
+    return reject(s);
+}
+static SstAnimCommand clip_command(SstAnimState *s, SstAnimTrack *a, const SstAnimNative *n,
+                                   uint64_t now, SstAnimCommand c) {
+    const SstEnemyAnim *t = &a->target;
+    if (!t->clip || !n->clip) { c.action = SST_ANIM_KEEP; return c; }
+    unsigned latency = s->latency_ms < SST_ANIM_LATENCY_MAX_MS ? s->latency_ms : SST_ANIM_LATENCY_MAX_MS;
+    float predicted = sst_anim_predict(t, age(t->received_ms, now) + latency);
+    if (n->clip != t->clip) {
+        bool repeat = a->has_applied_clip && a->applied_clip == t->clip &&
+                      a->applied_clip_serial == t->clip_serial && now - a->applied_clip_ms < SST_ANIM_SWITCH_COOLDOWN_MS;
+        if (s->policy == SST_ANIM_POLICY_FRAMES || repeat) { c.action = SST_ANIM_KEEP; return c; }
+        a->has_applied_clip = true; a->applied_clip = t->clip; a->applied_clip_serial = t->clip_serial;
+        a->applied_clip_ms = now; s->clip_switches++;
+        c.action = SST_ANIM_SET_CLIP; c.frame = predicted; c.blend = SST_ANIM_BLEND_FRAMES;
+        return c;
+    }
+    // Same clip. A new owner serial of the same clip is a restart: rephase without a blend.
+    bool restart = !a->has_applied_clip || a->applied_clip != t->clip || a->applied_clip_serial != t->clip_serial;
+    // Agreement is not a forced switch: leave the switch cooldown clock alone (0 = none pending).
+    if (restart) { a->has_applied_clip = true; a->applied_clip = t->clip; a->applied_clip_serial = t->clip_serial; a->applied_clip_ms = 0; }
+    float length = t->length > 0 ? t->length : n->length;
+    float err = sst_anim_frame_error(predicted, n->frame, length, looping(t->mode));
+    float mag = fabsf(err);
+    if (mag <= SST_ANIM_FRAME_DEADZONE) { c.action = SST_ANIM_KEEP; c.frame = n->frame; return c; }
+    if (mag <= SST_ANIM_FRAME_SNAP) {
+        c.action = SST_ANIM_NUDGE;
+        // Pull only the part outside the dead zone, like position reconciliation: no overshoot.
+        float step = err * SST_ANIM_FRAME_PULL * (mag - SST_ANIM_FRAME_DEADZONE) / mag;
+        float f = n->frame + step;
+        c.frame = looping(t->mode) ? wrap_or_clamp(f, length, t->mode) : f < 0 ? 0 : f > length ? length : f;
+        return c;
+    }
+    s->frame_snaps++;
+    c.action = SST_ANIM_SET_FRAME; c.frame = predicted;
+    return c;
+}
+SstAnimCommand sst_anim_steer(SstAnimState *s, uint64_t key, uint32_t instance,
+                              const SstAnimNative *native, uint64_t now) {
+    SstAnimCommand c = {.action = SST_ANIM_NONE};
+    if (!s || !s->owner || !sst_anim_native_valid(native)) return c;
+    for (unsigned i = 0; i < SST_ENEMIES; i++) {
+        SstAnimTrack *a = &s->actors[i];
+        if (!a->used || a->key != key || a->instance != instance || !a->has_target ||
+            !live(a->target.received_ms, now)) continue;
+        const SstEnemyAnim *t = &a->target;
+        c.state = t->state; c.clip = t->clip; c.mode = t->mode; c.speed = t->speed; c.frame = native->frame;
+        if (s->policy == SST_ANIM_POLICY_STATES && t->state && native->state && native->state != t->state) {
+            // Let the native state transition set its own clip; never force a clip across states.
+            c.action = SST_ANIM_KEEP;
+            if (age(a->state_since_ms, now) < SST_ANIM_STATE_HOLD_MS) return c;
+            bool repeat = a->has_applied_state && a->applied_state == t->state &&
+                          a->applied_state_serial == t->state_serial && now - a->applied_state_ms < SST_ANIM_STATE_COOLDOWN_MS;
+            if (repeat) return c;
+            a->has_applied_state = true; a->applied_state = t->state; a->applied_state_serial = t->state_serial;
+            a->applied_state_ms = now; s->state_changes++;
+            c.change_state = true;
+            return c;
+        }
+        return clip_command(s, a, native, now, c);
+    }
+    return c;
+}

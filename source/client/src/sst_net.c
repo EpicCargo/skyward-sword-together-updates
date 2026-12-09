@@ -2,6 +2,7 @@
 #include "sst_net.h"
 #include "sst_socket.h"
 #include "sst_enemy_motion.h"
+#include "sst_enemy_anim.h"
 #include "sst_world.h"
 #include "sst_udp.h"
 #include "sst_props.h"
@@ -23,7 +24,7 @@ enum {
     T_HELLO = 0x01, T_WELCOME = 0x02, T_PLAYER_JOIN = 0x03, T_PLAYER_LEAVE = 0x04, T_ERROR = 0x05,
     T_PING = 0x06, T_PONG = 0x07, T_SCENE = 0x10, T_POSE = 0x11, T_SKEL = 0x12, T_FLAG = 0x20, T_WORLD_REQUEST = 0x21,
     T_RESYNC = 0x22, T_CHEST = 0x23, T_WORLD_DONE = 0x24, T_ENEMY = 0x30, T_MOTION = 0x31, T_PROP = 0x32,
-    T_PICKUP = 0x33, T_PROPS_ALL = 0x34,
+    T_PICKUP = 0x33, T_PROPS_ALL = 0x34, T_ANIM = SST_ANIM_TYPE,
 };
 #define MAX_FRAME 65536
 #define FLAG_QUEUE 4096
@@ -70,6 +71,8 @@ static SstEnemyEvent in_enemies[512];
 static int enemy_n;
 static SstEnemyMotion in_motion[512];
 static int motion_n;
+static SstEnemyAnim in_anim[512];
+static int anim_n;
 #define PROP_QUEUE 128
 #define PROP_POSE_TICKS 45 // 1.5 s of the 30 Hz pose source; tolerate TCP/UDP reordering
 static SstProp in_props[PROP_QUEUE];
@@ -599,6 +602,28 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
         }
         break;
     }
+    case T_ANIM: {
+        // Optional: an undecodable body is ignored, never a protocol error.
+        SstEnemyAnim a;
+        if (n < 2 || !sst_anim_decode(body + 2, n - 2, &a)) break;
+        a.from = (uint16_t)(body[0] | (uint16_t)body[1] << 8);
+        SstPlayer *source = player(a.from, false);
+        a.presence_generation = source ? source->presence_generation : 0;
+        a.received_ms = sst_now_ms();
+        int slot = anim_n;
+        for (int i = 0; i < anim_n; i++)
+            if (in_anim[i].from == a.from && in_anim[i].key == a.key &&
+                sst_world_same_area(&in_anim[i].scene, &a.scene)) { slot = i; break; }
+        // Coalesce like MOTION. Only the newest pending sample matters: it carries the newest
+        // state/clip and their serials, so a superseded change is never replayed late.
+        if (slot < 512 && (slot == anim_n ||
+            (a.presence_generation == in_anim[slot].presence_generation ?
+                (int32_t)(a.sequence - in_anim[slot].sequence) > 0 :
+                (int32_t)(a.presence_generation - in_anim[slot].presence_generation) > 0))) {
+            in_anim[slot] = a; if (slot == anim_n) anim_n++;
+        }
+        break;
+    }
     case T_PROP:
     case T_PROPS_ALL: {
         if (n < 2 || n > SST_PROP_WIRE_MAX + 2) break;
@@ -839,7 +864,7 @@ out:
     if (udp_sock!=SST_INVALID_SOCKET) sst_socket_close(udp_sock);
     udp_sock=SST_INVALID_SOCKET; udp_active=udp_offered=false; udp_clear_live();
     memset(players, 0, sizeof players); sst_rig_remote_reset(); // no LEAVE follows for these players
-    in_n = enemy_n = motion_n = chest_n = prop_n = 0; world_request = false;
+    in_n = enemy_n = motion_n = anim_n = chest_n = prop_n = 0; world_request = false;
     forget_pickups(0);
     refresh_active = refresh_done = 0;
     memset(in_flag_slots, 0, sizeof in_flag_slots); recovery_needed = false;
@@ -909,7 +934,7 @@ void sst_net_start(const SstConfig *c) {
     out_n = in_n = 0;
     memset(out_flag_slots, 0, sizeof out_flag_slots); memset(in_flag_slots, 0, sizeof in_flag_slots);
     recovery_needed = false; recovery_at = 0; queue_recoveries = 0;
-    enemy_n = motion_n = chest_n = prop_n = 0; world_request = false;
+    enemy_n = motion_n = anim_n = chest_n = prop_n = 0; world_request = false;
     forget_pickups(0);
     prop_rate_at = 0; prop_carries = prop_places = 0;
     refresh_active = refresh_done = 0;
@@ -1134,6 +1159,23 @@ void sst_net_poll_motion(SstMotionFn fn, void *user) {
     SstEnemyMotion batch[512];
     pthread_mutex_lock(&mu);
     int n = motion_n; memcpy(batch, in_motion, n * sizeof *batch); motion_n = 0;
+    pthread_mutex_unlock(&mu);
+    if (fn) for (int i = 0; i < n; i++) fn(&batch[i], user);
+}
+void sst_net_send_anim(const SstEnemyAnim *a) {
+    uint8_t body[SST_ANIM_WIRE_MAX];
+    size_t n = sst_anim_encode(a, body, sizeof body);
+    if (!n) return;
+    pthread_mutex_lock(&mu);
+    // TCP only (state changes should arrive in order); dropped under backpressure.
+    if (status == SST_ONLINE && sock != SST_INVALID_SOCKET && send_len < 32 * 1024)
+        queue_bytes(T_ANIM, body, n);
+    pthread_mutex_unlock(&mu);
+}
+void sst_net_poll_anim(SstAnimFn fn, void *user) {
+    SstEnemyAnim batch[512];
+    pthread_mutex_lock(&mu);
+    int n = anim_n; memcpy(batch, in_anim, n * sizeof *batch); anim_n = 0;
     pthread_mutex_unlock(&mu);
     if (fn) for (int i = 0; i < n; i++) fn(&batch[i], user);
 }

@@ -44,6 +44,7 @@ When the relay forwards a frame from a client it inserts the sender's `u16 playe
 | 0x24 | WORLD_DONE | s→c | `u32 request_token` (no sender ID) | host-only completion marker after the requested cache |
 | 0x30 | ENEMY | c→s→c | see below | team, same stage/room/layer; live only, not cached |
 | 0x31 | MOTION | c→s→c | see below | elected area owner → same-area teammates; live/droppable, not cached |
+| 0x35 | ENEMY_ANIM | c→s→c | optional, see below | elected area owner → same-area teammates; live/droppable TCP, not cached; ignored by older peers |
 
 ### Optional UDP movement
 
@@ -345,6 +346,24 @@ and stop applying a target after 500 ms without fresh data. Actor reloads, respa
 and connection generations discard interpolation history. Queues coalesce pending movement by
 sender/area/actor, and congested movement streams drop updates while reliable world/damage messages
 retain their existing delivery behavior. A motion packet never changes health or creates an actor.
+
+### ENEMY_ANIM body (optional 0x35)
+
+```
+str stage
+u8 room, layer
+u64 key, u32 sequence, u16 profile      (as MOTION)
+u32 state, u8 state_serial              (native AI state reference, 0 = unknown)
+u32 clip, u8 clip_serial, u8 mode       (character clip reference, 0 = unknown; native play mode 0..4)
+f32 frame, length, speed                (owner frame, clip end frame, measured frames/second)
+```
+
+The suffix after stage/room/layer is 37 bytes. Ownership, area and team scoping match MOTION. Malformed
+bodies are ignored, never fatal; the type travels on TCP only and is dropped under backpressure.
+Hosts, relays and clients without support ignore the type, so the protocol number is unchanged
+and mixed versions keep local enemy animation. Field meanings, native sources and the follower
+policy are in `docs/enemy-animation-sync.md`. The engine bridge that produces and applies these
+samples is pending live verification.
 
 ## Rules
 
