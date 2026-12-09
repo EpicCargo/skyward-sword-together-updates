@@ -358,6 +358,10 @@ Never write raw `mpStateID`, `mCurrentFrame` or the AnmObj frame field.
    grep '\[sst-enemy-probe\]' probe.log
    ```
 
+   Performance: the probe logs about 45 lines per frame and drops the game to roughly 0.2 fps. Use it only
+   for layout discovery, never during sync or gameplay tests (a 5 s frame makes every peer pose look stale
+   and splits enemy motion ownership).
+
    On Windows, `set LARECOMP_DEBUG_DATA=1` and `set SST_ENEMY_PROBE=1` in the `cmd` that starts the game
    (the runtime's stderr carries the lines). Both variables are required, and `SST_ENEMY_PROBE` must be exactly `1`.
    Each probed actor prints at most 16 `state` lines, 24 `anm` lines and one `summary` line per second.

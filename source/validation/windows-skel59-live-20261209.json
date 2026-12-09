@@ -1,23 +1,25 @@
 {
-  "date": "2026-12-09",
-  "platform": "native Windows, two full clients (host + cold guest), hidden windows, loopback host",
-  "harness": "build/coop-skel59-20261208/run-windows-pair.py (state machine, per-step checks)",
-  "runtime": {
-    "engine_patches": 61,
-    "ci_artifact": "windows-runtime-c94ef61821b5d8d66fb415a7710061dbaad47d73"
-  },
-  "verified_live": {
-    "remote_walk_idle": "guest sees host walking and idle from streamed skeletons; no head nod across six idle frames (100-frame spacing)",
-    "first_person": "guest in first person (action 104) sees host fully textured and lit; 576 replay frames, 8640 puppet draws, 0 format skips",
-    "cold_carry": "guest that never carried anything sees host lift a small hall pot with both arms and carry it overhead while walking; guest props received=292 carried=821 placed=46"
-  },
-  "not_yet_verified": [
-    "sword swings (no test save past the Practice Sword loads in the harness yet)",
-    "enemy animation sync (engine wiring pending offset probe 0060)",
-    "hand shapes beyond the viewer's current shapes",
-    "throws, large pots, barrels, contention (client logic only)",
-    "separate PCs over the internet"
-  ],
-  "notes": "31 carry denials coincide with parked=31 (pause/transition parking); judged not a presentation failure but kept visible here.",
-  "raw_logs_and_screenshots": "private, not in this repository"
+ "date": "2026-12-09",
+ "platform": "native Windows, two full clients (host + cold guest), hidden windows, loopback host",
+ "harness": "build/coop-skel59-20261208/run-windows-pair.py (state machine, per-step checks)",
+ "runtime": {
+  "engine_patches": 63,
+  "ci_artifact": "windows-runtime-46efc9df2bc48b5d651bc6e109f98b7e5afcb33d"
+ },
+ "verified_live": {
+  "remote_walk_idle": "guest sees host walking and idle from streamed skeletons; no head nod across six idle frames (100-frame spacing)",
+  "first_person": "guest in first person (action 104) sees host fully textured and lit; 576 replay frames, 8640 puppet draws, 0 format skips",
+  "cold_carry": "guest that never carried anything sees host lift a small hall pot with both arms and carry it overhead while walking; guest props received=292 carried=821 placed=46",
+  "enemy_motion_single_owner": "Bokoblin area F400 (dest 5599): both clients elect host as motion owner (owner_changes<=1); guest received 1615 MOTION and applied 11085 actor updates, 0 rejected; peer pose age 16-172 ms; ~45-50 fps on both clients",
+  "enemy_anim_bridge_live": "SST_ENEMY_ANIM=1 on both: owner sent animation state, follower accepted 855 records (5 rejected), all 80 reads within tolerance (keep=80, enemies idle) so no setFrame writes were needed; no fps loss"
+ },
+ "not_yet_verified": [
+  "sword swings (no test save past the Practice Sword loads in the harness yet)",
+  "enemy animation correction under combat (setFrame writes were not exercised: enemies stayed idle)",
+  "hand shapes beyond the viewer's current shapes",
+  "throws, large pots, barrels, contention (client logic only)",
+  "separate PCs over the internet"
+ ],
+ "notes": "31 carry denials coincide with parked=31 (pause/transition parking); judged not a presentation failure but kept visible here. The diagnostic SST_ENEMY_PROBE=1 drops the game to ~0.2 fps (45 log lines per frame); it caused the earlier 6 s pose ages and split enemy ownership and must not be enabled for gameplay or sync tests.",
+ "raw_logs_and_screenshots": "private, not in this repository"
 }
