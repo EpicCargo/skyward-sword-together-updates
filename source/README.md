@@ -8,6 +8,20 @@ The current source candidate is represented by 49 patches against upstream commi
 
 Patch49 also preserves the final command name in newline-terminated live test scripts. The actual patch48 runtime has now completed the opening and normal Knight Academy directional control; [the scoped receipt](validation/wsl-control-20261114.json) records this narrow acceptance. The exact patch48 Linux runtime also passed a separate 24,000-frame one-game/three-scalar loopback run for visible avatars, movement and planned peer departure. Prop carry, room transitions, independent full clients and Windows hardware remain pending. See [the scoped loopback receipt](validation/wsl-loopback-20261114.json).
 
+## What's new on wip/skel59
+
+Branch `wip/skel59-20261208` adds engine patches 0052–0060 and client work on top of the snapshot above. "Live" means seen in a real game session; "CPU" means sanitized client, host, relay or soak tests without the game.
+
+- **Streamed skeletons (SKEL 0x12).** Each client sends its own solved Link skeleton; viewers rebuild it with their own copy of the models from their own romfs. Live: with the skel59 build the remote Link rendered walking and idle from its streamed skeleton, with no head nodding (no receipt in `validation/` yet). First-person peer drawing (patches 0054–0059) is under active fix. Carry, sword and hand poses are not yet checked live. See [streamed skeletons](docs/streamed-skeletons.md).
+- **Enemy reconciliation (patch 0053).** Followers keep the enemy's native animation and only correct drift instead of overwriting its transform every tick. CPU-tested; no live acceptance yet.
+- **ENEMY_ANIM 0x35, client side.** Optional owner stream of enemy AI state and animation clip/frame, with host and relay forwarding. CPU-tested only. Read-only probe patch 0060 logs candidate HD enemy field offsets but has not been run live; the engine bridge waits on those offsets. See [enemy animation sync](docs/enemy-animation-sync.md).
+- **Object lifecycle 0x36, client side.** Throws, breaks, host arbitration and room-change drops for carried props. CPU-tested only; bridge wiring and native hooks are pending. See [object sync next](docs/object-sync-next.md).
+- **Session lifecycle soak and networking fixes.** A seeded soak drives the real host and client through disconnects, rejoins, restarts, wraparound and malformed frames. It fixed reconnect backoff restarts, full-session retries and host ID reuse, and now runs in CI. CPU only.
+- **CI engine restoration.** `scripts/restore-engine.py` falls back to the identical pinned base preserved on this project's `engine-base-506a9bc` branch when upstream sources are unavailable.
+- **Playtest folders.** `scripts/make-playtest.py` assembles a self-contained Windows playtest folder from a CI runtime artifact and a previous portable runtime's support files, with its own profile, launcher `.bat`, READ-ME and a verified SHA-256 manifest. It never copies game files or saves.
+
+See [remaining work](COOP-REMAINING.md) for the current priorities.
+
 ## Reconstruct the engine
 
 From this `source` directory, run:
