@@ -111,6 +111,11 @@ void sst_disconnect(void);
 bool sst_game_session(char *code, size_t capacity, bool *creator);
 const char *sst_game_team(void); // effective connection team; saved direct-play preference is unchanged
 void sst_game_reset(void); // engine reboot, after the old guest threads have stopped
+// Called on the render thread immediately before this client announces a new SCENE, while the
+// transport still accepts events for the old area (the prop bridge sends its room-change DROPs
+// here). The callback must not touch guest memory. NULL unregisters.
+typedef void (*SstSceneLeaveFn)(const SstScene *next);
+void sst_game_set_scene_leave(SstSceneLeaveFn fn);
 // Once per presented frame, from the engine.
 void sst_frame(uint64_t frame);
 

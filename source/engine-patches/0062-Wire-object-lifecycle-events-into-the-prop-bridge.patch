@@ -1,0 +1,410 @@
+From ebd5a259856fc6546797d24665cefb77ab642511 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 9 Dec 2026 04:38:28 -0500
+Subject: [PATCH] Wire object lifecycle events into the prop bridge
+
+Route own carry/place through the client ledger, so a host REVOKE stops the
+loser's CARRY stream and refuses its putdown PLACE. Send DROP for held
+objects before the area change reaches the transport. Drain the optional
+0x36 events: REVOKE goes to the ledger, sender-0 PLACE/BREAK to snapshots,
+and peer DROP/BREAK to state. Present PLACE/DROP/BREAK through one
+any-phase target view, using only the existing placement and floor
+restoration paths. Throw detection, flight, native break and the revoked
+loser's native release are still TODO (no reviewed natives).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/hle/sst_prop_bridge.h | 219 +++++++++++++++++++++++++++++-----
+ 1 file changed, 188 insertions(+), 31 deletions(-)
+
+diff --git a/runtime/hle/sst_prop_bridge.h b/runtime/hle/sst_prop_bridge.h
+index d7d1279..efa083d 100644
+--- a/runtime/hle/sst_prop_bridge.h
++++ b/runtime/hle/sst_prop_bridge.h
+@@ -9,6 +9,7 @@ typedef struct {
+     uint64_t actor, sent_at, settle_until, admit_after;
+     uint32_t instance, applied_sequence, applied_generation;
+     uint16_t applied_owner;
++    uint8_t applied_phase;
+     SstPropKey key;
+     bool seen, local_held, local_placed, remote_held, restore_pending;
+     SstPropRest rest;
+@@ -18,14 +19,55 @@ static struct {
+     bool enabled, discovered, traced;
+     uint64_t player, place_at, trace_at;
+     unsigned place_cursor;
+-    uint32_t load, generation, sequence;
++    uint32_t load, generation, sequence, local_generation;
+     SstScene scene;
+     SstPropState state;
++    SstPropLocal local; // own outgoing streams (0x36 ledger), bound to one transport generation
+     PropBinding bindings[SST_PROPS];
+ } props_bridge = {.mu = PTHREAD_MUTEX_INITIALIZER};
+ struct {uint64_t received,carry_denied,carried_presented,placed_presented,last_sequence,last_owner,parked_presented;}
+     sst_prop_presentation_stats;
+ struct {uint64_t walks,last_nodes,last_bindings,failures;} sst_prop_discovery_stats;
++// Optional 0x36 lifecycle counters. Kept off the [sst-props] trace line so its format is stable.
++struct {uint64_t events,snapshots,revoked,denied,drops_sent,drops_refused,drop_presented,break_seen;}
++    sst_prop_lifecycle_stats;
++
++// Sender ledger (docs/object-sync-next.md, wiring step 1). A new transport session never
++// inherits an earlier session's REVOKE or held streams.
++static SstPropLocal *prop_ledger(void) {
++    uint32_t generation = sst_net_generation();
++    if (props_bridge.local_generation != generation) {
++        sst_prop_local_reset(&props_bridge.local); props_bridge.local_generation = generation;
++    }
++    return &props_bridge.local;
++}
++// Wiring step 2: announce DROP for every own held object of the old area. This must run while
++// transport still has the old area (it refuses other-area events), so the render thread calls it
++// right before SCENE and the game thread calls it as soon as it observes a different area,
++// whichever comes first; the ledger then adopts the new area, so the second call sends nothing.
++// No native memory is touched: the carrier's old room unloads natively.
++static void prop_leave(const SstScene *next) {
++    if (!g_sst.sync_props || sst_net_status(NULL, 0) != SST_ONLINE) { sst_prop_local_reset(prop_ledger()); return; }
++    SstProp drops[SST_PROP_LOCAL];
++    size_t count = sst_prop_local_leave(prop_ledger(), next, drops, SST_PROP_LOCAL);
++    if (!count) return;
++    // The host refuses a DROP more than 45 ticks from the latest POSE. Keep the last held
++    // sample's old-area origin/matrix: the new pose is in a different room's coordinates.
++    uint32_t tick = sst_game_pose_tick();
++    for (size_t i = 0; i < count; i++) {
++        drops[i].pose_tick = tick;
++        if ((int32_t)(drops[i].sequence - props_bridge.sequence) > 0) props_bridge.sequence = drops[i].sequence;
++        bool sent = sst_net_send_prop_event(&drops[i]);
++        if (sent) sst_prop_lifecycle_stats.drops_sent++; else sst_prop_lifecycle_stats.drops_refused++;
++        if (ENV("SST_TRACE")) LOG("[sst-prop] drop id=%u seq=%u sent=%u\n", drops[i].key.placed_id, drops[i].sequence, sent ? 1u : 0u);
++    }
++}
++// Render-thread entry (sst_game_set_scene_leave): no guest memory, bridge mutex only.
++static void prop_scene_leaving(const SstScene *next) {
++    pthread_mutex_lock(&props_bridge.mu);
++    prop_leave(next);
++    pthread_mutex_unlock(&props_bridge.mu);
++}
+ 
+ static void prop_release(PropBinding *b) {
+     if (b->remote_held && sst_prop_native_vase(b->actor) && r32(b->actor + 8) == b->instance)
+@@ -48,7 +90,7 @@ static void prop_suspend(void) {
+         if (!b->restore_pending) memset(b, 0, sizeof *b);
+         else {
+             b->local_held = b->local_placed = false;
+-            b->applied_owner = 0;
++            b->applied_owner = 0; b->applied_phase = 0;
+             b->applied_sequence = b->applied_generation = 0;
+         }
+     }
+@@ -166,22 +208,64 @@ failed:
+     return false;
+ }
+ 
+-static void prop_incoming(const SstProp *p, void *unused) {
+-    (void)unused;
+-    if (!p || !props_bridge.enabled) return;
+-    PropBinding *binding=NULL;
++static PropBinding *prop_key_binding(const SstProp *p) {
+     for (unsigned i = 0; i < SST_PROPS; i++) {
+         PropBinding *b = &props_bridge.bindings[i];
+-        if (b->seen && sst_prop_key_equal(&b->key, &p->key) && prop_binding(b->actor)==b) { binding=b; break; }
++        if (b->seen && sst_prop_key_equal(&b->key, &p->key) && prop_binding(b->actor)==b) return b;
+     }
+-    if(!binding)return;
+-    uint64_t now=sst_now_ms(),arrival=p->received_ms?p->received_ms:now;
++    return NULL;
++}
++// Peer stream admission shared by legacy 0x32/0x34 and lifecycle 0x36 phases.
++static bool prop_admit(const SstProp *p, uint64_t now) {
++    PropBinding *binding=prop_key_binding(p);
++    if(!binding)return false;
++    uint64_t arrival=p->received_ms?p->received_ms:now;
+     // Conservatively reject a queued packet from before this replacement,
+     // including the same clock millisecond. Initial discovery has no fence.
+-    if(binding->admit_after && arrival<=binding->admit_after)return;
+-    if(!sst_props_update(&props_bridge.state,p->from,p->presence_generation,p,now))return;
+-    sst_prop_presentation_stats.received++;
++    if(binding->admit_after && arrival<=binding->admit_after)return false;
++    if(!sst_props_update(&props_bridge.state,p->from,p->presence_generation,p,now))return false;
+     binding->local_placed=false;
++    return true;
++}
++static void prop_incoming(const SstProp *p, void *unused) {
++    (void)unused;
++    if (!p || !props_bridge.enabled) return;
++    if (prop_admit(p, sst_now_ms())) sst_prop_presentation_stats.received++;
++}
++
++// Wiring step 3: optional 0x36 lifecycle events. State/ledger only, never a native write, so this
++// also runs while the world is paused (a host snapshot is sent only once, on arrival).
++static void prop_event(const SstProp *e, void *unused) {
++    (void)unused;
++    if (!e) return;
++    uint64_t now = sst_now_ms();
++    sst_prop_lifecycle_stats.events++;
++    if (e->phase == SST_PROP_REVOKE) {
++        if (e->from || !sst_prop_local_revoke(prop_ledger(), e, sst_net_my_id())) return;
++        // prop_send now keeps this acquisition's CARRY off the wire and out of local state, and
++        // refuses its eventual putdown PLACE, so the winner's stream is what everyone presents.
++        sst_prop_lifecycle_stats.revoked++;
++        // TODO(native, docs/object-sync-next.md item 4): release the locally held object from
++        // Link's hands without breaking or throwing it. No reviewed routine exists: the bridge's
++        // only floor/park path (prop_execute's rest restoration) runs on actors that are NOT
++        // natively held, so it cannot unlink a local carry. Until the release routine, its
++        // arguments and its no-break guarantee are known, the loser keeps the object in hand
++        // locally while every other view shows the winner.
++        LOG("[sst-prop] revoke id=%u winner=%u: local release has no reviewed native routine yet\n",
++            e->key.placed_id, e->holder);
++        return;
++    }
++    if (!e->from) {
++        // Host (sender 0) settled snapshot for a late arrival: PLACE or BREAK only.
++        if ((e->phase == SST_PROP_PLACE || e->phase == SST_PROP_BREAK) &&
++            sst_props_snapshot(&props_bridge.state, e, now)) {
++            sst_prop_lifecycle_stats.snapshots++;
++            PropBinding *binding = prop_key_binding(e);
++            if (binding) binding->local_placed = false;
++        }
++        return;
++    }
++    if (prop_admit(e, now)) sst_prop_presentation_stats.received++;
+ }
+ 
+ // Reconcile the authenticated current roster without native memory writes.
+@@ -205,10 +289,14 @@ static bool prop_roster(const SstScene *scene) {
+ static void prop_tick(SstLocal l, uint32_t load, bool allowed, bool pause) {
+     pthread_mutex_lock(&props_bridge.mu);
+     uint32_t gen = sst_net_generation();
++    // Send room-change DROPs before anything else can adopt the new area (no-op in the same area;
++    // resets the ledger when the setting is off or offline).
++    if (l.scene.stage[0]) prop_leave(&l.scene);
++    else if (!g_sst.sync_props || sst_net_status(NULL, 0) != SST_ONLINE) sst_prop_local_reset(prop_ledger());
+     if ((!allowed && !pause) || !g_sst.sync_props || sst_net_status(NULL, 0) != SST_ONLINE) {
+         if (!g_sst.sync_props || sst_net_status(NULL, 0) != SST_ONLINE) prop_suspend();
+         else prop_clear();
+-        sst_net_poll_props(NULL, NULL); goto done;
++        sst_net_poll_props(NULL, NULL); sst_net_poll_prop_events(NULL, NULL); goto done;
+     }
+     if (props_bridge.load != load ||
+         !sst_world_same_area(&props_bridge.scene, &l.scene)) {
+@@ -219,15 +307,23 @@ static void prop_tick(SstLocal l, uint32_t load, bool allowed, bool pause) {
+         // packet authority without losing an outstanding floor restoration.
+         prop_suspend(); props_bridge.generation = gen;
+     }
+-    if (pause) { prop_pause(); sst_net_poll_props(NULL, NULL); goto done; }
++    // Begin is pure state (a no-op in the same area/load), so a host snapshot that arrives during
++    // an entry cutscene still lands in this area's state.
++    sst_props_begin(&props_bridge.state, &l.scene, load);
++    if (pause) {
++        prop_pause(); sst_net_poll_props(NULL, NULL); sst_net_poll_prop_events(prop_event, NULL); goto done;
++    }
+     props_bridge.player = l.player_address;
+     props_bridge.enabled = true;
+-    sst_props_begin(&props_bridge.state, &l.scene, load);
+     if (!prop_discover(l.player_address, &l.scene)) {
+         // Discovery has no packet authority. Preserve only an outstanding
+         // carry's cleanup for its exact, independently validated actor callback.
+         prop_suspend(); goto done;
+     }
++    // Before the roster refresh: a DROP/BREAK is typically followed at once by its sender's
++    // SCENE, and the refreshed roster would retire that sender before its last event lands.
++    // A queued CARRY older than an accepted DROP then loses to the sequence watermark.
++    sst_net_poll_prop_events(prop_event, NULL);
+     if (!prop_roster(&l.scene)) { prop_suspend(); goto done; }
+     sst_net_poll_props(prop_incoming, NULL);
+ done:
+@@ -265,9 +361,13 @@ static void prop_callback_context(void) {
+         prop_suspend();
+     // The world tick is periodic. A room change or a new local player can
+     // precede it; old bindings and floor samples have no authority there.
+-    if (props_bridge.enabled &&
+-        !prop_local_matches(sst_game_read_local(&SST_LAYOUT_SSHD_100, sst_game_pose_tick())))
+-        prop_clear();
++    if (props_bridge.enabled) {
++        SstLocal current = sst_game_read_local(&SST_LAYOUT_SSHD_100, sst_game_pose_tick());
++        if (!prop_local_matches(current)) {
++            if (current.valid && current.scene.stage[0]) prop_leave(&current.scene);
++            prop_clear();
++        }
++    }
+     // A remote JOIN/SCENE/LEAVE can arrive between periodic world ticks.
+     // Retire its accepted target before this actor can present or contend with it.
+     if (props_bridge.enabled && !prop_roster(&props_bridge.scene))
+@@ -295,7 +395,10 @@ static void prop_send(PropBinding *b, bool held, uint64_t now) {
+         props_bridge.place_cursor = (unsigned)(b - props_bridge.bindings + 1) % SST_PROPS;
+     }
+     SstPropNativePose native; SstLocal local = sst_game_read_local(&SST_LAYOUT_SSHD_100, sst_game_pose_tick());
+-    if (!prop_local_matches(local)) { prop_clear(); return; }
++    if (!prop_local_matches(local)) {
++        if (local.valid && local.scene.stage[0]) prop_leave(&local.scene);
++        prop_clear(); return;
++    }
+     if (!sst_prop_native_sample(b->actor, &native)) return;
+     SstProp p = {.scene=local.scene, .key=b->key, .sequence=++props_bridge.sequence,
+         .pose_tick=local.pose.tick, .phase=held ? SST_PROP_CARRY : SST_PROP_PLACE,
+@@ -305,8 +408,22 @@ static void prop_send(PropBinding *b, bool held, uint64_t now) {
+     memcpy(p.matrix, native.matrix, sizeof p.matrix);
+     if (!sst_prop_valid(&p)) return;
+     b->sent_at = now;
++    // Wiring step 1: the ledger approves every own event first. After a host REVOKE it keeps this
++    // acquisition's CARRY off the wire and out of local state (so the winner's stream is accepted
++    // here too), and refuses the loser's putdown PLACE, which must not move the winner's object.
++    SstPropLocal *ledger = prop_ledger(), approved = *ledger;
++    if (!sst_prop_local_outgoing(ledger, &p)) {
++        // The ledger forgets the revoked acquisition after refusing its PLACE once; stop the
++        // periodic re-announcement so a later PLACE cannot slip through.
++        if (!held) b->local_placed = false;
++        sst_prop_lifecycle_stats.denied++;
++        if (ENV("SST_TRACE")) LOG("[sst-prop] revoked id=%u phase=%u seq=%u not sent\n", b->key.placed_id, p.phase, p.sequence);
++        return;
++    }
+     // Local observations participate in the same bounded ownership/replay policy.
+-    if (!sst_props_update(&props_bridge.state, sst_net_my_id(), props_bridge.generation, &p, now)) return;
++    if (!sst_props_update(&props_bridge.state, sst_net_my_id(), props_bridge.generation, &p, now)) {
++        *ledger = approved; return; // never sent: the ledger must not record it
++    }
+     if (!held) props_bridge.place_at = now;
+     sst_net_send_prop(&p);
+     if (ENV("SST_TRACE")) LOG("[sst-prop] send id=%u phase=%u seq=%u\n", b->key.placed_id, p.phase, p.sequence);
+@@ -341,6 +458,25 @@ static bool prop_display_pose(const SstProp *p,SstPropNativePose *out) {
+     *out=target;return true;
+ }
+ 
++// Wiring step 4: one target view shared by the execute decision and the presentation guard.
++// CARRY/PLACE behave exactly as the legacy view. DROP/BREAK persist until reload and are mapped
++// by prop_execute to existing rest restoration only. THROW has no reviewed flight presentation
++// (native gravity and the thrown-state value are unknown, docs/object-sync-next.md items 1-2),
++// so it is treated as absent, exactly as the legacy view did.
++static bool prop_target(const SstPropKey *key, uint64_t now, SstProp *out) {
++    SstProp target;
++    if (!sst_props_get_any(&props_bridge.state, key, now, &target) || target.phase == SST_PROP_THROW) return false;
++    *out = target; return true;
++}
++static bool prop_target_applied(const PropBinding *b, const SstProp *t) {
++    return t->from == b->applied_owner && t->sequence == b->applied_sequence &&
++        t->presence_generation == b->applied_generation && t->phase == b->applied_phase;
++}
++static void prop_target_apply(PropBinding *b, const SstProp *t) {
++    b->applied_owner = t->from; b->applied_sequence = t->sequence;
++    b->applied_generation = t->presence_generation; b->applied_phase = (uint8_t)t->phase;
++}
++
+ typedef struct {
+     uint64_t actor, player, model;
+     uint32_t instance, load, generation, state;
+@@ -348,7 +484,7 @@ typedef struct {
+     SstScene scene;
+     SstPropKey key;
+     SstProp target;
+-    bool cleanup, parked;
++    bool cleanup, parked, targeted; // targeted: target is a current state entry (sender 0 allowed)
+ } PropPresentation;
+ static bool prop_presentation_current(PropPresentation *p) {
+     if (!p->cleanup) prop_callback_context();
+@@ -363,8 +499,8 @@ static bool prop_presentation_current(PropPresentation *p) {
+     if (p->cleanup) return true;
+     if (!props_bridge.enabled || b->restore_pending) return false;
+     SstProp current={0};
+-    bool have=sst_props_get(&props_bridge.state,&p->key,sst_now_ms(),&current);
+-    if (have!=(p->target.from!=0) || (have &&
++    bool have=prop_target(&p->key,sst_now_ms(),&current);
++    if (have!=p->targeted || (have &&
+         (current.from!=p->target.from || current.presence_generation!=p->target.presence_generation ||
+          current.sequence!=p->target.sequence || current.phase!=p->target.phase)))return false;
+     // The first pose write precedes model guest calls. Preserve its actual floor
+@@ -382,7 +518,7 @@ static bool prop_presentation_guard(void *opaque) {
+ static GuestFn prop_original[SST_PROP_NATIVE_ADAPTERS];
+ static void prop_execute(Cpu *c, GuestFn original) {
+     uint64_t actor = c->x[0]; SstProp target = {0}; SstPropNativePose pose;
+-    uint32_t instance = 0, load = 0, gen = 0; bool candidate = false, parked=false, cleanup=false;
++    uint32_t instance = 0, load = 0, gen = 0; bool candidate = false, parked=false, cleanup=false, have_target=false;
+     PropPresentation presentation={0};
+     pthread_mutex_lock(&props_bridge.mu);
+     // Deactivation can follow a pause, which already cleared enabled.
+@@ -422,11 +558,10 @@ static void prop_execute(Cpu *c, GuestFn original) {
+             bool sampled=sst_prop_native_sample(actor,&actual);
+             sst_prop_rest_observe(&b->rest,sampled?&actual:NULL,sampled,sst_now_ms());
+         }
+-        bool have_target=sst_props_get(&props_bridge.state,&b->key,sst_now_ms(),&target);
++        have_target=prop_target(&b->key,sst_now_ms(),&target);
+         if (have_target &&
+             target.from != sst_net_my_id() && (target.phase == SST_PROP_CARRY ||
+-            target.from != b->applied_owner || target.sequence != b->applied_sequence ||
+-            target.presence_generation != b->applied_generation)) {
++            !prop_target_applied(b, &target))) {
+             if(target.phase==SST_PROP_CARRY) {
+                 // Before the first remote lift, retain a real stationary native
+                 // unheld placement. A missing body must not drop/break this actor.
+@@ -434,7 +569,22 @@ static void prop_execute(Cpu *c, GuestFn original) {
+                     candidate=prop_display_pose(&target,&pose);
+                     if(!candidate){pose=b->rest.pose;candidate=parked=true;}
+                 } else sst_prop_presentation_stats.carry_denied++;
+-            } else if(passive)candidate=prop_display_pose(&target,&pose);
++            } else if(target.phase==SST_PROP_PLACE) {
++                if(passive)candidate=prop_display_pose(&target,&pose);
++            } else {
++                // DROP (holder left the area) and BREAK carry the holder's last in-hand
++                // matrix: never present it. Reuse only the existing floor restoration of a
++                // remote carry this actor was showing; otherwise native simulation resumes.
++                // TODO(native, docs/object-sync-next.md item 3): BREAK needs a drop-free native
++                // break/delete; until then the receiver keeps its own copy of the object.
++                if(target.phase==SST_PROP_BREAK && !prop_target_applied(b,&target)) {
++                    sst_prop_lifecycle_stats.break_seen++;
++                    LOG("[sst-prop] break id=%u from=%u: no reviewed native break; object stays locally\n",
++                        b->key.placed_id, target.from);
++                }
++                if(b->remote_held && passive && b->rest.ready){pose=b->rest.pose;candidate=parked=true;}
++                else prop_target_apply(b,&target);
++            }
+         } else if(!have_target && b->remote_held && passive && b->rest.ready) {
+             // Expiry restores once, in this exact live actor callback; ordinary
+             // simulation may resume from the actual unheld placement next tick.
+@@ -450,7 +600,7 @@ static void prop_execute(Cpu *c, GuestFn original) {
+             .instance=instance,.load=load,.generation=gen,.key=present_binding->key,
+             .model=sst_prop_native_model(actor),.state=r32(actor+0x358),.native_room=r8(actor+0x17c),
+             .scene=props_bridge.scene,
+-            .target=target,.cleanup=cleanup,.parked=parked};
++            .target=target,.cleanup=cleanup,.parked=parked,.targeted=have_target};
+     }
+     pthread_mutex_unlock(&props_bridge.mu);
+     // Native model processing can enter HLE safe points. No bridge mutex may be
+@@ -467,6 +617,10 @@ static void prop_execute(Cpu *c, GuestFn original) {
+             sst_prop_native_release_velocity(actor);
+             if(parked) {
+                 sst_prop_presentation_stats.parked_presented++;b->remote_held=false;
++                // A DROP/BREAK restoration settles that event; expiry parks have no target.
++                if(presentation.targeted && target.phase!=SST_PROP_CARRY) {
++                    prop_target_apply(b,&target);sst_prop_lifecycle_stats.drop_presented++;
++                }
+             } else {
+                 if(target.phase==SST_PROP_CARRY)sst_prop_presentation_stats.carried_presented++;
+                 else {
+@@ -477,8 +631,7 @@ static void prop_execute(Cpu *c, GuestFn original) {
+                 }
+                 sst_prop_presentation_stats.last_sequence=target.sequence;
+                 sst_prop_presentation_stats.last_owner=target.from;
+-                b->applied_owner = target.from; b->applied_sequence = target.sequence;
+-                b->applied_generation = target.presence_generation;
++                prop_target_apply(b,&target);
+                 b->remote_held = target.phase == SST_PROP_CARRY;
+             }
+         }
+@@ -512,6 +665,8 @@ void sst_prop_dispatch_init(void) {
+             hle_override(address, callbacks[i], "SST reviewed carried object execute"); registered[i] = true;
+         }
+     }
++    // Room-change DROPs must precede this client's SCENE, which the render thread sends.
++    sst_game_set_scene_leave(prop_scene_leaving);
+ }
+ 
+ RT_ON_RESET(sst_prop_bridge_reset) {
+@@ -520,5 +675,7 @@ RT_ON_RESET(sst_prop_bridge_reset) {
+     memset(props_bridge.bindings, 0, sizeof props_bridge.bindings);
+     sst_props_reset(&props_bridge.state); props_bridge.enabled = props_bridge.discovered = false;
+     props_bridge.player = 0; props_bridge.load = props_bridge.generation = 0;
++    sst_prop_local_reset(&props_bridge.local); props_bridge.local_generation = 0;
++    memset(&sst_prop_lifecycle_stats,0,sizeof sst_prop_lifecycle_stats);
+     props_bridge.traced = false; props_bridge.trace_at = 0;
+ }
+-- 
+2.43.0
+

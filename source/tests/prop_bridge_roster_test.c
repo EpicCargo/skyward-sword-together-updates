@@ -36,6 +36,9 @@ SstLocal sst_game_read_local(const SstGameLayout *layout, uint32_t tick) {
     (void)layout; (void)tick; assert(!"Unexpected native local-reader call"); return (SstLocal){0};
 }
 void sst_net_send_prop(const SstProp *p) { (void)p; assert(!"Unexpected native prop send"); }
+bool sst_net_send_prop_event(const SstProp *p) { (void)p; assert(!"Unexpected lifecycle event send"); return false; }
+void sst_net_poll_prop_events(SstPropFn fn, void *user) { (void)fn; (void)user; }
+void sst_game_set_scene_leave(SstSceneLeaveFn fn) { (void)fn; }
 bool sst_remote_carry_displayed(const SstScene *scene, uint16_t id, uint32_t presence, SstPose *out) {
     (void)scene; (void)id; (void)presence; (void)out;
     assert(!"Unexpected native presentation lookup"); return false;

@@ -347,6 +347,8 @@ bool sst_game_session(char *code, size_t capacity, bool *creator) {
     return g_session_code[0] != 0;
 }
 SstLocal sst_game_local(void) { return g_local; }
+static _Atomic(SstSceneLeaveFn) g_scene_leave;
+void sst_game_set_scene_leave(SstSceneLeaveFn fn) { atomic_store(&g_scene_leave, fn); }
 static bool read_probe_tracks(const SstPose *expected,SstProbeTracks *out,void *user) {
     (void)user;return sst_game_probe_tracks(&SST_LAYOUT_SSHD_100,&g_local,expected,out);
 }
@@ -485,6 +487,8 @@ void sst_frame(uint64_t frame) {
     if (strcmp(l.scene.stage, g_last_scene.stage) || l.scene.room != g_last_scene.room ||
         l.scene.layer != g_last_scene.layer || l.scene.entrance != g_last_scene.entrance) {
         g_last_scene = l.scene;
+        SstSceneLeaveFn leave = atomic_load(&g_scene_leave);
+        if (leave) leave(&l.scene); // old-area events must precede SCENE on the reliable stream
         sst_net_send_scene(&l.scene);
     }
     if (l.valid) {

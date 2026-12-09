@@ -103,6 +103,20 @@ int sst_net_players(SstPlayer *out, int capacity) {
 void sst_net_poll_props(SstPropFn fn, void *user) {
     if (have_pending) { have_pending = false; if (fn) fn(&pending, user); }
 }
+// Optional 0x36 lifecycle transport: one queued arrival, captured sends.
+static SstProp pending_event, captured_event;
+static bool have_pending_event;
+static unsigned event_sends;
+static bool event_transport_open = true; // false: transport already announced another area
+bool sst_net_send_prop_event(const SstProp *p) {
+    assert(sst_prop_event_valid(p));
+    if (!event_transport_open) return false;
+    captured_event = *p; event_sends++; return true;
+}
+void sst_net_poll_prop_events(SstPropFn fn, void *user) {
+    if (have_pending_event) { have_pending_event = false; if (fn) fn(&pending_event, user); }
+}
+void sst_game_set_scene_leave(SstSceneLeaveFn fn) { (void)fn; }
 static void original(Cpu *c) { assert(c->x[0] == actor); original_calls++; c->x[0] = 1; }
 static void execute(void) {
     cpu.x[0] = actor; cpu.x[1] = 0x1234;
@@ -153,7 +167,8 @@ static void setup(const SstPropNativeDescriptor *d) {
     now_ms=1000;local=(SstLocal){.valid=true,.scene=area,.player_address=player,.player_instance=1};
     local.pose.tick=100;local.pose.pos[0]=10;local.pose.pos[1]=1.5f;local.pose.pos[2]=20;
     displayed=(SstPose){.pos={1000,1.5f,-1000}};body_visible=true;
-    model_calls=original_calls=sends=0;have_pending=false;cpu=(Cpu){0};tick();
+    model_calls=original_calls=sends=0;have_pending=false;cpu=(Cpu){0};
+    event_sends=0;have_pending_event=false;event_transport_open=true;tick();
     assert(props_bridge.enabled && prop_binding(actor));
 }
 static void finish(void) { sst_prop_bridge_reset();free(arena);arena=NULL;arena_lo=arena_hi=0; }

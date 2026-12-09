@@ -3,7 +3,8 @@
 This note covers the CPU-side object lifecycle added on top of the existing
 CARRY/PLACE prop stream, and lists exactly what the engine bridge still has to
 read or write natively before any of it shows up in game. Nothing here has run
-in the game yet. The engine patches are unchanged.
+in the game yet. Engine patch 0062 wires the parts that need no new native
+offsets into the prop bridge (see "Wiring status" below); it is CPU-tested only.
 
 ## What the client code now does
 
@@ -69,6 +70,52 @@ All of this lives in `client/src/sst_props.{h,c}`, `sst_net.c` and `sst_host.c`.
 4. Present with `sst_props_get_any`: THROW goes to hook 2, BREAK to hook 3 and
    DROP to the existing rest restoration. Today's expiry path already does the
    DROP case: `pose = b->rest.pose; parked = true`.
+
+### Wiring status (patch 0062, `sst_prop_bridge.h`)
+
+All of it sits behind the existing props-sharing setting and the online check.
+
+- Step 1 is wired. `prop_send` asks the ledger before its local `sst_props_update`,
+  so a revoked CARRY reaches neither the wire nor local state. A refused putdown
+  PLACE also clears `local_placed`, because the ledger forgets the acquisition
+  after refusing once and the periodic re-announcement would otherwise send it.
+  If the local state update fails, the ledger is rolled back, so it never
+  records an event that wasn't sent. The ledger is bound to the transport
+  generation.
+- Step 2 is wired. The render thread's SCENE change calls
+  `sst_game_set_scene_leave`'s callback right before `sst_net_send_scene`. The
+  game thread also calls `sst_prop_local_leave` as soon as `prop_tick`, an
+  actor callback or `prop_send` sees a different area, and whichever runs first
+  sends the DROPs. Each DROP gets the current `sst_game_pose_tick()`. Its origin
+  and matrix stay those of the last held sample, because the new pose is in the
+  new room's coordinates. A DROP that transport refuses (it has already
+  announced the new area) is counted, not retried.
+- Step 3 is wired. Events drain after discovery and before the roster refresh.
+  A DROP or BREAK is usually followed at once by its sender's SCENE, and the
+  refreshed roster would otherwise retire the sender before its last event
+  lands. A queued legacy CARRY older than an accepted DROP then loses to the
+  sequence watermark. Events also drain while paused (state and ledger only),
+  so a host snapshot that arrives during an entry cutscene is kept. To allow
+  that, `sst_props_begin` now runs before the pause branch. Two windows remain.
+  An actor callback's own roster refresh (`prop_callback_context`) can still
+  retire a sender between ticks. A peer event on the first tick in a new area
+  arrives before that area has a roster.
+- Step 4 is wired for PLACE, DROP and BREAK through one `prop_target` view, which
+  the execute decision and the presentation guard share. A guard flag replaces
+  the old `from != 0` test, so sender-0 snapshots present. DROP and BREAK never
+  present the holder's in-hand matrix. They reuse the rest restoration when
+  this actor was showing a remote carry. Otherwise native simulation resumes.
+  THROW is treated as absent, as in the legacy view.
+- REVOKE on the local holder logs `[sst-prop] revoke ...` and leaves a TODO. The
+  only park path runs on actors that are not natively held, so it can't unlink
+  Link's carry (item 4). Until that release exists, the loser still holds the
+  object locally.
+- BREAK logs once per actor and leaves a TODO. The key is tombstoned, but the
+  receiver keeps its own copy of the object until a drop-free native break or
+  delete exists (item 3).
+- Counters live in `sst_prop_lifecycle_stats`. The `[sst-props]` trace line is
+  unchanged.
+- Fixture: `tests/prop_bridge_lifecycle_test.c`, modes 1 to 9.
 
 ## Native reads and writes still needed
 
