@@ -1,0 +1,92 @@
+From 026de578b1d85820a256be130db4b8d042dc428b Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 9 Dec 2026 13:34:43 -0500
+Subject: [PATCH] Rebuild the game library for the throw site patch; add
+ --build-game
+
+---
+ Makefile            |  3 ++-
+ runtime/gamelib.h   |  2 +-
+ runtime/main.c      | 13 +++++++++++++
+ tools/build_game.py |  2 +-
+ 4 files changed, 17 insertions(+), 3 deletions(-)
+
+diff --git a/Makefile b/Makefile
+index ff249e9..452c995 100644
+--- a/Makefile
++++ b/Makefile
+@@ -118,7 +118,8 @@ endif
+ GAMELIB_SRCS := tools/gen.py tools/lifter.py tools/analyze.py tools/nso.py tools/passes.py tools/patches.py \
+                 tools/simd_c.py tools/rando/patch_variants.json tools/gamelib_entry.c runtime/hle/hle_symbols.txt \
+                 runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h
+-GAMELIB_ID ?= 5e5bafbb450f894b
++# Bumped for tools/patches.py THROW_GESTURE_SITE (test throwpoke).
++GAMELIB_ID ?= 5e5bafbb450f8972
+ 
+ RT_OBJ   := $(patsubst runtime/%.c,$(B)/rt/%.o,$(RT_SRC))
+ RTFLAGS  := -O2 -g -fno-strict-aliasing -Wall -Wno-unused-function -Iruntime -Iruntime/nvn -DGAMELIB_ID='"$(GAMELIB_ID)"' $(DEPINC) $(OSFLAGS)
+diff --git a/runtime/gamelib.h b/runtime/gamelib.h
+index 1175205..42b07c2 100644
+--- a/runtime/gamelib.h
++++ b/runtime/gamelib.h
+@@ -22,7 +22,7 @@
+ // GAMELIB_ID (-D, from the Makefile): a hash of the generator and the headers the game code is compiled against. A
+ // library built with another one is rebuilt, not loaded.
+ #ifndef GAMELIB_ID
+-#define GAMELIB_ID "5e5bafbb450f894b"
++#define GAMELIB_ID "5e5bafbb450f8972"
+ #endif
+ #define GAMELIB_ABI 2
+ 
+diff --git a/runtime/main.c b/runtime/main.c
+index 17cc1cd..6ba1646 100644
+--- a/runtime/main.c
++++ b/runtime/main.c
+@@ -1,4 +1,5 @@
+ // LAS Recomp entry: load modules, set up the kernel, run nn::init::Start on the main thread.
++#include "gamebuild.h"
+ #include <SDL3/SDL.h>
+ #include <stdbool.h>
+ #include <stdlib.h>
+@@ -208,6 +209,10 @@ static void boot(const char *root) {
+     diagnostics_start();
+ }
+ 
++static void build_cli_progress(double f, const char *step) {
++    static int last = -1; int pct = (int)(f * 100);
++    if (pct != last) { last = pct; fprintf(stderr, "[build] %3d%% %s\n", pct, step ? step : ""); fflush(stderr); }
++}
+ int main(int argc, char **argv) {
+     plat_init();
+ #ifdef _WIN32
+@@ -219,6 +224,14 @@ int main(int argc, char **argv) {
+ #else
+     setvbuf(stderr, NULL, _IOLBF, 0);
+ #endif
++    // Headless game-library build (tests and CI-free rebuilds): --build-game <game dir> builds skygame for this
++    // runtime's GAMELIB_ID and exits 0 on success.
++    for (int i = 1; i + 1 < argc; i++) if (!strcmp(argv[i], "--build-game")) {
++        GameBuildOpts o = {build_cli_progress, gamebuild_default_jobs()}; char why[512] = "";
++        bool ok = gamebuild_run(argv[i + 1], &o, why, sizeof why);
++        fprintf(stderr, "[build] %s%s\n", ok ? "game library built" : "failed: ", ok ? "" : why); fflush(stderr);
++        return ok ? 0 : 1;
++    }
+     const char *root = "extracted";  // (in the data root)
+     bool skip_launcher = getenv("LARECOMP_NO_LAUNCHER") || getenv("LARECOMP_INPUT");  // tests boot straight in
+     static char arg_root[1024];
+diff --git a/tools/build_game.py b/tools/build_game.py
+index d946d9a..20bca3d 100644
+--- a/tools/build_game.py
++++ b/tools/build_game.py
+@@ -33,7 +33,7 @@ OUT_DLL = os.path.abspath("extracted/skygame.dll")
+ IMPLIB = os.path.abspath("skyrecomp.dll.a")
+ 
+ # Matching GAMELIB_ID for skyrecomp.exe
+-GAMELIB_ID = "5e5bafbb450f894b"
++GAMELIB_ID = "5e5bafbb450f8972"
+ 
+ os.makedirs(OBJ_DIR, exist_ok=True)
+ CACHE_ID = os.path.join(OBJ_DIR, 'build.id')
+-- 
+2.43.0
+
