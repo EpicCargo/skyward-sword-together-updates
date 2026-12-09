@@ -2,6 +2,7 @@
 #include "sst_rig.h"
 #include <math.h>
 #include <stdio.h>
+#include <time.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -544,6 +545,13 @@ void sst_rig_local_draw(uint16_t mesh, const SstPose *local, const float view[12
                                          solved[i], normals, SST_RIG_PALETTE) || error > 2.0f) {
             reuse[i].valid = false;
             STAT(solve_failed);
+            {   // diagnostics: which model fails and how badly (rate limited)
+                static uint64_t fail_log_at; uint64_t now_ms = (uint64_t)clock() * 1000u / CLOCKS_PER_SEC;
+                if (getenv("SST_TRACE") && now_ms - fail_log_at >= 250) {
+                    fail_log_at = now_ms;
+                    fprintf(stderr, "[sst-rig] solve-fail model=%u class=%d count=%u error=%.3f\n", i, cls, count, error);
+                }
+            }
             continue; // e.g. hands models share a size with each other only
         }
         reuse[i].valid = true;
