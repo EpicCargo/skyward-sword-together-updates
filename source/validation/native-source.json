@@ -1,7 +1,7 @@
 {
   "base_commit": "506a9bc5aead5fc9598bb8f4a521f3b26f8897e8",
-  "engine_tree": "345bda0d79dc3eb77f835521191969173c3d4599",
-  "engine_patches": 60,
+  "engine_tree": "95b1122986cf154a8479f9b0893a48434078eb9d",
+  "engine_patches": 61,
   "native_file_sha256": {
     "client/Makefile": "1a977dc1b3c0f502da6df09525ff8851cd13601666e490c61b6ed029a28ebd73",
     "client/src/sst_animation.c": "a0e2799fa417033c65f7d05652e7f4f48e571d9b63b2842f27291f6c92b6fe8c",
@@ -214,6 +214,7 @@
     "engine-patches/0058-Detect-first-person-by-the-native-action-let-test-pl.patch": "ee15bfb8ee9a4b40cf8a22f8875320ed8ab245991c9c3e6f8a8c107ff62e3dd6",
     "engine-patches/0059-Re-issue-cached-visible-Link-draws-right-after-first.patch": "5d21ebf503c240de12cab84b16c89a53396380419d1b0bcbe4898c0140396ef6",
     "engine-patches/0060-Probe-enemy-animation-and-state-fields.patch": "c3dd328634bba29af8823b82a2b93a8c8bde027db91142d1b9051b3647aa446d",
+    "engine-patches/0061-Replay-first-person-peer-sources-into-the-live-world.patch": "150f40ac9ef98b52fb76c64fad0a6b6d575f24dd2177e5303eca4e77221767be",
     "engine/runtime/cpu.h": "0e601f6c37ac49ec3b7c7f2f76327f5089e6a58795dffb9f7b2f00cc3e10fe15",
     "engine/runtime/dispatch.c": "26b6215098f157b86e1c2a903a936848f7734521bf64b4c045043c9c7c9097ad",
     "engine/runtime/fnprof.c": "00ac0607ccc8c9b4b914a06d358a01658531b3faff18c693b929aa7cb3ecaf97",
@@ -295,7 +296,7 @@
     "engine/runtime/nvn/texture_cbuf.h": "f0c3cca7c8b1cf0efb8ca821e12ef32ea2efda39220532ce7bceceab9498e36d",
     "engine/runtime/nvn/vulkan/device.c": "09614b9165b01141216f07e109d0ccdc9c97feae01f2a8888fc95604f07563f2",
     "engine/runtime/nvn/vulkan/device_select.h": "b32236c719b811b8fe46a8ce5d615d98989481600b39b7e3ce274cab4e795cb2",
-    "engine/runtime/nvn/vulkan/exec.c": "f00844930e5a2b554a280e699cfe8b275ed741648967d6b3ba0763cf15f0a059",
+    "engine/runtime/nvn/vulkan/exec.c": "4719747509aa0fd1ebf337ac8448a6b0ed3aad20d17fc65455fa04559bdd8978",
     "engine/runtime/nvn/vulkan/guest_memory.h": "ab602110f2e1479666f404d4a21e706145a6a1229dcd41258ad43d6f38298341",
     "engine/runtime/nvn/vulkan/imgui_glue.cpp": "276ef614b5a6e4e4dae7d739d0f4e53aa87da3134159691bbeddbe7fd0bf8ac8",
     "engine/runtime/nvn/vulkan/queue_guard.c": "5931b0682b02c31ceea53cedd4e98cbffc1604c713eae1e71b2e2a81b5e5ba8b",
