@@ -225,3 +225,8 @@ Each item names the evidence it still needs. None of them is assumed known.
   same way. Throw/roll sync of a small pot is therefore visible to peers through the existing release path.
   THROW-phase in-flight samples (hook 2) are still not sent; the receiver shows the settled path, not
   a frame-exact arc.
+- Live (patch 0077, run windows-pair-20261209T~1420, private test game library): the host threw the pot
+  (action 65) and streamed THROW samples (speed ~28 units/frame). The pot shattered against the hall door
+  on the host. The guest received the THROW samples (sequence 419-420), presented them, and ended with the
+  same three pots left by the barrels as the host, with no stray copy. BREAK is still not sent explicitly
+  (item 3); here the receiver's copy, driven along the same path, broke natively too.
