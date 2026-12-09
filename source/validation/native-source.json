@@ -1,7 +1,7 @@
 {
   "base_commit": "506a9bc5aead5fc9598bb8f4a521f3b26f8897e8",
-  "engine_tree": "7c115c6683a3388a708b32e98e2313b87a15ce44",
-  "engine_patches": 54,
+  "engine_tree": "8711980ca249cb80a786c0ddd529b83dd166fdff",
+  "engine_patches": 55,
   "native_file_sha256": {
     "client/Makefile": "7d1a63f9766e7e878803b68725a543ea1d8bf99a5d5dffddc862fe06033736ec",
     "client/src/sst_animation.c": "a0e2799fa417033c65f7d05652e7f4f48e571d9b63b2842f27291f6c92b6fe8c",
@@ -155,6 +155,7 @@
     "engine-patches/0052-Render-remote-Links-from-streamed-skeletons-and-keep.patch": "145dcfbc54265cec3eae97ba99cef38825ecb0159dbe3b95610e34839e8a1162",
     "engine-patches/0053-Reconcile-followed-enemies-instead-of-overwriting-th.patch": "c4c7030ccbd83858791c0c13145a70330ea135b7b2727a69e8f02a7469263ebd",
     "engine-patches/0054-Cache-only-depth-writing-Link-draws-for-the-first-pe.patch": "3ff6480948b713e41cccbe19c6d6360d45edcfb4418f96d13451de616dfa4b68",
+    "engine-patches/0055-Add-a-debug-data-only-place-request-for-scripted-co-.patch": "483821558f1e34d7a28b2eecb7c4a2c8ea17de9e1a25d3170f7ed83f65586d64",
     "engine/runtime/cpu.h": "0e601f6c37ac49ec3b7c7f2f76327f5089e6a58795dffb9f7b2f00cc3e10fe15",
     "engine/runtime/dispatch.c": "26b6215098f157b86e1c2a903a936848f7734521bf64b4c045043c9c7c9097ad",
     "engine/runtime/fnprof.c": "00ac0607ccc8c9b4b914a06d358a01658531b3faff18c693b929aa7cb3ecaf97",
@@ -189,7 +190,7 @@
     "engine/runtime/hle/shopsanity.c": "49481f740db55587194ce06e335c537d94b4bd2f0e87db22471bae19b9c15087",
     "engine/runtime/hle/souls.c": "c2149642f2edaf2ad780d601a2da4055171dfc2b89997b91874a6bc23e5fc1a9",
     "engine/runtime/hle/sst.c": "8c0d45cf613975e911f9fa050349622681ac889402e82a65417b72ee6235d7c7",
-    "engine/runtime/hle/sst_dev.c": "5560369f4b29f1aa81cc376e9497c6a4df23cb6e87165db345f2765ac9c81414",
+    "engine/runtime/hle/sst_dev.c": "8a67f177457bdcd634b859141ad1a3cee2ebf0c5637d616d55eaf56d78c29f0a",
     "engine/runtime/hle/sst_dev.h": "90c719f26f9466c4e0f8c39308caba7729f4239ba5326565da0dc99d6588c948",
     "engine/runtime/hle/sst_pickup_bridge.h": "9a4eb3b02fd24279195906b2b98ee3ecee9abccbea7c7183d5621bacecf88c6b",
     "engine/runtime/hle/sst_prop_bridge.h": "feaf8df1844bc5eb0a4317487bf642709408a975da63499bb8a9245e491facb3",

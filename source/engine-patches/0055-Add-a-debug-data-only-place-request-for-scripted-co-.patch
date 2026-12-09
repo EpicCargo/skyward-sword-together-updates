@@ -1,0 +1,54 @@
+From eebc3df9857a64c83969558272a4d80ca10e4ae1 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 9 Dec 2026 02:38:57 -0500
+Subject: [PATCH] Add a debug-data-only place request for scripted co-op tests
+
+---
+ runtime/hle/sst_dev.c | 20 +++++++++++++++++---
+ 1 file changed, 17 insertions(+), 3 deletions(-)
+
+diff --git a/runtime/hle/sst_dev.c b/runtime/hle/sst_dev.c
+index 1b9168c..843eb81 100644
+--- a/runtime/hle/sst_dev.c
++++ b/runtime/hle/sst_dev.c
+@@ -149,13 +149,19 @@ static void finish(bool ok,const char *text) {
+     pending=(SstDevRequest){0};destination_loading=false;sst_teleport_reset(&teleport);
+     if(!ok)sst_dev_native_stats.rejections++;sst_dev_finish(ok,text);
+ }
++static float test_place_x,test_place_z;static bool test_place_pending;
+ static void test_input(void) {
+     if(!ENV("LARECOMP_DEBUG_DATA"))return;
+     const char *path=ENV("SST_DEV_REQUEST_FILE");if(!path)return;
+     FILE *f=fopen(path,"r");if(!f)return;
+-    char command[32]={0};unsigned number=0;float speed=600;
+-    int n=fscanf(f,"%31s %u %f",command,&number,&speed);fclose(f);remove(path);
+-    if(n>=2 && !strcmp(command,"warp"))sst_dev_queue_destination(number);
++    char command[32]={0},line[128]={0};unsigned number=0;float speed=600;
++    if(!fgets(line,sizeof line,f))line[0]=0;fclose(f);remove(path);
++    int n=sscanf(line,"%31s %u %f",command,&number,&speed);
++    float px,pz;
++    if(!strcmp(command,"place") && sscanf(line,"place %f %f",&px,&pz)==2 && isfinite(px) && isfinite(pz) && fabsf(px)<1e6f && fabsf(pz)<1e6f) {
++        test_place_x=px;test_place_z=pz;test_place_pending=true;  // test-only: applied on the next ordinary game tick
++    }
++    else if(n>=2 && !strcmp(command,"warp"))sst_dev_queue_destination(number);
+     else if(n>=2 && !strcmp(command,"peer") && number<=65535)sst_dev_queue_peer((uint16_t)number);
+     else if(n>=2 && (!strcmp(command,"moon")||!strcmp(command,"noclip"))) {
+         SstDevControls v=sst_dev_controls();if(!strcmp(command,"moon"))v.moon_jump=number!=0;else v.noclip=number!=0;sst_dev_set_controls(v);
+@@ -166,6 +172,14 @@ static void dev_update(Cpu *c) {
+     in_dev=true;test_input();uint64_t now=sst_now_ms();SstLocal local={0};bool ready=bindings && ordinary_game(&local);
+     if(ready && tracked_actor && (local.player_address!=tracked_actor||local.player_instance!=tracked_instance||!same_scene(&local.scene,&tracked_scene)))clear_motion();
+     if(ready){tracked_actor=local.player_address;tracked_instance=local.player_instance;tracked_scene=local.scene;}
++    if(ready && test_place_pending) {  // LARECOMP_DEBUG_DATA test placement (x/z only, height kept)
++        test_place_pending=false;
++        for(unsigned copy=0;copy<1;copy++){
++            float *p=(float *)(uintptr_t)(local.player_address+SST_LAYOUT_SSHD_100.off_pos+0x30*copy);
++            p[0]=test_place_x;p[2]=test_place_z;
++        }
++        LOG("[sst-dev] test place Link -> (%.1f, %.1f)\n",test_place_x,test_place_z);
++    }
+     SstDevRequest request;
+     if(!pending.kind && sst_dev_take_request(&request)) {
+         pending=request;pending_since=request.queued_ms;clear_motion();
+-- 
+2.43.0
+
