@@ -3,8 +3,8 @@
  "platform": "native Windows, two full clients (host + cold guest), hidden windows, loopback host",
  "harness": "build/coop-skel59-20261208/run-windows-pair.py (state machine, per-step checks)",
  "runtime": {
-  "engine_patches": 77,
-  "ci_artifact": "windows-runtime (run 48384271235)"
+  "engine_patches": 79,
+  "ci_artifact": "windows-runtime (run 48391904256)"
  },
  "verified_live": {
   "remote_walk_idle": "guest sees host walking and idle from streamed skeletons; no head nod across six idle frames (100-frame spacing)",
@@ -18,14 +18,14 @@
   "large_area_motion_sync": "Faron Woods (39 synced enemies): with 0068/0070/0073 both clients hold 57-60 fps with full enemy motion + animation sync and tracing; world tick 3-6 ms per 2 s; one motion owner, 0 rejected",
   "enemy_anim_corrections": "Faron Woods with SST_ENEMY_ANIM=1: follower accepted ~900 animation records/s window with 0 rejected and issued setFrame nudges (4-44 per second, 324 logged detail lines) to keep Keese/Bokoblin clips in phase with the owner",
   "pot_throw_roll": "host rolls a carried hall pot (action 65, forced swing check via private test game library + throwpoke); guest sees the pot leave the host, travel and come to rest; host sent PLACE events after the release",
-  "pot_throw_in_flight": "patch 0077: thrower streams THROW samples (pose + velocity) after release; receiver presents the flight; a pot thrown into the hall door shattered on the host and the guest ended with the same remaining pots (no stray copy)"
+  "pot_throw_in_flight": "patch 0077: thrower streams THROW samples (pose + velocity) after release; receiver presents the flight; a pot thrown into the hall door shattered on the host and the guest ended with the same remaining pots (no stray copy)",
+  "pot_break_sync": "pot thrown into the hall door shatters on the host; host sends BREAK; guest deletes its copy via the native deleteRequest (patches 0078/0079)"
  },
  "not_yet_verified": [
   "hand shapes beyond the viewer's current shapes",
   "throws, large pots, barrels, contention (client logic only)",
   "separate PCs over the internet",
   "full game relaunch reconnect (only in-game drop/rejoin tested)",
-  "explicit BREAK sync when the receiver's copy would not break natively (e.g. different collision on the receiver)",
   "button-only throw gesture writer (throws in tests are forced through a private test game library)"
  ],
  "notes": "31 carry denials coincide with parked=31 (pause/transition parking); judged not a presentation failure but kept visible here. The diagnostic SST_ENEMY_PROBE=1 drops the game to ~0.2 fps (45 log lines per frame); it caused the earlier 6 s pose ages and split enemy ownership and must not be enabled for gameplay or sync tests. Under SST_TRACE each unbuffered stderr write to the D: log costs tens to hundreds of ms in the harness (PowerShell-redirected), so per-actor or per-frame trace lines collapse the frame rate; traces must stay batched (one line per second). Patch 0073 buffers stderr (64 KiB, flushed once a second and before faults/exit); before it, each log line cost tens to hundreds of ms in the harness.",

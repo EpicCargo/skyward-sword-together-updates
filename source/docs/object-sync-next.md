@@ -234,3 +234,6 @@ Each item names the evidence it still needs. None of them is assumed known.
   BREAK (last own pose). Receivers delete their copy once with the native deleteRequest (the same call
   used for opened chests and defeated enemies), and the BREAK tombstone blocks later lifts. Lifecycle
   fixture modes 8 and 9 now assert one delete request instead of the old floor restoration.
+- Live (patches 0078/0079, throw_break scenario): the host threw the pot point-blank into the front door;
+  it shattered, the host sent BREAK (`[sst-prop] break sent id=119`), and the guest logged `break id=119
+  from=1: deleting the local copy`. The guest's hall shows the remaining pots and no stray copy.
