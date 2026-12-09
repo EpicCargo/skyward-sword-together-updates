@@ -1,0 +1,46 @@
+From 8d9792227a6a9f7c56add179b11eb8332a686486 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 9 Dec 2026 11:58:28 -0500
+Subject: [PATCH] Write enemy positions as one trace line per second
+
+---
+ runtime/hle/sst_world.c | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index cf9eb9e..1f5247a 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -1893,6 +1893,8 @@ static void movement(const SstLocal *l, uint32_t load, uint64_t now) {
+     uint16_t owner = sst_net_motion_owner(&l->scene, l->pose.health > 0);
+     sst_motion_begin_at(&motion, &l->scene, load, owner, now);
+     bool send = owner && owner == mine && now - motion_last_send >= 100;
++    // One stderr write per second: per-line writes cost tens of ms each on slow log drives.
++    char pos_line[2048]; size_t pos_n = 0; pos_line[0] = 0;
+     for (unsigned i = 0; i < actor_count; i++) {
+         Actor *a = &actors[i];
+         if (!motion_actor_live(a, l->scene.room)) continue;
+@@ -1900,9 +1902,9 @@ static void movement(const SstLocal *l, uint32_t load, uint64_t now) {
+         memcpy(here, (void *)(uintptr_t)(a->address + 0x144), sizeof here);
+         memcpy(facing, (void *)(uintptr_t)(a->address + 0x13c), sizeof facing);
+         sst_motion_observe_at(&motion, a->key, a->instance, a->profile, here, facing);
+-        if (ENV("SST_TRACE") && now - motion_last_trace >= 1000)   // positions for test harness navigation
+-            LOG("[sst-motion-actor] key=%llx profile=0x%x pos=%.0f,%.0f,%.0f\n", (unsigned long long)a->key,
+-                (unsigned)a->profile, here[0], here[1], here[2]);
++        if (ENV("SST_TRACE") && now - motion_last_trace >= 1000 && pos_n < sizeof pos_line - 64)  // harness navigation
++            pos_n += (size_t)snprintf(pos_line + pos_n, sizeof pos_line - pos_n, " %llx:%x@%.0f,%.0f,%.0f",
++                (unsigned long long)a->key, (unsigned)a->profile, here[0], here[1], here[2]);
+         if (send) {
+             SstEnemyMotion m = {.scene = l->scene, .key = a->key, .profile = a->profile,
+                                 .sequence = ++motion_sequence};
+@@ -1920,6 +1922,7 @@ static void movement(const SstLocal *l, uint32_t load, uint64_t now) {
+     if (motion_follow) follow_frame(now);
+     if (ENV("SST_TRACE") && now - motion_last_trace >= 1000) {
+         motion_last_trace = now;
++        if (pos_n) LOG("[sst-motion-actors]%s\n", pos_line);
+         LOG("[sst-motion] owner=%u mine=%u actors=%u sent=%u received=%u applied=%u rejected=%u owner_changes=%u\n",
+             owner, mine, actor_count, motion_sent, motion_received, motion_applied,
+             motion.rejected, motion.owner_changes);
+-- 
+2.43.0
+
