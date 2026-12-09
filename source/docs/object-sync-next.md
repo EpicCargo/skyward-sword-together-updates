@@ -206,3 +206,8 @@ Each item names the evidence it still needs. None of them is assumed known.
   reached at all with scripted stick input. It is entered from main+0xa5a944/0xa5a974 after a vtable+0x158
   check (main+0xa5a934) whose input condition is still unknown. Next: trace which input makes vtable+0x158
   return 0 while carrying, or confirm the throw input in a human playtest and record it here.
+- Live (patch 0071 gesture trace, L held + RSTICK flicks while carrying): the bytes at player+0x63f0, 0x63f4,
+  0x63f8 and 0x63fc toggle 0x04 (one slot at a time, per flick), never bit 7 of 0x63f1, and no throw
+  happens. Static analysis says the carry branch (a5a918 -> a5b174) runs every carrying frame and that
+  0x638e == 3 (written at a5b164) is required by the A put-down that works, so f_a6be84 is reached and keeps
+  returning 0. The 0x04 slots are the best lead for the button-mode gesture encoding.
