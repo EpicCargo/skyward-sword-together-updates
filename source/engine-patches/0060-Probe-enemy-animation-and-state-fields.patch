@@ -1,0 +1,180 @@
+From 57b5fd072543867d0a7cf67a70819eb50fb6042e Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 9 Dec 2026 03:49:03 -0500
+Subject: [PATCH] Probe enemy animation and state fields
+
+Read-only diagnostic behind LARECOMP_DEBUG_DATA=1 SST_ENEMY_PROBE=1: scan each live regular enemy for sStateID_c pointers and anmChr_c-like records and log candidates once per second per actor.
+---
+ runtime/hle/sst_world.c | 149 ++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 149 insertions(+)
+
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index 58f3ed4..c8cf496 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -1715,6 +1715,154 @@ static bool motion_actor_live(const Actor *a, uint8_t room) {
+         (int16_t)r16(a->address + 0x42e) > 0 &&
+         sst_world_enemy_key(a->profile, r16(a->address + 0x136), r32(a->address + 0xc)) == a->key;
+ }
++// Read-only enemy AI-state / animation layout probe (LARECOMP_DEBUG_DATA=1 SST_ENEMY_PROBE=1).
++// Scans each live discovered regular enemy for sStateID_c pointers and anmChr_c-like records so the
++// UNVERIFIED HD offsets in docs/enemy-animation-sync.md can be confirmed. It only reads guest memory
++// (r8/r32/r64 into locals) and never calls guest code.
++#define PROBE_SLOTS 64
++#define PROBE_CANDS 64
++#define PROBE_STATE_LINES 16
++#define PROBE_ANM_LINES 24
++typedef struct { uint32_t off; uint8_t kind; float end, cur; } ProbeCand; // kind 1 embedded, 2 pointed
++typedef struct { uint64_t address, last; uint32_t instance; unsigned n; ProbeCand c[PROBE_CANDS]; } ProbeSlot;
++static ProbeSlot probe_slots[PROBE_SLOTS];
++static bool probe_enabled(void) {
++    const char *p = ENV("SST_ENEMY_PROBE");
++    return p && p[0] == '1' && !p[1] && ENV("LARECOMP_DEBUG_DATA");
++}
++static uint32_t probe_window(void) {
++    const char *w = ENV("SST_ENEMY_PROBE_WINDOW");
++    unsigned long v = w ? strtoul(w, NULL, 0) : 0x2000;
++    if (v < 0x480) v = 0x480;
++    if (v > 0x4000) v = 0x4000;
++    return (uint32_t)v & ~7u;
++}
++// The main executable image (text+ro+data+bss): static sStateID_c objects, their vtables and names.
++static bool probe_image(uint64_t a, uint64_t n) {
++    if (g_nmodules < 1 || g_modules[0].base != MAIN_BASE) return false;
++    uint64_t lo = g_modules[0].base, hi = lo + g_modules[0].size;
++    return a >= lo && a < hi && n <= hi - a;
++}
++// The known guest region holding the actor (heap, alias or host-owned heap). Pointed records
++// must lie in that same region (or the image if the actor is in none); other values are ignored.
++static bool probe_region(uint64_t actor, uint64_t a, uint64_t n) {
++    static const uint64_t r[][2] = {{HEAP_BASE, HEAP_BASE + HEAP_MAX}, {ALIAS_BASE, ALIAS_BASE + ALIAS_SIZE},
++                                    {HLE_HEAP, HLE_HEAP + HLE_HEAP_SIZE}};
++    if (!ptr(a, n)) return false;
++    for (unsigned i = 0; i < sizeof r / sizeof r[0]; i++)
++        if (actor >= r[i][0] && actor < r[i][1]) return a >= r[i][0] && a < r[i][1] && n <= r[i][1] - a;
++    return probe_image(a, n);
++}
++// Copies a NUL-terminated name bounded by the image end into a local buffer and accepts only
++// dAc<cls>::StateID_<name> ([A-Za-z0-9_] parts). Guest bytes are never passed to libc string code.
++static bool probe_state_name(uint64_t id, char out[96]) {
++    if ((id & 7) || !probe_image(id, 0x18)) return false;
++    uint64_t vt = r64(id), name = r64(id + 8);
++    if (!probe_image(vt, 8) || !probe_image(name, 1)) return false;
++    uint64_t end = g_modules[0].base + g_modules[0].size;
++    unsigned n = 0;
++    for (; n < 95 && name + n < end; n++) {
++        char ch = (char)r8(name + n);
++        if (!ch) break;
++        if (!isalnum((unsigned char)ch) && ch != '_' && ch != ':') return false;
++        out[n] = ch;
++    }
++    if (n == 95 || name + n >= end) return false;
++    out[n] = 0;
++    char *sep = strstr(out, "::StateID_");
++    if (strncmp(out, "dAc", 3) || !sep || sep == out + 3 || !sep[10]) return false;
++    for (char *s = out; s < sep; s++) if (*s == ':') return false;
++    for (char *s = sep + 10; *s; s++) if (*s == ':') return false;
++    return true;
++}
++static bool probe_finite(float f, float lo, float hi) { return isfinite(f) && f >= lo && f <= hi; }
++// anmChr_c-like record at r (HD inferred: mpAnmObj +0x08, end +0x48, start +0x4C, cur +0x50, mode +0x54).
++// Embedded records lie inside the actor window the caller already bounded with ptr().
++static bool probe_anm(uint64_t actor, uint64_t r, bool embedded, float *end, float *start, float *cur,
++                      uint8_t *mode, uint64_t *obj) {
++    if (!embedded && !probe_region(actor, r, 0x58)) return false;
++    uint32_t e = r32(r + 0x48), s = r32(r + 0x4c), c = r32(r + 0x50);
++    memcpy(end, &e, 4); memcpy(start, &s, 4); memcpy(cur, &c, 4);
++    *mode = r8(r + 0x54); *obj = r64(r + 8);
++    return probe_finite(*end, 1, 2000) && probe_finite(*start, 0, *end) &&
++        probe_finite(*cur, 0, *end) && *mode <= 4 && !(*obj & 7) && probe_region(actor, *obj, 0x100);
++}
++// First pointer in the AnmObj's first 0x100 bytes to data starting with "CHR0".
++static uint64_t probe_chr0(uint64_t actor, uint64_t obj, uint32_t *at) {
++    for (uint32_t o = 0; o < 0x100; o += 8) {
++        uint64_t p = r64(obj + o);
++        if (probe_region(actor, p, 4) && r32(p) == 0x30524843u) { *at = o; return p; } // "CHR0"
++    }
++    return 0;
++}
++static const char *probe_region_name(uint64_t a) {
++    if (a >= HEAP_BASE && a < HEAP_BASE + HEAP_MAX) return "heap";
++    if (a >= ALIAS_BASE && a < ALIAS_BASE + ALIAS_SIZE) return "alias";
++    if (a >= HLE_HEAP && a < HLE_HEAP + HLE_HEAP_SIZE) return "hle-heap";
++    return probe_image(a, 1) ? "image" : "other";
++}
++static const ProbeCand *probe_prev(const ProbeSlot *s, uint8_t kind, uint32_t off) {
++    for (unsigned i = 0; i < s->n; i++) if (s->c[i].kind == kind && s->c[i].off == off) return &s->c[i];
++    return NULL;
++}
++static void probe_actor(const Actor *a, uint64_t now) {
++    ProbeSlot *s = NULL, *old = &probe_slots[0];
++    for (unsigned i = 0; i < PROBE_SLOTS; i++) {
++        if (probe_slots[i].address == a->address && probe_slots[i].instance == a->instance) { s = &probe_slots[i]; break; }
++        if (probe_slots[i].last < old->last) old = &probe_slots[i];
++    }
++    if (!s) {
++        // Never evict a slot sampled within the last second: excess actors wait instead of
++        // re-entering every tick, so each actor still logs at most once per second.
++        if (old->address && now - old->last < 1000) return;
++        s = old; memset(s, 0, sizeof *s); s->address = a->address; s->instance = a->instance;
++    }
++    else if (now - s->last < 1000) return;
++    s->last = now;
++    uint64_t act = a->address;
++    uint32_t window = probe_window();
++    if (!ptr(act, window + 0x58)) return;
++    static ProbeSlot prev; prev = *s; s->n = 0;
++    unsigned states = 0, anms = 0, state_lines = 0, anm_lines = 0;
++    for (uint32_t off = 0x430; off < window; off += 8) {
++        uint64_t v = r64(act + off);
++        char name[96];
++        if (probe_state_name(v, name)) {
++            states++;
++            if (state_lines < PROBE_STATE_LINES && ++state_lines)
++                LOG("[sst-enemy-probe] t=%llu actor=%llx profile=0x%x state off=0x%x id=%llx img+0x%llx num=%u "
++                    "name=%s owner@-8=%d same@+38=%d\n", (unsigned long long)now, (unsigned long long)act,
++                    a->profile, off, (unsigned long long)v, (unsigned long long)(v - MAIN_BASE), r32(v + 0x10),
++                    name, r64(act + off - 8) == act, r64(act + off + 0x38) == v);
++            continue;
++        }
++        for (uint8_t kind = 1; kind <= 2; kind++) {
++            uint64_t rec = kind == 1 ? act + off : v;
++            if (kind == 2 && ((rec & 7) || (rec >= act && rec < act + window))) continue;
++            float end, start, cur; uint8_t mode; uint64_t obj;
++            if (!probe_anm(act, rec, kind == 1, &end, &start, &cur, &mode, &obj)) continue;
++            anms++;
++            const ProbeCand *p = probe_prev(&prev, kind, off);
++            if (s->n < PROBE_CANDS) s->c[s->n++] = (ProbeCand){off, kind, end, cur};
++            uint32_t at = 0; uint64_t chr0 = probe_chr0(act, obj, &at);
++            if (anm_lines < PROBE_ANM_LINES && ++anm_lines)
++                LOG("[sst-enemy-probe] t=%llu actor=%llx profile=0x%x anm %s off=0x%x rec=%llx end=%.3f start=%.3f "
++                    "cur=%.3f mode=%u anmobj=%llx adv=%d prev_end=%.3f prev_cur=%.3f chr0=%llx chr0@obj+0x%x\n",
++                    (unsigned long long)now, (unsigned long long)act, a->profile, kind == 1 ? "embedded" : "pointed",
++                    off, (unsigned long long)rec, end, start, cur, mode, (unsigned long long)obj,
++                    p ? (p->end == end && p->cur != cur) : -1, p ? p->end : -1.0f, p ? p->cur : -1.0f,
++                    (unsigned long long)chr0, at);
++        }
++    }
++    LOG("[sst-enemy-probe] t=%llu actor=%llx profile=0x%x key=%llx summary region=%s window=0x%x states=%u anm=%u "
++        "logged_states=%u logged_anm=%u\n", (unsigned long long)now, (unsigned long long)act, a->profile,
++        (unsigned long long)a->key, probe_region_name(act), window, states, anms, state_lines, anm_lines);
++}
++static void enemy_probe(uint8_t room, uint64_t now) {
++    if (!probe_enabled()) return;
++    for (unsigned i = 0; i < actor_count; i++)
++        if (motion_actor_live(&actors[i], room)) probe_actor(&actors[i], now);
++}
+ static void movement(const SstLocal *l, uint32_t load, uint64_t now) {
+     // Native reward callbacks earlier in this tick may have changed the tree.
+     // Refresh discovery even for source observations; a packet never supplies an address.
+@@ -2171,6 +2319,7 @@ void sst_world_game_tick(Cpu *c) {
+         actor_count = chest_count = 0; boss_latch = false;
+     } else raw_boss = find_actors(pl, l.scene.room) || sst_world_boss_stage(l.scene.stage);
+     if (!trial) protect_chest_flags();
++    if (!trial) enemy_probe(l.scene.room, now); // read-only, debug-data only
+     bool boss = raw_boss || boss_latch;
+     if (raw_boss) boss_latch = true;
+     else if (!event && safe_action(l.pose.action)) boss_latch = false;
+-- 
+2.43.0
+

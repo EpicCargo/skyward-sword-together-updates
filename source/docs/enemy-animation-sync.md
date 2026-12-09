@@ -198,6 +198,9 @@ steady-state frame error ≤ 2.4 frames), `tests/anim_net_test.c`, `tests/anim_h
 
 ## Proposed engine patch (not applied)
 
+Only the read-only probe (engine patch 0060, see the live verification plan) exists today. The
+steering bridge below is still a proposal.
+
 Add to `runtime/hle/sst_world.c`, next to `follow_frame` (patch 0053), behind
 `SST_ENEMY_ANIM=1` until live verification is done, with `SST_ENEMY_ANIM_POLICY=frames|clips|states`
 (default `frames`):
@@ -255,21 +258,91 @@ code. Health, defeat, spawning and lifetime are untouched: ENEMY 0x30 remains th
 
 ## Live verification plan (debug-data-only, existing saves only, never New Game)
 
-1. **Find per-profile offsets (read-only).** Add a probe behind `LARECOMP_DEBUG_DATA=1
-   SST_ENEMY_ANIM_PROBE=1` that scans each supported live actor at 8-byte alignment from 0x430
-   (after `dAcEnBase_c`) to 0x4000:
-   - *State manager:* offset `X` where `q=r64(X)` and `r64(X+0x38)==q` (mState.mpID and mpStateID),
-     `r64(X-0x08)==actor` (mpOwner), and `r64(q+8)` points to an ASCII string
-     `dAc...::StateID_...`. Then `state_mgr = X − 0x28`. Log the profile, offset and state name.
-   - *anmChr_c:* offset `Y` with finite `end=rf(Y+0x48) ∈ [1, 2000]`, `rf(Y+0x4C)==0` (start, typical),
-     `0 ≤ rf(Y+0x50) ≤ end`, `r8(Y+0x54) ≤ 4`, nonzero `r64(Y+0x08)`, and `rf(Y+0x50)` advancing between
-     ticks while the enemy moves. There can be several (texture-pattern anims use other types).
-     Keep the one whose `end` changes when the logged state name changes.
-   - *Clip:* in `r64(Y+0x08)` (AnmObjChrRes) find a pointer to bytes `"CHR0"`. Log
-     `CHR0 − wrapper.mAnmFile` and the CHR0 name, and check the name against the
-     `setAnm` strings in the decompiled `.cpp` for that enemy.
+1. **Find per-profile offsets (read-only probe, engine patch 0060).**
+
+   **What it does.** `enemy_probe()` in `runtime/hle/sst_world.c` runs on the world tick right after
+   `find_actors()` (outside trials). For each discovered regular enemy that passes
+   `motion_actor_live()` (alive, active, current room, same key/instance), it scans the actor once
+   per second, at 8-byte alignment from +0x430 (after `dAcEnBase_c`) up to the window
+   (`SST_ENEMY_PROBE_WINDOW`, default 0x2000, clamped to 0x480..0x4000). The default is larger than
+   0x1000 because the Wii state managers of `dAcEKs_c` (Keese) and `dAcEsm_c` already sit at 0x988 and
+   0x9B0, and HD layouts are larger. It only reads (`r8/r32/r64` into locals), never writes guest memory, and never calls
+   guest code.
+
+   **How to run.** Use an existing save, never New Game. The world tick returns before actor discovery
+   unless the client status is `SST_ONLINE` (handshake complete). Host a session and wait for Online:
+   a solo host should be enough, because the embedded host's own client still completes the handshake,
+   but this was not run live. Enemy sync options do not gate the probe. Set the variables in the
+   environment that starts the game runtime, and capture its stderr:
+
+   ```sh
+   export LARECOMP_DEBUG_DATA=1 SST_ENEMY_PROBE=1
+   # optional: export SST_ENEMY_PROBE_WINDOW=0x4000   (if a profile shows states=0 at 0x2000)
+   <start the SST game runtime from this shell, as for other LARECOMP_DEBUG_DATA runs> 2> probe.log
+   grep '\[sst-enemy-probe\]' probe.log
+   ```
+
+   On Windows, `set LARECOMP_DEBUG_DATA=1` and `set SST_ENEMY_PROBE=1` in the `cmd` that starts the game
+   (the runtime's stderr carries the lines). Both variables are required, and `SST_ENEMY_PROBE` must be exactly `1`.
+   Each probed actor prints at most 16 `state` lines, 24 `anm` lines and one `summary` line per second.
+   `states=`/`anm=` in the summary count every hit, including those not printed. Up to 64 actors are
+   tracked. Extra actors wait for a slot older than one second, so no actor logs faster than once per second.
+
+   **Pointer validation.** No scanned value is dereferenced unless it passes these checks:
+   - A state ID `q` must be 8-aligned and `[q, q+0x18)` must lie inside the main executable image
+     (`g_modules[0]`, base `MAIN_BASE`, size covering text+ro+data+bss). Its vtable `r64(q)` and name
+     pointer `r64(q+8)` must also lie in the image. The name is copied byte by byte into a 96-byte local
+     buffer, stopping at the image end. It must be NUL-terminated, contain only `[A-Za-z0-9_:]`, and match
+     `dAc<cls>::StateID_<name>`. Guest bytes are never handed to libc string functions or `%s`
+     unchecked.
+   - An embedded record lies inside the actor window (bounded below). A pointed record, its
+     `mpAnmObj` (embedded or pointed) and any `CHR0` pointer must pass `ptr()` (inside
+     `GUEST_LO..GUEST_HI`) **and** lie in the same known region as the actor: guest heap
+     `HEAP_BASE..+HEAP_MAX`, alias `ALIAS_BASE..+ALIAS_SIZE`, or HLE heap. If the actor is in none of
+     these, they must lie in the image. The summary prints the actor's `region=`. Pointed records
+     inside the scanned window are skipped because the embedded scan already covers them. On Linux/macOS the whole window is mapped RW. On
+     Windows the vectored handler commits any page in the window on first touch, so a validated read
+     cannot fault. The region restriction keeps stray values from committing unrelated memory.
+   - The actor window itself is checked with `ptr(actor, window + 0x58)` before scanning.
+
+   **Output and what confirms each offset.**
+
+   ```
+   [sst-enemy-probe] t=.. actor=A profile=0x16d state off=0xNNN id=.. img+0x.. num=N name=dAcEKs_c::StateID_Wait owner@-8=1 same@+38=1
+   [sst-enemy-probe] t=.. actor=A profile=0x16d anm embedded off=0xMMM rec=.. end=40.000 start=0.000 cur=12.500 mode=0 anmobj=.. adv=1 prev_end=40.000 prev_cur=7.000 chr0=.. chr0@obj+0x..
+   [sst-enemy-probe] t=.. actor=A profile=0x16d key=.. summary region=heap window=0x2000 states=3 anm=2 logged_states=3 logged_anm=2
+   ```
+
+   - **State manager / `mpStateID` +0x60:** look for a `state` line with `owner@-8=1 same@+38=1` at
+     offset `X`. This is `mFactory.mState.mpID` (manager +0x28), with `mpOwner` at +0x20 equal to the
+     actor. A second `state` line at `X+0x38` with the same name is `mpStateID` (manager +0x60). Lines at
+     `X+0x28`/`X+0x30` (manager +0x50/+0x58, `mpNewStateID`/`mpOldStateID`) may appear after a state change.
+     Then `state_mgr = X − 0x28` for that profile, and the +0x60 offset is confirmed. If the pair shows up at a
+     different distance, the LP64 manager layout is wrong. Use the observed distance and record it here.
+     The name must follow the fight (Wait → Chase/Attack → Damage) across consecutive seconds.
+   - **`sStateID_c` layout (+0x08 name, +0x10 number):** any accepted `name=` already proves +0x08. `num`
+     should be small and stable per name.
+   - **`anmChr_c` end +0x48 / current +0x50 / mode +0x54:** look for an `anm` line whose `end` stays
+     fixed while `adv=1` (current changed since the previous second, same end), and whose `end`
+     changes when the logged state name changes. `adv=-1` means no previous sample. `mode` must
+     match the clip kind: 0 = loop (idle/walk), 1 = one-shot (attack/damage). An `embedded` hit at offset `Y`
+     gives `anm = Y` for that profile. A `pointed` hit means the actor holds a pointer at `Y` to the record.
+     Expect a few false positives (static texture-pattern anims often show `adv=0` and an unchanging
+     `end`). Keep the candidate that tracks state changes across several samples.
+   - **Clip reference:** `chr0=` non-zero gives the CHR0 resource reached from `mpAnmObj`, and
+     `chr0@obj+0x..` gives its offset inside `AnmObjChrRes`. The `chr0` address should change exactly when
+     `end` changes. Two actors of the same profile playing the same clip should show the same
+     `chr0`. `mAnmFile` is not located by the probe yet: confirm it separately before computing
+     `clip = CHR0 − mAnmFile`.
+
    Fight a Keese (E_KS 0x16D) and a Bokoblin (E_BC 0x17E) in Skyview Temple (D100), and a ChuChu
    (E_CHB 0x187). Expected: Keese state names include `dAcEKs_c::StateID_Wait/Chase/Attack/Damage`.
+   Record the confirmed `state_mgr`/`anm` offsets per profile in this file before implementing the bridge.
+
+   **If nothing matches.** `states=0` for every profile at window 0x4000 means the `sStateID_c` name is not
+   at +0x08 or the manager does not hold the ID directly. `anm=0` everywhere means the inferred
+   `mpAnmObj` +0x08 or `start` +0x4C positions are wrong (the record test requires both), or
+   `region=other` shows an actor outside the regions above. Relax those checks in the probe first.
 2. **Confirm vtables without mutating.** Call `getStateID` (+0x48) through the manager vtable and
    compare it with the direct read at `mgr+0x60`. Read the wrapper vtable +0x18/+0x20/+0x30 targets,
    and check them against the recompiled function table if it is symbolized.
