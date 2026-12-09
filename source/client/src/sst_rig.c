@@ -93,6 +93,7 @@ static size_t brres_bytes;
 static SstSkelModel *models; // SST_RIG_MODELS entries, heap (each ~100 KiB)
 static bool model_ok[SST_RIG_MODELS];
 static atomic_bool ready;
+static uint32_t load_generation; // bumped per load/unload; keys the local solve cache
 
 static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 static uint16_t be16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
@@ -210,6 +211,7 @@ bool sst_rig_load_brres(const uint8_t *data, size_t n) {
     if (!any_body) { free(copy); free(m); return false; }
     brres = copy; brres_bytes = n; models = m;
     memcpy(model_ok, ok, sizeof ok);
+    load_generation++;
     atomic_store(&ready, true);
     return true;
 }
@@ -236,6 +238,7 @@ bool sst_rig_ready(void) { return atomic_load(&ready); }
 void sst_rig_unload(void) {
     atomic_store(&ready, false);
     free(brres); free(models); brres = NULL; models = NULL; brres_bytes = 0;
+    load_generation++;
     memset(model_ok, 0, sizeof model_ok);
 }
 int sst_rig_model_index(const char *name) {
@@ -248,13 +251,14 @@ int sst_rig_model_class(int i) { return i >= 0 && i < (int)SST_RIG_MODELS ? mode
 // ---------------------------------------------------------------- codec
 // Counters are bumped from the render and network threads and read by the render thread.
 static struct {
-    _Atomic uint64_t solved, solve_failed, packets, received, rejected, prepared, uniform_ok, uniform_denied;
+    _Atomic uint64_t solved, solve_failed, packets, received, rejected, prepared, uniform_ok, uniform_denied, solve_reused;
 } stats;
 #define STAT(field) atomic_fetch_add_explicit(&stats.field, 1, memory_order_relaxed)
 #define STAT_LOAD(field) atomic_load_explicit(&stats.field, memory_order_relaxed)
 SstRigStats sst_rig_stats(void) {
     return (SstRigStats){STAT_LOAD(solved), STAT_LOAD(solve_failed), STAT_LOAD(packets), STAT_LOAD(received),
-                         STAT_LOAD(rejected), STAT_LOAD(prepared), STAT_LOAD(uniform_ok), STAT_LOAD(uniform_denied)};
+                         STAT_LOAD(rejected), STAT_LOAD(prepared), STAT_LOAD(uniform_ok), STAT_LOAD(uniform_denied),
+                         STAT_LOAD(solve_reused)};
 }
 
 static bool put_joint(uint8_t *out, const SstSkelJoint *j) {
@@ -367,6 +371,7 @@ void sst_rig_blend(const SstRigFrame *a, const SstRigFrame *c, float t, SstRigFr
 // ---------------------------------------------------------------- local capture
 typedef struct {
     int8_t model;      // associated model index, -1 unknown
+    uint8_t attempts;  // frames solved for this unassociated mesh while no remote player was present
     uint16_t count;    // palette matrices observed (0: model-only)
     uint64_t frame;
     float first[12], last[12]; // canonical slot 0 / count-1 this frame (association evidence)
@@ -374,19 +379,36 @@ typedef struct {
     bool have_model;
 } MeshInfo;
 #define MESHES 64
+// While alone, a mesh that has not learned its model is retried on this many solved frames, so a
+// peer that joins later (even while this client is in first person) can be drawn at once.
+#define ALONE_ASSOCIATION_ATTEMPTS 8u
+// A cached solve serves later render frames of the same pose tick, but never across a gap this large.
+#define REUSE_MAX_FRAMES 16u
 static MeshInfo meshes[MESHES];
 static bool meshes_init;
 static uint64_t local_frame = UINT64_MAX;
 static SstRigFrame building;
 static bool building_any;
-static uint32_t last_solved_tick;
-static bool have_solved_tick;
-static float solved[SST_RIG_MODELS][SST_RIG_PALETTE][12]; // this frame's rebuilt canonical palettes
-static bool solved_model[SST_RIG_MODELS];
+static float solved[SST_RIG_MODELS][SST_RIG_PALETTE][12]; // rebuilt canonical palettes of the latest solve per model
+static bool solved_model[SST_RIG_MODELS]; // building holds this model's joints this frame (solved or reused)
+static bool fresh_model[SST_RIG_MODELS];  // solved[] was solved from this frame's palette
+static struct {
+    bool valid;
+    uint32_t tick, generation;
+    uint64_t frame;
+    float joints[SST_SKEL_MAX_JOINTS][12];
+} reuse[SST_RIG_MODELS]; // last successful solve per model; solved[model] holds its palette
+static atomic_uint remote_players;
+static bool frame_peers;        // remote players were present when this frame started
+static bool frame_capture;      // this frame solves skeletons
+static bool association_pending = true;
+static bool any_fresh;
 static pthread_mutex_t packet_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint8_t packet[2][SST_RIG_SEGMENT_MAX];
 static size_t packet_n[2];
 static uint64_t packet_seq, packet_taken;
+
+void sst_rig_set_remote_players(unsigned count) { atomic_store_explicit(&remote_players, count, memory_order_relaxed); }
 
 static void init_meshes(void) {
     if (meshes_init) return;
@@ -404,7 +426,8 @@ static void associate_frame(void) {
         MeshInfo *m = &meshes[mesh];
         if (m->frame != local_frame || !m->count || m->model >= 0) continue;
         for (unsigned i = 0; i < SST_RIG_MODELS; i++) {
-            if (!solved_model[i] || models[i].model.view_matrices < m->count) continue;
+            // Only a palette solved from this frame's draws is evidence for this frame's meshes.
+            if (!solved_model[i] || !fresh_model[i] || models[i].model.view_matrices < m->count) continue;
             if (close12(solved[i][0], m->first, .25f) && close12(solved[i][m->count - 1], m->last, .25f)) { m->model = (int8_t)i; break; }
         }
     }
@@ -413,6 +436,7 @@ static void finish_frame(void) {
     if (local_frame == UINT64_MAX || !building_any) return;
     associate_frame();
     if (!(building.classes & (1u << SST_RIG_BODY))) return; // a frame without the body is not streamed
+    if (!frame_peers) return; // solved only to learn mesh models: nobody to stream to
     uint8_t buffer[2][SST_RIG_SEGMENT_MAX];
     size_t n0 = sst_rig_encode(&building, 0, buffer[0], sizeof buffer[0]);
     size_t n1 = sst_rig_encode(&building, 1, buffer[1], sizeof buffer[1]);
@@ -429,10 +453,25 @@ void sst_rig_local_frame(uint64_t frame) {
     init_meshes();
     if (frame == local_frame) return;
     finish_frame();
+    if (local_frame != UINT64_MAX) {
+        bool pending = false;
+        for (unsigned mesh = 0; mesh < MESHES; mesh++) {
+            MeshInfo *m = &meshes[mesh];
+            if (m->frame != local_frame || !m->count || m->model >= 0) continue;
+            if (any_fresh && !frame_peers && m->attempts < ALONE_ASSOCIATION_ATTEMPTS) m->attempts++;
+            if (m->attempts < ALONE_ASSOCIATION_ATTEMPTS) pending = true;
+        }
+        association_pending = pending;
+    }
     local_frame = frame;
     memset(&building, 0, sizeof building);
     memset(solved_model, 0, sizeof solved_model);
+    memset(fresh_model, 0, sizeof fresh_model);
     building_any = false;
+    any_fresh = false;
+    frame_peers = atomic_load_explicit(&remote_players, memory_order_relaxed) > 0;
+    frame_capture = frame_peers || association_pending;
+    if (!frame_capture) for (unsigned i = 0; i < SST_RIG_MODELS; i++) reuse[i].valid = false;
 }
 unsigned sst_rig_local_packets(uint8_t out[2][SST_RIG_SEGMENT_MAX], size_t sizes[2]) {
     unsigned n = 0;
@@ -452,7 +491,6 @@ void sst_rig_local_draw(uint16_t mesh, const SstPose *local, const float view[12
     float mv[12], inv[12];
     if (!model_view(local, view, mv) || !finite_n(model, 12)) return;
     inverse(mv, inv);
-    // A new pose tick starts a new solve; repeated presents of the same tick reuse it.
     if (!building_any) { building.tick = local->tick; building_any = true; }
     MeshInfo *info = &meshes[mesh];
     info->frame = local_frame;
@@ -475,24 +513,45 @@ void sst_rig_local_draw(uint16_t mesh, const SstPose *local, const float view[12
     const float *p = positions;
     mul(inv, p, info->first);
     mul(inv, p + 12 * (count - 1), info->last);
+    if (!frame_capture) return; // nobody to stream to and every drawn mesh knows its model
     for (unsigned i = 0; i < SST_RIG_MODELS; i++) {
         if (!model_ok[i] || models[i].model.view_matrices != count) continue;
         int cls = model_classes[i];
         if (building.classes & (1u << cls)) { if (solved_model[i]) info->model = (int8_t)i; return; }
+        // Render frames repeat a pose tick (about 60 fps vs 30 Hz): the tick's first solve serves the rest.
+        // A mesh still learning its model is solved from its own palette instead.
+        if (reuse[i].valid && reuse[i].tick == local->tick && reuse[i].generation == load_generation &&
+            local_frame - reuse[i].frame <= REUSE_MAX_FRAMES && info->model >= 0) {
+            memcpy(building.joints[cls], reuse[i].joints, sizeof reuse[i].joints);
+            solved_model[i] = true;
+            building.joint_count[cls] = class_joints[cls];
+            building.classes |= (uint8_t)(1u << cls);
+            info->model = (int8_t)i;
+            STAT(solve_reused);
+            return;
+        }
         for (unsigned s = 0; s < count; s++) mul(inv, p + 12 * s, canonical[s]);
         float error = 0;
-        if (!sst_skeleton_solve(&models[i], (const float (*)[12])canonical, count, building.joints[cls], &error) || error > 2.0f) {
+        static float normals[SST_RIG_PALETTE][12];
+        // One solve also yields the rebuilt palette (association evidence), instead of rebuilding it twice.
+        if (!sst_skeleton_solve_palettes(&models[i], (const float (*)[12])canonical, count, building.joints[cls], &error,
+                                         solved[i], normals, SST_RIG_PALETTE) || error > 2.0f) {
+            reuse[i].valid = false;
             STAT(solve_failed);
             continue; // e.g. hands models share a size with each other only
         }
-        static float normals[SST_RIG_PALETTE][12];
-        if (!sst_skeleton_palettes(&models[i], (const float (*)[12])building.joints[cls], solved[i], normals, SST_RIG_PALETTE)) continue;
+        reuse[i].valid = true;
+        reuse[i].tick = local->tick;
+        reuse[i].generation = load_generation;
+        reuse[i].frame = local_frame;
+        memcpy(reuse[i].joints, building.joints[cls], sizeof reuse[i].joints);
         solved_model[i] = true;
+        fresh_model[i] = true;
+        any_fresh = true;
         building.joint_count[cls] = class_joints[cls];
         building.classes |= (uint8_t)(1u << cls);
         info->model = (int8_t)i;
         STAT(solved);
-        (void)last_solved_tick; (void)have_solved_tick;
         return;
     }
 }

@@ -68,28 +68,10 @@ static void orthonormalize(float m[12]) {
     for (unsigned r = 0; r < 3; r++) for (unsigned c = 0; c < 3; c++) m[4 * r + c] = t[4 * r + c];
 }
 
-bool sst_skeleton_model(const void *data, size_t bytes, size_t offset, SstSkelModel *out) {
-    if (!out) return false;
-    memset(out, 0, sizeof *out);
-    if (!sst_mdl0_open(data, bytes, offset, &out->model) || out->model.nodes > SST_SKEL_MAX_JOINTS ||
-        !sst_mdl0_influences(&out->model, out->slots, SST_MDL0_MAX_MATRICES)) return false;
-    for (unsigned i = 0; i < out->model.nodes; i++) {
-        SstModelNode n;
-        if (!sst_mdl0_node(&out->model, i, &n)) return false;
-        memcpy(out->forward[i], n.forward_bind, 48);
-        memcpy(out->inverse[i], n.inverse_bind, 48);
-        out->parent[i] = n.parent;
-        out->direct[i] = -1;
-    }
-    for (unsigned s = 0; s < out->model.view_matrices; s++)
-        if (out->slots[s].direct && out->slots[s].count == 1 && out->direct[out->slots[s].node[0]] < 0)
-            out->direct[out->slots[s].node[0]] = (int16_t)s;
-    out->ready = true;
-    return true;
-}
+static const double solve_lambda = 1e-3;
 
-// Solve U x U symmetric positive definite system in place (Cholesky). b is U x 12.
-static bool cholesky(double *a, unsigned n, double (*b)[12]) {
+// Factor a U x U symmetric positive definite matrix in place (Cholesky, lower triangle).
+static bool cholesky_factor(double *a, unsigned n) {
     for (unsigned j = 0; j < n; j++) {
         double d = a[j * n + j];
         for (unsigned k = 0; k < j; k++) d -= a[j * n + k] * a[j * n + k];
@@ -101,6 +83,10 @@ static bool cholesky(double *a, unsigned n, double (*b)[12]) {
             a[i * n + j] = s / d;
         }
     }
+    return true;
+}
+// Solve L L^T x = b in place for each of the 12 columns of b (U x 12).
+static void cholesky_substitute(const double *a, unsigned n, double (*b)[12]) {
     for (unsigned e = 0; e < 12; e++) {
         for (unsigned i = 0; i < n; i++) {
             double s = b[i][e];
@@ -113,88 +99,204 @@ static bool cholesky(double *a, unsigned n, double (*b)[12]) {
             b[i][e] = s / a[(unsigned)i * n + (unsigned)i];
         }
     }
+}
+
+bool sst_skeleton_model(const void *data, size_t bytes, size_t offset, SstSkelModel *out) {
+    if (!out) return false;
+    memset(out, 0, sizeof *out);
+    if (!sst_mdl0_open(data, bytes, offset, &out->model) || out->model.nodes > SST_SKEL_MAX_JOINTS ||
+        !sst_mdl0_influences(&out->model, out->slots, SST_MDL0_MAX_MATRICES) ||
+        !sst_mdl0_envelope_nodes(&out->model, out->envelope_node, SST_SKEL_MAX_JOINTS)) return false;
+    for (unsigned i = 0; i < out->model.nodes; i++) {
+        SstModelNode n;
+        if (!sst_mdl0_node(&out->model, i, &n)) return false;
+        memcpy(out->forward[i], n.forward_bind, 48);
+        memcpy(out->inverse[i], n.inverse_bind, 48);
+        out->parent[i] = n.parent;
+        out->direct[i] = -1;
+    }
+    for (unsigned s = 0; s < out->model.view_matrices; s++)
+        if (out->slots[s].direct && out->slots[s].count == 1 && out->direct[out->slots[s].node[0]] < 0)
+            out->direct[out->slots[s].node[0]] = (int16_t)s;
+    // Everything below depends only on the model: which joints are unknown, their bind-relative
+    // locals, which visible envelope slots constrain them, and the normal-equation matrix
+    // lambda*I + sum(a a^T), whose Cholesky factor every solve and both passes share.
+    unsigned un = 0;
+    for (unsigned i = 0; i < out->model.nodes; i++) {
+        if (out->direct[i] >= 0) { out->unknown_index[i] = -1; continue; }
+        out->unknown_index[i] = (int8_t)un;
+        out->unknown[un++] = (uint8_t)i;
+        int parent = out->parent[i];
+        if (parent < 0) memcpy(out->local[i], out->forward[i], 48);
+        else { float pinv[12]; invert_rigid(out->forward[parent], pinv); mul(pinv, out->forward[i], out->local[i]); }
+    }
+    out->unknowns = (uint8_t)un;
+    static double ata[SST_SKEL_MAX_JOINTS * SST_SKEL_MAX_JOINTS]; // load is single-threaded
+    memset(ata, 0, sizeof ata);
+    for (unsigned u = 0; u < un; u++) ata[u * un + u] += solve_lambda;
+    for (unsigned s = 0; s < out->model.view_matrices; s++) {
+        const SstMdl0Slot *slot = &out->slots[s];
+        if (slot->direct) continue;
+        double a[SST_MDL0_MAX_INFLUENCES]; unsigned ai[SST_MDL0_MAX_INFLUENCES], an = 0;
+        for (unsigned k = 0; k < slot->count; k++) {
+            unsigned node = slot->node[k];
+            if (node >= out->model.nodes) return false;
+            if (out->unknown_index[node] >= 0) { a[an] = slot->weight[k]; ai[an++] = (unsigned)out->unknown_index[node]; }
+        }
+        if (!an) continue; // constrains no unknown joint
+        for (unsigned k = 0; k < slot->count; k++)
+            if (out->unknown_index[slot->node[k]] < 0) out->known_used[slot->node[k]] = true;
+        out->solve_slot[out->solve_slots++] = (uint16_t)s;
+        for (unsigned i = 0; i < an; i++)
+            for (unsigned j = 0; j < an; j++) ata[ai[i] * un + ai[j]] += a[i] * a[j];
+    }
+    out->factor_ok = cholesky_factor(ata, un);
+    memcpy(out->factor, ata, sizeof out->factor);
+    out->ready = true;
     return true;
 }
 
-bool sst_skeleton_palettes(const SstSkelModel *m, const float (*joints)[12], float (*p)[12], float (*n)[12], unsigned cap) {
-    return m && m->ready && sst_mdl0_palettes(&m->model, joints, m->model.nodes, p, n, cap);
+// Mirrors sst_resource_model.c rigid()/multiply() exactly so palettes stay bit-identical to
+// sst_mdl0_palettes, including which joint sets it rejects.
+static bool rigid(const float a[12]) {
+    for (unsigned k = 0; k < 12; k++) if (!isfinite(a[k]) || fabsf(a[k]) > 1e6f) return false;
+    for (unsigned i = 0; i < 3; i++) for (unsigned j = 0; j <= i; j++) {
+        double d = 0;
+        for (unsigned k = 0; k < 3; k++) d += (double)a[4 * i + k] * a[4 * j + k];
+        if (fabs(d - (i == j ? 1 : 0)) > .005) return false;
+    }
+    double det = a[0] * ((double)a[5] * a[10] - (double)a[6] * a[9]) - a[1] * ((double)a[4] * a[10] - (double)a[6] * a[8]) +
+                 a[2] * ((double)a[4] * a[9] - (double)a[5] * a[8]);
+    return fabs(det - 1) < .01;
+}
+static bool multiply_checked(const float a[12], const float b[12], float out[12]) {
+    float t[12];
+    for (unsigned row = 0; row < 3; row++)
+        for (unsigned col = 0; col < 4; col++) {
+            double x = col == 3 ? a[4 * row + 3] : 0;
+            for (unsigned k = 0; k < 3; k++) x += (double)a[4 * row + k] * b[4 * k + col];
+            if (!isfinite(x) || fabs(x) > 1e6) return false;
+            t[4 * row + col] = (float)x;
+        }
+    memcpy(out, t, sizeof t);
+    return true;
+}
+static bool overlaps(const void *a, size_t an, const void *b, size_t bn) {
+    uintptr_t x = (uintptr_t)a, y = (uintptr_t)b;
+    if (an > UINTPTR_MAX - x || bn > UINTPTR_MAX - y) return true;
+    return x < y + bn && y < x + an;
 }
 
-bool sst_skeleton_solve(const SstSkelModel *m, const float (*palette)[12], unsigned count, float (*joints)[12], float *error) {
+// Same result as sst_mdl0_palettes(&m->model, ...) but from the influences decoded at load instead
+// of re-interpreting the MDL0 programs: direct slots copy a joint world; envelope slots are the
+// fmaf-chained weighted sum of world*inverse_bind in program order.
+bool sst_skeleton_palettes(const SstSkelModel *m, const float (*joints)[12], float (*p)[12], float (*n)[12], unsigned cap) {
+    if (!m || !m->ready || !p || !n || !cap || cap > SST_MDL0_MAX_MATRICES) return false;
+    size_t size = (size_t)cap * sizeof *p;
+    if (overlaps(p, size, n, size) || overlaps(p, size, m, sizeof *m) || overlaps(n, size, m, sizeof *m) ||
+        overlaps(p, size, m->model.data, m->model.bytes) || overlaps(n, size, m->model.data, m->model.bytes)) return false;
+    unsigned nodes = m->model.nodes;
+    if (joints && (overlaps(p, size, joints, (size_t)nodes * sizeof *joints) || overlaps(n, size, joints, (size_t)nodes * sizeof *joints)))
+        return false;
+    memset(p, 0, size); memset(n, 0, size);
+    if (!joints || cap < m->model.view_matrices) return false;
+    for (unsigned i = 0; i < nodes; i++) if (!rigid(joints[i])) return false;
+    float envelope[SST_SKEL_MAX_JOINTS][12];
+    for (unsigned i = 0; i < nodes; i++)
+        if (m->envelope_node[i] && !multiply_checked(joints[i], m->inverse[i], envelope[i])) return false;
+    for (unsigned s = 0; s < m->model.world_matrices; s++) {
+        const SstMdl0Slot *slot = &m->slots[s];
+        float r[12] = {0};
+        if (slot->direct) memcpy(r, joints[slot->node[0]], sizeof r);
+        else
+            for (unsigned i = 0; i < slot->count; i++) {
+                float w = slot->weight[i];
+                const float *x = envelope[slot->node[i]];
+                for (unsigned k = 0; k < 12; k++) {
+                    r[k] = fmaf(w, x[k], r[k]);
+                    if (!isfinite(r[k]) || fabsf(r[k]) > 1e6f) { memset(p, 0, size); memset(n, 0, size); return false; }
+                }
+            }
+        if (s >= m->model.view_matrices) continue;
+        for (unsigned k = 0; k < 12; k++) { p[s][k] = r[k]; n[s][k] = k % 4 == 3 ? 0 : r[k]; }
+    }
+    return true;
+}
+
+bool sst_skeleton_solve_palettes(const SstSkelModel *m, const float (*palette)[12], unsigned count, float (*joints)[12],
+                                 float *error, float (*positions)[12], float (*normals)[12], unsigned capacity) {
     if (!m || !m->ready || !palette || !joints || count != m->model.view_matrices) return false;
     unsigned nodes = m->model.nodes;
     for (unsigned s = 0; s < count; s++) if (!finite12(palette[s])) return false;
-    int unknown_index[SST_SKEL_MAX_JOINTS];
-    unsigned unknown[SST_SKEL_MAX_JOINTS], un = 0;
-    for (unsigned i = 0; i < nodes; i++) {
+    for (unsigned i = 0; i < nodes; i++)
         if (m->direct[i] >= 0) {
             memcpy(joints[i], palette[m->direct[i]], 48);
             orthonormalize(joints[i]);
-            unknown_index[i] = -1;
-        } else { unknown_index[i] = (int)un; unknown[un++] = i; }
-    }
+        }
+    unsigned un = m->unknowns;
+    // Envelopes of directly observed joints are fixed for both passes.
+    float known[SST_SKEL_MAX_JOINTS][12];
+    for (unsigned i = 0; i < nodes; i++) if (m->known_used[i]) mul(joints[i], m->inverse[i], known[i]);
     // Prior for unknown nodes: parent world composed with the bind-relative local transform.
     for (unsigned pass = 0; pass < 2 && un; pass++) {
         float prior[SST_SKEL_MAX_JOINTS][12];
-        for (unsigned i = 0; i < nodes; i++) {
-            if (unknown_index[i] < 0) continue;
+        for (unsigned u = 0; u < un; u++) { // unknown[] ascends, and tree order guarantees parent < node
+            unsigned i = m->unknown[u];
             int parent = m->parent[i];
-            float local[12];
-            if (parent < 0) memcpy(local, m->forward[i], 48);
-            else { float pinv[12]; invert_rigid(m->forward[parent], pinv); mul(pinv, m->forward[i], local); }
-            if (pass == 0 && parent >= 0 && unknown_index[parent] >= 0) {
-                // Parent not solved yet in this pass; tree order guarantees parent < i.
-            }
-            if (parent < 0) memcpy(prior[i], local, 48);
-            else mul(joints[parent], local, prior[i]);
+            if (parent < 0) memcpy(prior[i], m->local[i], 48);
+            else mul(joints[parent], m->local[i], prior[i]);
             if (pass == 0) memcpy(joints[i], prior[i], 48); // children of unknowns see a usable parent
         }
-        double ata[SST_SKEL_MAX_JOINTS * SST_SKEL_MAX_JOINTS] = {0};
         double atb[SST_SKEL_MAX_JOINTS][12] = {{0}};
-        const double lambda = 1e-3;
         for (unsigned u = 0; u < un; u++) {
-            float x0[12]; mul(prior[unknown[u]], m->inverse[unknown[u]], x0);
-            ata[u * un + u] += lambda;
-            for (unsigned e = 0; e < 12; e++) atb[u][e] += lambda * x0[e];
+            float x0[12]; mul(prior[m->unknown[u]], m->inverse[m->unknown[u]], x0);
+            for (unsigned e = 0; e < 12; e++) atb[u][e] += solve_lambda * x0[e];
         }
-        for (unsigned s = 0; s < count; s++) {
+        for (unsigned q = 0; q < m->solve_slots; q++) {
+            unsigned s = m->solve_slot[q];
             const SstMdl0Slot *slot = &m->slots[s];
-            if (slot->direct) continue;
             double a[SST_MDL0_MAX_INFLUENCES]; unsigned ai[SST_MDL0_MAX_INFLUENCES], an = 0;
             double rhs[12];
             for (unsigned e = 0; e < 12; e++) rhs[e] = palette[s][e];
             for (unsigned k = 0; k < slot->count; k++) {
                 unsigned node = slot->node[k];
-                if (unknown_index[node] >= 0) { a[an] = slot->weight[k]; ai[an++] = (unsigned)unknown_index[node]; }
+                if (m->unknown_index[node] >= 0) { a[an] = slot->weight[k]; ai[an++] = (unsigned)m->unknown_index[node]; }
                 else {
-                    float x[12]; mul(joints[node], m->inverse[node], x);
+                    const float *x = known[node];
                     for (unsigned e = 0; e < 12; e++) rhs[e] -= slot->weight[k] * x[e];
                 }
             }
-            for (unsigned i = 0; i < an; i++) {
-                for (unsigned j = 0; j < an; j++) ata[ai[i] * un + ai[j]] += a[i] * a[j];
+            for (unsigned i = 0; i < an; i++)
                 for (unsigned e = 0; e < 12; e++) atb[ai[i]][e] += a[i] * rhs[e];
-            }
         }
-        if (!cholesky(ata, un, atb)) return false;
+        if (!m->factor_ok) return false;
+        cholesky_substitute(m->factor, un, atb);
         for (unsigned u = 0; u < un; u++) {
             float x[12];
             for (unsigned e = 0; e < 12; e++) x[e] = (float)atb[u][e];
-            mul(x, m->forward[unknown[u]], joints[unknown[u]]);
-            orthonormalize(joints[unknown[u]]);
-            if (!finite12(joints[unknown[u]])) return false;
+            mul(x, m->forward[m->unknown[u]], joints[m->unknown[u]]);
+            orthonormalize(joints[m->unknown[u]]);
+            if (!finite12(joints[m->unknown[u]])) return false;
         }
     }
-    if (error) {
-        static float p[SST_MDL0_MAX_MATRICES][12], n[SST_MDL0_MAX_MATRICES][12];
-        *error = INFINITY;
-        if (!sst_skeleton_palettes(m, joints, p, n, SST_MDL0_MAX_MATRICES)) return false;
-        float worst = 0;
-        for (unsigned s = 0; s < count; s++)
-            for (unsigned e = 0; e < 12; e++) { float d = fabsf(p[s][e] - palette[s][e]); if (d > worst) worst = d; }
-        *error = worst;
+    if (error || positions) {
+        static float scratch_p[SST_MDL0_MAX_MATRICES][12], scratch_n[SST_MDL0_MAX_MATRICES][12];
+        float (*p)[12] = positions ? positions : scratch_p, (*n)[12] = positions ? normals : scratch_n;
+        unsigned cap = positions ? capacity : count;
+        if (error) *error = INFINITY;
+        if (!sst_skeleton_palettes(m, (const float (*)[12])joints, p, n, cap)) return false;
+        if (error) {
+            float worst = 0;
+            for (unsigned s = 0; s < count; s++)
+                for (unsigned e = 0; e < 12; e++) { float d = fabsf(p[s][e] - palette[s][e]); if (d > worst) worst = d; }
+            *error = worst;
+        }
     }
     return true;
+}
+
+bool sst_skeleton_solve(const SstSkelModel *m, const float (*palette)[12], unsigned count, float (*joints)[12], float *error) {
+    return sst_skeleton_solve_palettes(m, palette, count, joints, error, NULL, NULL, 0);
 }
 
 bool sst_skeleton_pack(const float (*joints)[12], unsigned count, SstSkelJoint *out) {

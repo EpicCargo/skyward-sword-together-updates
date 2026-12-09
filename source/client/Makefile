@@ -76,7 +76,14 @@ $(B)/motion_reconcile_test: tests/motion_reconcile_test.c $(LIB) $(HDR) | $(B)
 $(B)/rig_test: tests/rig_test.c src/sst_rig.c src/sst_skeleton.c src/sst_resource_model.c src/sst_resource_pose.c $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/rig_test.c src/sst_rig.c src/sst_skeleton.c src/sst_resource_model.c src/sst_resource_pose.c -lpthread -lm
 
-test: $(B)/resource_pose_test $(B)/resource_model_test $(B)/resource_world_test $(B)/rig_test $(B)/motion_reconcile_test
+RIG_SRC := src/sst_rig.c src/sst_skeleton.c src/sst_resource_model.c src/sst_resource_pose.c
+$(B)/rig_bench_test: tests/rig_bench_test.c $(RIG_SRC) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/rig_bench_test.c $(RIG_SRC) -lpthread -lm
+# Unsanitized build of the same test for meaningful per-call costs: ./build/rig_bench [rounds]
+$(B)/rig_bench: tests/rig_bench_test.c $(RIG_SRC) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -o $@ tests/rig_bench_test.c $(RIG_SRC) -lpthread -lm
+
+test: $(B)/resource_pose_test $(B)/resource_model_test $(B)/resource_world_test $(B)/rig_test $(B)/rig_bench_test $(B)/motion_reconcile_test
 
 # Optional ENEMY_ANIM 0x35 (docs/enemy-animation-sync.md): policy/codec, client queue, embedded host, Node relay.
 $(B)/enemy_anim_test: tests/enemy_anim_test.c $(LIB) $(HDR) | $(B)
@@ -181,6 +188,7 @@ test: $(B)/prop_roster_test $(B)/origin_test $(B)/geometry_only_test $(B)/phase_
 	./$(B)/resource_model_test
 	./$(B)/resource_world_test
 	./$(B)/rig_test
+	./$(B)/rig_bench_test 50
 	./$(B)/motion_reconcile_test
 	./$(B)/enemy_anim_test
 	./$(B)/anim_net_test

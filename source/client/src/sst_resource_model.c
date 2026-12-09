@@ -127,6 +127,19 @@ bool sst_mdl0_influences(const SstMdl0 *v,SstMdl0Slot *slots,unsigned capacity){
     }
     return r.ok;
 }
+bool sst_mdl0_envelope_nodes(const SstMdl0 *v,bool *enveloped,unsigned capacity){
+    if(!v||!enveloped||capacity<v->nodes||!program(v,NULL,NULL))return false;
+    memset(enveloped,0,(size_t)capacity*sizeof *enveloped);if(!v->mix)return true;
+    R r=reader(v);size_t at=v->mix;r.lo=at;r.hi=v->mix_end;
+    for(unsigned step=0;step<SST_MDL0_MAX_OPS;step++){
+        unsigned op=r8(&r,at++);if(!r.ok)return false;if(op==1)break;
+        at+=2;
+        if(op==5){unsigned id=r16(&r,at);at+=2;if(!r.ok||id>=v->nodes)return false;enveloped[id]=true;}
+        else if(op==3){unsigned count=r8(&r,at++);at+=6*(size_t)count;}
+        else return false;
+    }
+    return r.ok;
+}
 bool sst_mdl0_open(const void *data,size_t bytes,size_t offset,SstMdl0 *out){
     if(!out)return false;*out=(SstMdl0){0};if(!data||bytes>SST_CHR0_MAX_BYTES||offset>bytes||bytes-offset<0x90)return false;
     R r={data,bytes,offset,bytes,true};if(r32(&r,offset)!=UINT32_C(0x4d444c30)||r32(&r,offset+8)!=11)return false;

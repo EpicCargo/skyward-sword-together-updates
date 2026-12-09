@@ -347,6 +347,13 @@ static SstPlayer *player(uint16_t id, bool create) {
     return NULL;
 }
 
+// Caller holds mu. Lets the render thread skip skeleton capture without taking mu.
+static void publish_players(void) {
+    unsigned n = 0;
+    for (int i = 0; i < SST_MAX_PLAYERS; i++) if (players[i].active) n++;
+    sst_rig_set_remote_players(n);
+}
+
 // Caller holds mu. A JOIN/scene boundary must not leave an event from the old
 // sender incarnation waiting for a later gameplay drain.
 // DROP/BREAK were authenticated on arrival and describe the area, not the sender's
@@ -445,6 +452,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
             getstr(&r, p->scene.stage, sizeof p->scene.stage);
             p->scene.room = get8(&r);
         }
+        publish_players();
         atomic_fetch_add(&generation, 1);
         status = SST_ONLINE;
         last_error[0] = 0;
@@ -498,7 +506,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
             // counter may restart; neither the old pose nor its interpolation history survives.
             uint16_t id = p->id;
             forget_props(id);
-            joined.presence_generation=++presence_serial;*p=joined;
+            joined.presence_generation=++presence_serial;*p=joined;publish_players();
             sst_debug_log(SST_DBG_PLAYER,"player %u joined",id);sst_debug_enemies_clear();
         }
         break;
@@ -507,7 +515,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
         uint16_t id=get16(&r);
         if(r.bad || r.o!=n || !id || id==my_id)break;
         SstPlayer *p = player(id, false);
-        if (p) { forget_props(p->id); sst_rig_remote_forget(p->id); p->active = false;
+        if (p) { forget_props(p->id); sst_rig_remote_forget(p->id); p->active = false; publish_players();
             sst_debug_log(SST_DBG_PLAYER,"player %u left",p->id);sst_debug_enemies_clear(); }
         break;
     }
@@ -921,7 +929,7 @@ out:
     sock = SST_INVALID_SOCKET;
     if (udp_sock!=SST_INVALID_SOCKET) sst_socket_close(udp_sock);
     udp_sock=SST_INVALID_SOCKET; udp_active=udp_offered=false; udp_clear_live();
-    memset(players, 0, sizeof players); sst_rig_remote_reset(); // no LEAVE follows for these players
+    memset(players, 0, sizeof players); sst_rig_remote_reset(); publish_players(); // no LEAVE follows for these players
     in_n = enemy_n = motion_n = anim_n = chest_n = prop_n = prop_event_n = 0; world_request = false;
     forget_pickups(0);
     refresh_active = refresh_done = 0;
@@ -1000,7 +1008,7 @@ void sst_net_start(const SstConfig *c) {
     forget_pickups(0);
     prop_rate_at = 0; prop_carries = prop_places = 0;
     refresh_active = refresh_done = 0;
-    memset(players, 0, sizeof players); sst_rig_remote_reset(); // no LEAVE follows for these players
+    memset(players, 0, sizeof players); sst_rig_remote_reset(); publish_players(); // no LEAVE follows for these players
     failure=SST_FAIL_NONE;attempts=consecutive_failures=handshakes=0;retry_at=handshake_at=0;
     connect_timeout_ms=env_ms("SST_CONNECT_TIMEOUT_MS",5000);
     handshake_timeout_ms=env_ms("SST_HANDSHAKE_TIMEOUT_MS",10000);

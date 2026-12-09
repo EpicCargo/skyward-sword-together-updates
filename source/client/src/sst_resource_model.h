@@ -70,6 +70,9 @@ typedef struct {
 // Per world slot influences (capacity>=world_matrices). Direct: slot==world(node).
 // Envelope: slot==sum(weight[i]*world(node[i])*inverse_bind(node[i])).
 bool sst_mdl0_influences(const SstMdl0 *model,SstMdl0Slot *slots,unsigned capacity);
+// Nodes whose envelope world(node)*inverse_bind(node) the palette program forms (NodeMix
+// op 5), including ones no blend reads; their overflow rejects sst_mdl0_palettes.
+bool sst_mdl0_envelope_nodes(const SstMdl0 *model,bool *enveloped,unsigned capacity);
 #ifdef __cplusplus
 }
 #endif

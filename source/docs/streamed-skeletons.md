@@ -37,6 +37,30 @@ streams it. Viewers rebuild the remote palettes with their own copy of the same 
    (`Object/NX/ObjectPack.arc.LZ` → LZ11 → U8 `oarc/Alink.arc` → `g3d/model.brres`). No
    game data is included in the source or sent over the network.
 
+## Cost
+
+The sender works on the render thread, so it does as little as the stream needs:
+
+- With no remote player in the session (`sst_net` publishes the count to an atomic that
+  `sst_rig_set_remote_players` sets), a local draw only updates the mesh bookkeeping that
+  remote drawing reads. Nothing is solved or streamed. The exception is a newly drawn mesh
+  that has not learned its model yet: it is still solved, on up to 8 frames, so a peer who
+  joins later can be drawn at once.
+- Rendering runs at about 60 fps and pose ticks at 30 Hz. Each model is solved once per pose
+  tick; later render frames of that tick reuse the joints. A tick's packet therefore holds its
+  first render frame, not the newest. The `solve_reused` stat counts these reuses.
+- Everything in the solve that does not depend on the palette is built once at model load:
+  the unknown joints, their bind-relative locals, the envelope slots that constrain them and
+  the Cholesky factor of the normal equations, which never changes.
+- Palettes are rebuilt from the influences decoded at load instead of re-interpreting the
+  MDL0 programs. The output is bit-identical to `sst_mdl0_palettes`, including which joint
+  sets it rejects. The sender keeps the palette from its error check and does not rebuild it
+  a second time.
+
+`client/tests/rig_bench_test.c` checks this work bit for bit against the previous solver,
+which is kept verbatim in the test, and prints per-call costs. Use `make build/rig_bench` for
+unsanitized timings.
+
 ## First person
 
 In first person the game does not draw the local Link, so there is no source draw for

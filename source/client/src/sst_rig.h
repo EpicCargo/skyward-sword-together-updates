@@ -31,6 +31,10 @@ const SstSkelModel *sst_rig_model(int index);
 int sst_rig_model_class(int index);
 
 // ---- Local capture (render thread). Call frame() before the frame's draws.
+// Number of remote players currently in the session (sst_net keeps it current; lock-free read).
+// With none, local draws only keep the mesh bookkeeping remote drawing needs: no skeleton is
+// solved or streamed unless a newly drawn mesh still has to learn its model.
+void sst_rig_set_remote_players(unsigned count);
 void sst_rig_local_frame(uint64_t frame);
 // view: camera view matrix; model: the draw's view-space model matrix (uniform+16 floats).
 void sst_rig_local_draw(uint16_t mesh, const SstPose *local, const float view[12], const float model[12],
@@ -78,7 +82,8 @@ bool sst_rig_remote_prepare(uint16_t id, uint32_t presence, uint32_t tick_a, uin
 // false: the remote cannot show this mesh (caller skips the draw).
 bool sst_rig_uniform(SstRigPose *pose, uint16_t mesh, const SstPose *remote, const float view[12],
                      unsigned buffer, void *uniform, size_t size);
-typedef struct { uint64_t solved, solve_failed, packets, received, rejected, prepared, uniform_ok, uniform_denied; } SstRigStats;
+// solved counts solver runs; solve_reused counts draws served by the solve of the same pose tick.
+typedef struct { uint64_t solved, solve_failed, packets, received, rejected, prepared, uniform_ok, uniform_denied, solve_reused; } SstRigStats;
 SstRigStats sst_rig_stats(void);
 
 #ifdef __cplusplus
