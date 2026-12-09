@@ -1,0 +1,74 @@
+From 2050040ceb3421ce09d9c1be9024110dadb0a7e9 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 9 Dec 2026 12:36:38 -0500
+Subject: [PATCH] Answer the carried-object swing check for test throwpoke
+
+---
+ runtime/hle/sst_dev.c | 13 ++++++++-----
+ tools/patches.py      | 18 ++++++++++++++++++
+ 2 files changed, 26 insertions(+), 5 deletions(-)
+
+diff --git a/runtime/hle/sst_dev.c b/runtime/hle/sst_dev.c
+index d536767..44c9dcd 100644
+--- a/runtime/hle/sst_dev.c
++++ b/runtime/hle/sst_dev.c
+@@ -151,7 +151,9 @@ static void finish(bool ok,const char *text) {
+     if(!ok)sst_dev_native_stats.rejections++;sst_dev_finish(ok,text);
+ }
+ static float test_place_x,test_place_z;static bool test_place_pending;static int test_place_yaw=-1;
+-static unsigned test_throw_ticks; // test-only: force the carried-object swing trigger (player+0x63f1 bit 7)
++static unsigned test_throw_ticks; // test-only: answer the carried-object swing check (tools/patches.py THROW_GESTURE_SITE)
++static volatile bool test_throw_ready;
++int rt_throw_force(Cpu *c) { (void)c; if (!test_throw_ready) return 0; LOG("[sst-dev] throwpoke: swing check forced\n"); return 1; }
+ static void test_input(void) {
+     if(!ENV("LARECOMP_DEBUG_DATA"))return;
+     const char *path=ENV("SST_DEV_REQUEST_FILE");if(!path)return;
+@@ -177,11 +179,12 @@ static void dev_update(Cpu *c) {
+     in_dev=true;test_input();uint64_t now=sst_now_ms();SstLocal local={0};bool ready=bindings && ordinary_game(&local);
+     if(ready && tracked_actor && (local.player_address!=tracked_actor||local.player_instance!=tracked_instance||!same_scene(&local.scene,&tracked_scene)))clear_motion();
+     if(ready){tracked_actor=local.player_address;tracked_instance=local.player_instance;tracked_scene=local.scene;}
+-    if(ready && test_throw_ticks) {  // test-only: proves the rest of the throw path (action 65) without the gesture detector
++    if(ready && test_throw_ticks) {  // test-only: arm the swing-check override (rt_throw_force) while carrying
+         static unsigned armed;float tilt;memcpy(&tilt,(const void *)(uintptr_t)(local.player_address+0x6534),4);
+-        if(++armed>600){test_throw_ticks=0;armed=0;LOG("[sst-dev] throwpoke expired: tilt never passed 0.75\n");}
+-        else if(tilt>0.75f||tilt<0.25f){test_throw_ticks--;uint8_t *trig=(uint8_t *)(uintptr_t)(local.player_address+0x63f1);*trig|=0x80;if(!test_throw_ticks)armed=0;}
+-    }
++        test_throw_ready=local.pose.action==67 && (tilt>0.75f||tilt<0.25f);
++        if(++armed>600){test_throw_ticks=0;armed=0;test_throw_ready=false;LOG("[sst-dev] throwpoke expired: tilt never passed 0.75\n");}
++        else if(test_throw_ready && !--test_throw_ticks)armed=0;
++    } else test_throw_ready=false;
+     if(ready && ENV("SST_THROW_TRACE")) {  // test-only: swing gesture bytes around any nonzero change (sword or carry)
+         static uint8_t last[16];const uint8_t *g=(const uint8_t *)(uintptr_t)(local.player_address+0x63f0);
+         if(memcmp(last,g,16)){memcpy(last,g,16);
+diff --git a/tools/patches.py b/tools/patches.py
+index 5575e54..9d73312 100644
+--- a/tools/patches.py
++++ b/tools/patches.py
+@@ -504,6 +504,24 @@ def _snap_dir(gen, a):
+ PATCHES[SNAP_DIR_SITE] = _snap_dir
+ 
+ 
++# Test-only throw gesture (runtime/hle/sst_dev.c, LARECOMP_DEBUG_DATA dev request "throwpoke N"): main+0xa6be84 is the
++# carried-object swing check the throw gate (main+0xa5b174) calls; in button-only mode it returns a gesture bit the game
++# sets and consumes inside its frame. While the request is armed and the carry tilt is past a throw/roll threshold, the
++# runtime answers 1 so the harness can exercise throws and their sync. Disarmed, the original function runs unchanged.
++THROW_GESTURE_SITE = 0x7000a6be84
++
++
++def _throw_gesture(gen, a):
++    w = struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
++    assert w == 0xf81e0ff3, hex(w)  # str x19, [sp, #-0x20]!
++    return ('{ extern int rt_throw_force(Cpu *); if (rt_throw_force(c)) { c->x[0] = 1; return; } '
++            'c->sp -= 0x20; ST64(c->sp, c->x[19]); }'
++            f'  /* {a:#x}: str x19, [sp, #-0x20]! (carried-object swing check: test throwpoke) */')
++
++
++PATCHES[THROW_GESTURE_SITE] = _throw_gesture
++
++
+ # No Guardian Acorns / Pieces of Power (randomizer no-buff-drops, runtime/hle/qol.c): the drop roll main+0x89b960 reads
+ # its ItemDrop row's mAllowBuffReplace (+0x38); set, the kill counters may turn the drop into a Piece of Power / Guardian
+ # Acorn. Read as false for such seeds.
+-- 
+2.43.0
+

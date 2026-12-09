@@ -1,7 +1,7 @@
 {
   "base_commit": "506a9bc5aead5fc9598bb8f4a521f3b26f8897e8",
-  "engine_tree": "d4016a68d8b9c2efdca9c154cd720ca9fcc4325a",
-  "engine_patches": 71,
+  "engine_tree": "558857ce0c1d760034b4594f4e19a8a79f0e679d",
+  "engine_patches": 72,
   "native_file_sha256": {
     "client/Makefile": "a64e60d756c44449524c3e79121f32877582ce4dc037c1b3f8f00f8d400cfcb8",
     "client/src/sst_animation.c": "a0e2799fa417033c65f7d05652e7f4f48e571d9b63b2842f27291f6c92b6fe8c",
@@ -225,6 +225,7 @@
     "engine-patches/0069-Time-the-world-tick-sections-SST_PERF.patch": "0fac2ead634f04587c1bba94a576e4c25f3258367e3c864b516b5ac3c98e82ad",
     "engine-patches/0070-Write-enemy-positions-as-one-trace-line-per-second.patch": "7d7879a25c69d1d0bea4c23ec2b08fa5957c9e9ebf3f3c4e328b6a4755a2e06b",
     "engine-patches/0071-Trace-swing-gesture-bytes-on-change-SST_THROW_TRACE.patch": "080ce56270bb1685d14ac8eee7cb1e38e96ef924e351e7e240ef9c09334e58af",
+    "engine-patches/0072-Answer-the-carried-object-swing-check-for-test-throw.patch": "fa6b33e9cb96452786ab39dd5301bdfbe51c15c3dec0a67ebd2873420e0ace50",
     "engine/runtime/cpu.h": "0e601f6c37ac49ec3b7c7f2f76327f5089e6a58795dffb9f7b2f00cc3e10fe15",
     "engine/runtime/dispatch.c": "26b6215098f157b86e1c2a903a936848f7734521bf64b4c045043c9c7c9097ad",
     "engine/runtime/fnprof.c": "00ac0607ccc8c9b4b914a06d358a01658531b3faff18c693b929aa7cb3ecaf97",
@@ -259,7 +260,7 @@
     "engine/runtime/hle/shopsanity.c": "49481f740db55587194ce06e335c537d94b4bd2f0e87db22471bae19b9c15087",
     "engine/runtime/hle/souls.c": "c2149642f2edaf2ad780d601a2da4055171dfc2b89997b91874a6bc23e5fc1a9",
     "engine/runtime/hle/sst.c": "8c0d45cf613975e911f9fa050349622681ac889402e82a65417b72ee6235d7c7",
-    "engine/runtime/hle/sst_dev.c": "529aa845ecc3aea6b1f80d287877ceb065438f087cfb929cae7389e68e029096",
+    "engine/runtime/hle/sst_dev.c": "778d695a6539bd07da1bc4f32f598823ad2b1a44b5eaca4e1b7a02fdde2b2b99",
     "engine/runtime/hle/sst_dev.h": "90c719f26f9466c4e0f8c39308caba7729f4239ba5326565da0dc99d6588c948",
     "engine/runtime/hle/sst_pickup_bridge.h": "9a4eb3b02fd24279195906b2b98ee3ecee9abccbea7c7183d5621bacecf88c6b",
     "engine/runtime/hle/sst_prop_bridge.h": "01fe6a132e03f6c246c5d5b6122c824e5dbc7ab48462418eb813159a601d2548",
