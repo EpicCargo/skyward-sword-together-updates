@@ -1359,8 +1359,22 @@ uint16_t sst_net_motion_owner(const SstScene *scene, bool eligible) {
     // else skips it, and two clients both drive the same enemies.
     eligible = eligible && sst_motion_enabled() && !(sst_world_pose_flags() & 0xc0);
     pthread_mutex_lock(&mu);
+    uint64_t now_ms = sst_now_ms();
     uint16_t owner = status == SST_ONLINE ?
-        sst_motion_owner(my_id, eligible, scene, cfg.team, players, SST_MAX_PLAYERS, sst_now_ms()) : 0;
+        sst_motion_owner(my_id, eligible, scene, cfg.team, players, SST_MAX_PLAYERS, now_ms) : 0;
+    static uint64_t traced;
+    if (getenv("SST_TRACE") && now_ms - traced >= 2000) {
+        traced = now_ms;
+        fprintf(stderr, "[sst-motion-elect] me=%u eligible=%d owner=%u team='%s' area=%s/%u/%u\n", my_id, eligible, owner,
+                cfg.team, scene ? scene->stage : "-", scene ? scene->room : 0, scene ? scene->layer : 0);
+        for (int i = 0; i < SST_MAX_PLAYERS; i++) {
+            const SstPlayer *q = &players[i];
+            if (!q->active || !q->id || q->id == my_id) continue;
+            fprintf(stderr, "[sst-motion-elect]  peer=%u team='%s' area=%s/%u/%u has_pose=%d flags=0x%02x health=%u age=%lld\n",
+                    q->id, q->team, q->scene.stage, q->scene.room, q->scene.layer, q->has_pose, q->pose.equip_flags,
+                    q->pose.health, q->has_pose ? (long long)(now_ms - q->pose_time_ms) : -1LL);
+        }
+    }
     pthread_mutex_unlock(&mu);
     return owner;
 }
