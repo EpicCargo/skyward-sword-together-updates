@@ -17,7 +17,7 @@
 
 enum { HELLO = 1, WELCOME, JOIN, LEAVE, HOST_ERROR, PING, PONG, SCENE = 0x10, POSE, SKEL,
        FLAG = 0x20, WORLD_REQUEST, RESYNC, CHEST, WORLD_DONE, ENEMY = 0x30, MOTION = 0x31, PROP = 0x32,
-       PICKUP = 0x33, PROPS_ALL = 0x34, ANIM = SST_ANIM_TYPE };
+       PICKUP = 0x33, PROPS_ALL = 0x34, ANIM = SST_ANIM_TYPE, PROP_EVENT = 0x36 };
 #define CONNECTIONS 8 // includes pending handshakes and a reconnect replacing an old socket
 #define FRAME_MAX 512
 #define TX_MAX (128 * 1024)
@@ -64,6 +64,7 @@ typedef struct {
     uint8_t flags[16 * 65536];
     uint16_t chests[SST_CHESTS];
     SstPickupHost pickups;
+    SstPropArbiter props; // optional object arbitration; never persisted or flag-cached
 } Host;
 static Host *host;
 static pthread_t worker;
@@ -158,10 +159,11 @@ static void forward(Host *h, Peer *from, unsigned type, const uint8_t *body, siz
         if (type == SKEL && to->tx_n >= TX_MAX / 4) continue; // replaceable; never delays reliable frames
         if (type == ANIM && to->tx_n >= TX_MAX / 2) continue;  // refreshed by the owner; droppable
         if (type == ANIM && strcmp(to->team, from->team)) continue;
-        if ((type == POSE || type == SKEL || type == ANIM || type == ENEMY || type == MOTION || type == PROP || type == PROPS_ALL) && (strcmp(to->scene.stage, from->scene.stage) ||
+        if ((type == POSE || type == SKEL || type == ANIM || type == ENEMY || type == MOTION || type == PROP || type == PROPS_ALL ||
+             type == PROP_EVENT) && (strcmp(to->scene.stage, from->scene.stage) ||
                              to->scene.room != from->scene.room || to->scene.layer != from->scene.layer))
             continue;
-        if ((type == PROP || type == PROPS_ALL) && strcmp(to->team, from->team)) continue;
+        if ((type == PROP || type == PROPS_ALL || type == PROP_EVENT) && strcmp(to->team, from->team)) continue;
         if ((type==POSE || type==MOTION) && from->udp_scene_ready && udp_live(to,sst_now_ms())) {
             uint8_t live[128];
             live[0]=from->id; live[1]=from->id>>8;
@@ -216,6 +218,38 @@ static bool prop_rate(Peer *p, SstPropPhase phase, uint64_t now) {
     (*count)++;
     return true;
 }
+static Peer *peer_by_id(Host *h, uint16_t id) {
+    for (unsigned i = 0; i < CONNECTIONS; i++)
+        if (id && h->peer[i].id == id && h->peer[i].fd != SST_INVALID_SOCKET && !h->peer[i].closing) return &h->peer[i];
+    return NULL;
+}
+// Host-originated object events use sender ID0; clients accept only REVOKE/PLACE/BREAK from it.
+static void prop_host_event(const SstProp *event, void *user) {
+    Peer *to = user; uint8_t body[2 + SST_PROP_EVENT_WIRE_MAX] = {0};
+    size_t n = sst_prop_event_encode(event, body + 2, sizeof body - 2);
+    if (n) queue(to, PROP_EVENT, body, n + 2);
+}
+static void prop_prune(Host *h) {
+    SstPropSeat seats[CONNECTIONS]; size_t count = 0;
+    for (unsigned i = 0; i < CONNECTIONS; i++) {
+        Peer *p = &h->peer[i];
+        if (p->id && p->fd != SST_INVALID_SOCKET && !p->closing && p->scene.stage[0]) {
+            memset(&seats[count], 0, sizeof seats[count]);
+            snprintf(seats[count].team, sizeof seats[count].team, "%s", p->team);
+            seats[count++].scene = p->scene;
+        }
+    }
+    sst_prop_arbiter_prune(&h->props, seats, count);
+}
+// Arbitrate an eligible, rate-allowed object event, then relay or revoke.
+static void prop_relay(Host *h, Peer *p, unsigned type, const SstProp *prop, const uint8_t *b, size_t n, uint64_t now) {
+    SstPropVerdict v = sst_prop_arbitrate(&h->props, p->team, p->id, prop, now);
+    if (v.revoke) {
+        Peer *loser = peer_by_id(h, v.revoke_to);
+        if (loser) prop_host_event(&v.revoke_event, loser);
+    }
+    if (v.forward) forward(h, p, type, b, n); // reliable live event only; never enters flags/chest/world caches
+}
 static void pickup_prune(Host *h) {
     SstScene occupied[CONNECTIONS]; size_t count = 0;
     for (unsigned i = 0; i < CONNECTIONS; i++) {
@@ -269,6 +303,7 @@ static void pickup_request(Host *h, Peer *p, const uint8_t *body, size_t size) {
 static void drop(Host *h, Peer *p) {
     if (p->fd == SST_INVALID_SOCKET)
         return;
+    uint16_t id = p->id;
     if (p->id) {
         sst_debug_log(SST_DBG_HOST,"player %u disconnected",p->id);
         Packet b = {0};
@@ -282,6 +317,8 @@ static void drop(Host *h, Peer *p) {
     p->fd = SST_INVALID_SOCKET;
     p->catchup = -1;
     pickup_prune(h);
+    if (id) sst_prop_arbiter_release(&h->props, id);
+    prop_prune(h);
 }
 static void hello(Host *h, Peer *p, const uint8_t *b, size_t n) {
     char room[SST_STR];
@@ -423,6 +460,12 @@ static void receive_frame(Host *h, Peer *p, unsigned type, const uint8_t *b, siz
         pickup_prune(h);
         if (sst_pickup_host_begin(&h->pickups, &scene))
             sst_pickup_host_snapshots(&h->pickups, &scene, pickup_snapshot, p);
+        // A holder's objects stay behind in the area it left (or reloaded); arrivals learn
+        // settled placements/tombstones that other occupants still see.
+        sst_prop_arbiter_release(&h->props, p->id);
+        prop_prune(h);
+        if (!sst_world_boss_stage(scene.stage))
+            sst_prop_arbiter_snapshots(&h->props, p->team, &scene, prop_host_event, p);
         break;
     }
     case POSE:
@@ -541,7 +584,20 @@ static void receive_frame(Host *h, Peer *p, unsigned type, const uint8_t *b, siz
         }
         uint64_t now = sst_now_ms();
         if (prop_eligible(p, &prop, now) && prop_rate(p, prop.phase, now))
-            forward(h, p, type, b, n); // reliable live event only; never enters flags/chest/world caches
+            prop_relay(h, p, type, &prop, b, n, now);
+        break;
+    }
+    case PROP_EVENT: {
+        SstProp prop;
+        // Optional extension: an unparseable 0x36 is ignored like any unknown type (the
+        // protocol_compat contract), so future/foreign bodies never disconnect a peer.
+        if (n > SST_PROP_EVENT_WIRE_MAX || !sst_prop_event_decode(b, n, &prop)) break;
+        // PLACE/REVOKE on0x36 are host-originated only; a peer cannot forge them.
+        if (prop.phase != SST_PROP_THROW && prop.phase != SST_PROP_BREAK && prop.phase != SST_PROP_DROP) break;
+        uint64_t now = sst_now_ms();
+        if (prop_eligible(p, &prop, now) &&
+            prop_rate(p, prop.phase == SST_PROP_THROW ? SST_PROP_CARRY : SST_PROP_PLACE, now))
+            prop_relay(h, p, PROP_EVENT, &prop, b, n, now);
         break;
     }
     default:

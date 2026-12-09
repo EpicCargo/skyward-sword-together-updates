@@ -1,0 +1,134 @@
+# Object sync: throws, breaking, contention and room changes
+
+This note covers the CPU-side object lifecycle added on top of the existing
+CARRY/PLACE prop stream, and lists exactly what the engine bridge still has to
+read or write natively before any of it shows up in game. Nothing here has run
+in the game yet. The engine patches are unchanged.
+
+## What the client code now does
+
+All of this lives in `client/src/sst_props.{h,c}`, `sst_net.c` and `sst_host.c`.
+
+- **Lifecycle phases**: `SST_PROP_THROW` (an in-flight sample with velocity),
+  `SST_PROP_BREAK` (destroyed), `SST_PROP_DROP` (the holder left the area while
+  holding it) and the host-only `SST_PROP_REVOKE` (this lift lost arbitration).
+  They travel only in the optional reliable message 0x36. The legacy 0x32/0x34
+  codecs still accept only CARRY/PLACE, so an old host or peer never sees them.
+- **Receiver state** (`sst_props_update`): only the current holder can throw or
+  drop the object. Nobody can lift it, throw it or break it while it is in the
+  air. A BREAK is a tombstone for that area load. It survives the breaker
+  leaving, being forgotten or being retired from the roster. Only a new
+  `sst_props_begin` (a reload) clears it. A THROW stream goes stale 1.5 s after
+  its last sample, or 4 s after the throw started. `sst_props_get` still returns
+  only CARRY/PLACE, so the current bridge behaves exactly as before.
+  `sst_props_get_any` returns every phase.
+- **Host arbitration** (`SstPropArbiter`, embedded in the host): there is one
+  holder per team, area and key. A fresh holder keeps the object. A lower-ID
+  CARRY that arrives within 250 ms of the acquisition takes it over, which is
+  the same lowest-ID rule receivers already apply. Every losing CARRY or THROW
+  is suppressed, so other players see only the winner, and the loser gets a
+  REVOKE from sender 0, resent at most every 250 ms. A PLACE, DROP or BREAK
+  from someone who isn't the holder is suppressed while the object is held. The
+  host remembers each key's settled PLACE or BREAK and sends it (sender 0) to
+  anyone who arrives in the area. A holder's SCENE change or disconnect
+  releases its holds at once. Everything for an area is forgotten when nobody
+  is left there, because native objects respawn on reload. The arbiter is
+  bounded (128 keys). When it is full it lets events through untracked, which
+  falls back to the old receiver rule.
+- **Sender ledger** (`SstPropLocal`): `sst_prop_local_outgoing` must approve
+  each own event. After a REVOKE it blocks the loser's CARRY/THROW until the
+  native release. It also blocks the loser's PLACE/DROP/BREAK, so the loser
+  can't move or destroy the winner's object, and that block ends the revoked
+  acquisition. `sst_prop_local_revoke` returns true once per acquisition. A
+  stale REVOKE for an earlier acquisition is ignored.
+  `sst_prop_local_leave` creates one DROP per object still held or in the air
+  in the old area.
+- **Transport**: `sst_net_send_prop_event` puts THROW under the 30/s carry
+  allowance and DROP/BREAK under the 16/s placement allowance.
+  `sst_net_poll_prop_events` is a separate queue, so `sst_net_poll_props`
+  never yields the new phases. A DROP or BREAK that has arrived survives its
+  sender's later SCENE, LEAVE or JOIN. Peers can't send REVOKE or PLACE on
+  0x36, and the host can't send THROW or DROP on it.
+
+## Bridge wiring (game thread, existing prop callback)
+
+1. Pass every own event through `sst_prop_local_outgoing` before sending it.
+   CARRY/PLACE still go out with `sst_net_send_prop`, and THROW/BREAK/DROP with
+   `sst_net_send_prop_event`.
+2. Before `sst_net_send_scene` for a different area, call
+   `sst_prop_local_leave` and send each DROP. On disconnect or return to title,
+   call it with `next = NULL` only to clear the ledger. Refresh `pose_tick` and `origin` from the current local pose first:
+   the host rejects a DROP whose tick is more than 45 ticks from the latest
+   POSE.
+3. After `sst_props_begin`, and before the next roster refresh, drain
+   `sst_net_poll_prop_events`:
+   - `REVOKE` goes to `sst_prop_local_revoke(&local, e, sst_net_my_id())`. On
+     true, release natively (hook 4).
+   - A sender-0 `PLACE` or `BREAK` goes to `sst_props_snapshot`.
+   - Everything else goes to `sst_props_update(state, e->from, e->presence_generation, e, now)`.
+4. Present with `sst_props_get_any`: THROW goes to hook 2, BREAK to hook 3 and
+   DROP to the existing rest restoration. Today's expiry path already does the
+   DROP case: `pose = b->rest.pose; parked = true`.
+
+## Native reads and writes still needed
+
+Each item names the evidence it still needs. None of them is assumed known.
+
+1. **Throw detection (sender).** The bridge has to tell a throw apart from a
+   putdown when the held object is released. Patch 0023 reads the actor state
+   at `actor+0x368` (0 = Wait, 3 = unlinked release). The state value(s) for
+   "thrown, airborne" still have to be observed for 0x1f0, 0x1f1 and normal
+   0x209. While that state lasts, send THROW at the carry cadence with the
+   actor's world matrix, position and **world velocity**. The velocity offset
+   is still unknown; it is probably the same field the putdown path already
+   clears. Velocity units on the wire are world units per second, so convert
+   from per-frame if the native field is per frame.
+2. **Flight presentation (receiver).** Apply THROW samples in world space, not
+   relative to the hand: use the sample's matrix with its position replaced by
+   `sst_prop_flight_position(sample, now, gravity, pos)`. The native gravity
+   constant for these actors is still needed; until it's known, pass 0 for
+   linear extrapolation over at most 100 ms. Native physics must not move the
+   actor while it is presented, exactly as for CARRY.
+3. **Break detection (sender) and application (receiver).** The sender needs a
+   hook on the actor's break/destroy path for a bound reviewed key, so it can
+   send BREAK. That has to be told apart from deletion by a room unload, a
+   reload or bridge teardown. The receiver needs a native break that
+   **spawns no drops**. Item drops stay collector-only and the pickup sync
+   already covers dynamic drops by source token. It must also set no flags.
+   Plain deletion is enough for a sender-0 BREAK snapshot, which has no effect.
+   Still needed: the break routine's entry point, a way to suppress its drop
+   table, and whether 0x1f1 and 0x209 share it.
+4. **Revoked loser release (sender).** When a REVOKE is approved, the local
+   player has to let go of the object on the game thread, without breaking or
+   throwing it. The ledger then blocks the resulting native PLACE. Candidates:
+   the player's damage-induced drop, or a forced transition out of the lift
+   action while the carried-object getter (already read by the pose context
+   code) is non-null. After the release, the object must stop being "native
+   locally held" so the bridge presents the winner's CARRY. Still needed: the
+   routine, its arguments and confirmation that it doesn't run the object's
+   break.
+5. **Landing (sender).** When a thrown object comes to rest unbroken, send an
+   ordinary PLACE with its settled matrix. The existing `sst_prop_rest_observe`
+   settle detector should do this once the state value from hook 1 is known.
+6. **Room change (sender).** No native write is needed: the carrier's room
+   unloads natively. Only the DROP from wiring step 2 is required. Whether a
+   carried object goes through a loading zone (and is deleted or kept) has not
+   been observed in SSHD. If the game keeps it in Link's hands across the load,
+   the new room has no matching key, and the ledger's area reset already stops
+   the old stream.
+
+## Live acceptance still pending
+
+- Large pot (0x1f1) and normal barrel (0x209): native hand pickup, putdown and
+  throw on both a warm and a cold observer.
+- Throw: the flight is visible on observers, and the landing PLACE matches the
+  thrower's resting position. Break on impact: the object disappears
+  everywhere, and drops appear only for the breaker.
+- Simultaneous A-press on one object by two independent clients, in both ID
+  orders: the loser releases, and all views agree on one holder.
+- Walking through a loading zone while carrying: observers restore the object
+  at once, a late arrival gets the settled snapshot, and the carrier finds the
+  object consistent with everyone else when it comes back.
+- Old-peer mix: a props58/items59 host with new clients, and a new host with
+  old clients. Neither disconnects anyone. Old clients ignore 0x36 and keep the
+  previous lowest-ID behavior.

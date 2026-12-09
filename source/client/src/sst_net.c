@@ -24,7 +24,7 @@ enum {
     T_HELLO = 0x01, T_WELCOME = 0x02, T_PLAYER_JOIN = 0x03, T_PLAYER_LEAVE = 0x04, T_ERROR = 0x05,
     T_PING = 0x06, T_PONG = 0x07, T_SCENE = 0x10, T_POSE = 0x11, T_SKEL = 0x12, T_FLAG = 0x20, T_WORLD_REQUEST = 0x21,
     T_RESYNC = 0x22, T_CHEST = 0x23, T_WORLD_DONE = 0x24, T_ENEMY = 0x30, T_MOTION = 0x31, T_PROP = 0x32,
-    T_PICKUP = 0x33, T_PROPS_ALL = 0x34, T_ANIM = SST_ANIM_TYPE,
+    T_PICKUP = 0x33, T_PROPS_ALL = 0x34, T_ANIM = SST_ANIM_TYPE, T_PROP_EVENT = 0x36,
 };
 #define MAX_FRAME 65536
 #define FLAG_QUEUE 4096
@@ -77,6 +77,10 @@ static int anim_n;
 #define PROP_POSE_TICKS 45 // 1.5 s of the 30 Hz pose source; tolerate TCP/UDP reordering
 static SstProp in_props[PROP_QUEUE];
 static int prop_n;
+// Optional0x36 lifecycle events, kept apart so legacy prop consumers never see new phases.
+#define PROP_EVENT_QUEUE 64
+static SstProp in_prop_events[PROP_EVENT_QUEUE];
+static int prop_event_n;
 static uint64_t prop_rate_at;
 static unsigned prop_carries, prop_places;
 #define PICKUP_QUEUE 256
@@ -344,11 +348,21 @@ static SstPlayer *player(uint16_t id, bool create) {
 
 // Caller holds mu. A JOIN/scene boundary must not leave an event from the old
 // sender incarnation waiting for a later gameplay drain.
+// DROP/BREAK were authenticated on arrival and describe the area, not the sender's
+// continuing stream: they survive the sender's own departure or scene change.
+static bool prop_event_settles(const SstProp *e) {
+    return e->phase == SST_PROP_DROP || e->phase == SST_PROP_BREAK || !e->from;
+}
 static void forget_props(uint16_t from) {
-    if (!from) { prop_n = 0; return; }
+    if (!from) { prop_n = prop_event_n = 0; return; }
     int kept = 0;
     for (int i = 0; i < prop_n; i++) if (in_props[i].from != from) in_props[kept++] = in_props[i];
     prop_n = kept;
+    kept = 0;
+    for (int i = 0; i < prop_event_n; i++)
+        if (in_prop_events[i].from != from || prop_event_settles(&in_prop_events[i]))
+            in_prop_events[kept++] = in_prop_events[i];
+    prop_event_n = kept;
 }
 static void forget_pickups(uint16_t from) {
     if (!from) { pickup_n = 0; return; }
@@ -386,6 +400,15 @@ static bool prop_source_current(const SstProp *prop, uint64_t now) {
         ticks >= -PROP_POSE_TICKS && ticks <= PROP_POSE_TICKS &&
         sst_world_same_area(&source->scene, &prop->scene) && sst_world_same_area(&my_scene, &prop->scene) &&
         !sst_world_boss_stage(prop->scene.stage);
+}
+// THROW is a live stream (same gates as CARRY). DROP/BREAK and host-originated
+// REVOKE/PLACE/BREAK need only our own current area at drain.
+static bool prop_event_current(const SstProp *e, uint64_t now, bool arrival) {
+    if (e->phase == SST_PROP_THROW) return prop_source_current(e, now);
+    if (status != SST_ONLINE || !have_scene || !sst_world_same_area(&my_scene, &e->scene) ||
+        sst_world_boss_stage(e->scene.stage) || now < e->received_ms) return false;
+    if (!e->from || !arrival) return true;
+    return prop_source_current(e, now);
 }
 
 static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
@@ -647,6 +670,35 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
         }
         break;
     }
+    case T_PROP_EVENT: {
+        if (n < 2 || n > SST_PROP_EVENT_WIRE_MAX + 2) break;
+        SstProp e;
+        if (!sst_prop_event_decode(body + 2, n - 2, &e)) break;
+        e.from = (uint16_t)(body[0] | (uint16_t)body[1] << 8);
+        // Sender0 is the host: only arbitration (REVOKE) and late-arrival snapshots.
+        if (e.from ? (e.phase == SST_PROP_REVOKE || e.phase == SST_PROP_PLACE)
+                   : (e.phase != SST_PROP_REVOKE && e.phase != SST_PROP_PLACE && e.phase != SST_PROP_BREAK)) break;
+        if (e.from == my_id && e.from) break;
+        SstPlayer *source = e.from ? player(e.from, false) : NULL;
+        e.presence_generation = source ? source->presence_generation : 0;
+        e.received_ms = packet_at;
+        if (!prop_event_current(&e, packet_at, true)) break;
+        int slot = prop_event_n;
+        for (int i = 0; i < prop_event_n; i++) {
+            const SstProp *q = &in_prop_events[i];
+            // A newer sample replaces a pending one of the same stream; host events coalesce per phase.
+            if (q->from == e.from && sst_prop_key_equal(&q->key, &e.key) &&
+                sst_world_same_area(&q->scene, &e.scene) && (e.from || q->phase == e.phase)) { slot = i; break; }
+        }
+        if (slot < prop_event_n) {
+            const SstProp *q = &in_prop_events[slot];
+            // Never let a later THROW sample overwrite a pending terminal DROP/BREAK.
+            if (e.from && (int32_t)(e.sequence - q->sequence) <= 0) break;
+            if (e.from && prop_event_settles(q) && !prop_event_settles(&e)) break;
+            in_prop_events[slot] = e;
+        } else if (slot < PROP_EVENT_QUEUE) in_prop_events[prop_event_n++] = e;
+        break;
+    }
     case T_PICKUP: {
         SstPickupCommit commit;
         if (!sst_pickup_commit_decode(body, n, &commit)) break;
@@ -864,7 +916,7 @@ out:
     if (udp_sock!=SST_INVALID_SOCKET) sst_socket_close(udp_sock);
     udp_sock=SST_INVALID_SOCKET; udp_active=udp_offered=false; udp_clear_live();
     memset(players, 0, sizeof players); sst_rig_remote_reset(); // no LEAVE follows for these players
-    in_n = enemy_n = motion_n = anim_n = chest_n = prop_n = 0; world_request = false;
+    in_n = enemy_n = motion_n = anim_n = chest_n = prop_n = prop_event_n = 0; world_request = false;
     forget_pickups(0);
     refresh_active = refresh_done = 0;
     memset(in_flag_slots, 0, sizeof in_flag_slots); recovery_needed = false;
@@ -934,7 +986,7 @@ void sst_net_start(const SstConfig *c) {
     out_n = in_n = 0;
     memset(out_flag_slots, 0, sizeof out_flag_slots); memset(in_flag_slots, 0, sizeof in_flag_slots);
     recovery_needed = false; recovery_at = 0; queue_recoveries = 0;
-    enemy_n = motion_n = anim_n = chest_n = prop_n = 0; world_request = false;
+    enemy_n = motion_n = anim_n = chest_n = prop_n = prop_event_n = 0; world_request = false;
     forget_pickups(0);
     prop_rate_at = 0; prop_carries = prop_places = 0;
     refresh_active = refresh_done = 0;
@@ -1207,6 +1259,41 @@ void sst_net_poll_props(SstPropFn fn, void *user) {
     for (int i = 0; i < prop_n; i++)
         if (prop_source_current(&in_props[i], now)) batch[count++] = in_props[i];
     prop_n = 0;
+    pthread_mutex_unlock(&mu);
+    if (fn) for (int i = 0; i < count; i++) fn(&batch[i], user);
+}
+bool sst_net_send_prop_event(const SstProp *event) {
+    if (!sst_prop_event_valid(event) || (event->phase != SST_PROP_THROW &&
+        event->phase != SST_PROP_BREAK && event->phase != SST_PROP_DROP)) return false;
+    bool queued = false;
+    pthread_mutex_lock(&mu);
+    uint64_t now = sst_now_ms();
+    if (now < prop_rate_at || now - prop_rate_at >= 1000) {
+        prop_rate_at = now; prop_carries = prop_places = 0;
+    }
+    // THROW shares the carry allowance; DROP/BREAK share the placement reserve.
+    bool flight = event->phase == SST_PROP_THROW;
+    unsigned *count = flight ? &prop_carries : &prop_places;
+    unsigned limit = flight ? 30 : 16;
+    size_t budget = flight ? 64 * 1024 : 128 * 1024;
+    if (status == SST_ONLINE && sock != SST_INVALID_SOCKET && have_scene &&
+        sst_world_same_area(&my_scene, &event->scene) && send_len < budget && *count < limit) {
+        Buf body = {0};
+        body.n = sst_prop_event_encode(event, body.b, sizeof body.b);
+        if (body.n) { size_t before = send_len; queue_frame(T_PROP_EVENT, &body); queued = send_len > before; }
+        if (queued) (*count)++;
+    }
+    pthread_mutex_unlock(&mu);
+    return queued;
+}
+void sst_net_poll_prop_events(SstPropFn fn, void *user) {
+    SstProp batch[PROP_EVENT_QUEUE];
+    int count = 0;
+    pthread_mutex_lock(&mu);
+    uint64_t now = sst_now_ms();
+    for (int i = 0; i < prop_event_n; i++)
+        if (prop_event_current(&in_prop_events[i], now, false)) batch[count++] = in_prop_events[i];
+    prop_event_n = 0;
     pthread_mutex_unlock(&mu);
     if (fn) for (int i = 0; i < count; i++) fn(&batch[i], user);
 }

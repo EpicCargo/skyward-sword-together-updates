@@ -866,6 +866,31 @@ unproven. Quest-controlled barrels, bombs, crates and other families stay out.
 Use matching items59 runtimes for these optional features. Boss/miniboss and
 SilentRealm guards remain; game-libraryID/ABI and completed setup are unchanged.
 
+### Object lifecycle and arbitration (optional reliable 0x36)
+
+Type 0x36 carries the object phases that 0x32/0x34 can't. Its body is the 0x34
+body with the phase byte set to 3 THROW, 4 BREAK, 5 DROP, 6 REVOKE or 2 PLACE,
+then a tail: THROW adds velocity f32x3 (world units/s) and REVOKE adds the
+winning holder ID u16. The length must be exactly 103+stageLength+tail, at most
+122 bytes. Like 0x34, the host prefixes the sender ID u16; sender 0 marks a
+host-originated event. Clients send only THROW, BREAK and DROP. The host sends
+REVOKE to a losing contender, and PLACE/BREAK snapshots to a player arriving in
+an area. A peer-sent REVOKE or PLACE on 0x36 is ignored. A malformed 0x36 is also
+ignored, like any unknown type, so it never disconnects a peer. The 0x34 codec still rejects phases 3..6.
+
+The host keeps one holder per team, area and key, in at most 128 entries. When
+the table is full, events pass untracked. A fresh holder keeps the object. A
+lower-ID CARRY within 250 ms of the acquisition takes it over, matching the
+receivers' lowest-ID rule. Losing CARRY/THROW events are not relayed. A PLACE,
+DROP or BREAK from a non-holder of a held object is also not relayed. A BREAK
+blocks every later event for the key until all players leave the area. A
+holder's SCENE change or disconnect releases its holds. Older hosts ignore
+0x36 and don't arbitrate; older clients ignore 0x36 and see only the winner's
+0x34 stream. The 512-byte frame limit is unchanged. The new rates share the
+existing allowances: THROW counts against the 30/s carry allowance, BREAK and
+DROP against the 16/s placement allowance. See `object-sync-next.md` for the
+native hooks that are still missing.
+
 ## Experimental small-carry pose context (not delivered in render65)
 
 Protocol45's36-byte POSE body keeps its existing layout. The flags byte is at

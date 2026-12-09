@@ -162,7 +162,7 @@ void sst_net_send_motion(const SstEnemyMotion *motion); // live/droppable; never
 void sst_net_poll_motion(SstMotionFn fn, void *user);
 uint16_t sst_net_motion_owner(const SstScene *scene, bool local_eligible);
 
-// Optional ENEMY_ANIM 0x35 (docs/enemy-animation-sync.md). Same owner/area/actor identity as
+// Optional ENEMY_ANIM 0x36 (docs/enemy-animation-sync.md). Same owner/area/actor identity as
 // MOTION; carries the owner's native AI state and character-animation clip/frame. Older
 // hosts and clients ignore the type, so mixed versions simply keep local animation.
 typedef struct {
@@ -190,6 +190,13 @@ typedef struct SstProp SstProp;
 typedef void (*SstPropFn)(const SstProp *, void *);
 void sst_net_send_prop(const SstProp *prop); // bounded live stream; never queued offline
 void sst_net_poll_props(SstPropFn fn, void *user); // authenticated arrival/generation attached
+// Optional0x36 lifecycle: send THROW/BREAK/DROP (send DROPs from sst_prop_local_leave BEFORE
+// sst_net_send_scene). Poll delivers THROW/BREAK/DROP from peers and sender0 host REVOKE/PLACE/
+// BREAK; route REVOKE to sst_prop_local_revoke, sender0 PLACE/BREAK to sst_props_snapshot and the
+// rest to sst_props_update. Drain after sst_props_begin and before the next roster refresh.
+// Legacy sst_net_poll_props never yields these phases. Old hosts/peers ignore0x36.
+bool sst_net_send_prop_event(const SstProp *event);
+void sst_net_poll_prop_events(SstPropFn fn, void *user);
 
 // Reliable pickup request0x33; the host sends distinct commit/snapshot envelopes.
 // No pickup survives reconnect/offline queueing. Collector ACKs are delivered too.

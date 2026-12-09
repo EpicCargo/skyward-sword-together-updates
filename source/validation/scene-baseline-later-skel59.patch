@@ -1,5 +1,5 @@
 diff --git a/sst_net.c b/sst_net.c
-index de27398..6800690 100644
+index de27398..1b5fbc1 100644
 --- a/sst_net.c
 +++ b/sst_net.c
 @@ -2,11 +2,13 @@
@@ -24,11 +24,11 @@ index de27398..6800690 100644
 +    T_PING = 0x06, T_PONG = 0x07, T_SCENE = 0x10, T_POSE = 0x11, T_SKEL = 0x12, T_FLAG = 0x20, T_WORLD_REQUEST = 0x21,
      T_RESYNC = 0x22, T_CHEST = 0x23, T_WORLD_DONE = 0x24, T_ENEMY = 0x30, T_MOTION = 0x31, T_PROP = 0x32,
 -    T_PICKUP = 0x33, T_PROPS_ALL = 0x34,
-+    T_PICKUP = 0x33, T_PROPS_ALL = 0x34, T_ANIM = SST_ANIM_TYPE,
++    T_PICKUP = 0x33, T_PROPS_ALL = 0x34, T_ANIM = SST_ANIM_TYPE, T_PROP_EVENT = 0x36,
  };
  #define MAX_FRAME 65536
  #define FLAG_QUEUE 4096
-@@ -69,6 +71,8 @@ static SstEnemyEvent in_enemies[512];
+@@ -69,10 +71,16 @@ static SstEnemyEvent in_enemies[512];
  static int enemy_n;
  static SstEnemyMotion in_motion[512];
  static int motion_n;
@@ -37,7 +37,15 @@ index de27398..6800690 100644
  #define PROP_QUEUE 128
  #define PROP_POSE_TICKS 45 // 1.5 s of the 30 Hz pose source; tolerate TCP/UDP reordering
  static SstProp in_props[PROP_QUEUE];
-@@ -158,9 +162,9 @@ static void getstr(Rd *r, char *out, size_t cap) {
+ static int prop_n;
++// Optional0x36 lifecycle events, kept apart so legacy prop consumers never see new phases.
++#define PROP_EVENT_QUEUE 64
++static SstProp in_prop_events[PROP_EVENT_QUEUE];
++static int prop_event_n;
+ static uint64_t prop_rate_at;
+ static unsigned prop_carries, prop_places;
+ #define PICKUP_QUEUE 256
+@@ -158,9 +166,9 @@ static void getstr(Rd *r, char *out, size_t cap) {
  }
  
  // Queue a frame for the network thread. Caller holds mu.
@@ -50,7 +58,7 @@ index de27398..6800690 100644
      if (need > send_cap) {
          size_t capacity=need*2;
          uint8_t *next=realloc(sendbuf,capacity);
-@@ -173,13 +177,16 @@ static bool queue_frame(uint8_t type, const Buf *body) {
+@@ -173,13 +181,16 @@ static bool queue_frame(uint8_t type, const Buf *body) {
          }
          send_cap=capacity;sendbuf=next;
      }
@@ -69,7 +77,46 @@ index de27398..6800690 100644
  
  static void udp_clear_live(void) {
      memset(udp_out,0,sizeof udp_out); udp_out_n=0; udp_cursor=0;
-@@ -401,7 +408,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
+@@ -337,11 +348,21 @@ static SstPlayer *player(uint16_t id, bool create) {
+ 
+ // Caller holds mu. A JOIN/scene boundary must not leave an event from the old
+ // sender incarnation waiting for a later gameplay drain.
++// DROP/BREAK were authenticated on arrival and describe the area, not the sender's
++// continuing stream: they survive the sender's own departure or scene change.
++static bool prop_event_settles(const SstProp *e) {
++    return e->phase == SST_PROP_DROP || e->phase == SST_PROP_BREAK || !e->from;
++}
+ static void forget_props(uint16_t from) {
+-    if (!from) { prop_n = 0; return; }
++    if (!from) { prop_n = prop_event_n = 0; return; }
+     int kept = 0;
+     for (int i = 0; i < prop_n; i++) if (in_props[i].from != from) in_props[kept++] = in_props[i];
+     prop_n = kept;
++    kept = 0;
++    for (int i = 0; i < prop_event_n; i++)
++        if (in_prop_events[i].from != from || prop_event_settles(&in_prop_events[i]))
++            in_prop_events[kept++] = in_prop_events[i];
++    prop_event_n = kept;
+ }
+ static void forget_pickups(uint16_t from) {
+     if (!from) { pickup_n = 0; return; }
+@@ -380,6 +401,15 @@ static bool prop_source_current(const SstProp *prop, uint64_t now) {
+         sst_world_same_area(&source->scene, &prop->scene) && sst_world_same_area(&my_scene, &prop->scene) &&
+         !sst_world_boss_stage(prop->scene.stage);
+ }
++// THROW is a live stream (same gates as CARRY). DROP/BREAK and host-originated
++// REVOKE/PLACE/BREAK need only our own current area at drain.
++static bool prop_event_current(const SstProp *e, uint64_t now, bool arrival) {
++    if (e->phase == SST_PROP_THROW) return prop_source_current(e, now);
++    if (status != SST_ONLINE || !have_scene || !sst_world_same_area(&my_scene, &e->scene) ||
++        sst_world_boss_stage(e->scene.stage) || now < e->received_ms) return false;
++    if (!e->from || !arrival) return true;
++    return prop_source_current(e, now);
++}
+ 
+ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
+     Rd r = {body, n, 0, false};
+@@ -401,7 +431,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
              sst_debug_log(SST_DBG_NET,"invalid co-op welcome rejected");break;
          }
          my_id = get16(&r);
@@ -78,7 +125,7 @@ index de27398..6800690 100644
          forget_props(0); prop_rate_at = 0; prop_carries = prop_places = 0;
          forget_pickups(0);
          int count = get8(&r);
-@@ -476,7 +483,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
+@@ -476,7 +506,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
          uint16_t id=get16(&r);
          if(r.bad || r.o!=n || !id || id==my_id)break;
          SstPlayer *p = player(id, false);
@@ -87,7 +134,7 @@ index de27398..6800690 100644
              sst_debug_log(SST_DBG_PLAYER,"player %u left",p->id);sst_debug_enemies_clear(); }
          break;
      }
-@@ -517,6 +524,12 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
+@@ -517,6 +547,12 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
          }
          break;
      }
@@ -100,7 +147,7 @@ index de27398..6800690 100644
      case T_FLAG: {
          uint16_t from = get16(&r);
          Flag f = {.from = from};
-@@ -589,6 +602,28 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
+@@ -589,6 +625,28 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
          }
          break;
      }
@@ -129,23 +176,59 @@ index de27398..6800690 100644
      case T_PROP:
      case T_PROPS_ALL: {
          if (n < 2 || n > SST_PROP_WIRE_MAX + 2) break;
-@@ -828,8 +863,8 @@ out:
+@@ -612,6 +670,35 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
+         }
+         break;
+     }
++    case T_PROP_EVENT: {
++        if (n < 2 || n > SST_PROP_EVENT_WIRE_MAX + 2) break;
++        SstProp e;
++        if (!sst_prop_event_decode(body + 2, n - 2, &e)) break;
++        e.from = (uint16_t)(body[0] | (uint16_t)body[1] << 8);
++        // Sender0 is the host: only arbitration (REVOKE) and late-arrival snapshots.
++        if (e.from ? (e.phase == SST_PROP_REVOKE || e.phase == SST_PROP_PLACE)
++                   : (e.phase != SST_PROP_REVOKE && e.phase != SST_PROP_PLACE && e.phase != SST_PROP_BREAK)) break;
++        if (e.from == my_id && e.from) break;
++        SstPlayer *source = e.from ? player(e.from, false) : NULL;
++        e.presence_generation = source ? source->presence_generation : 0;
++        e.received_ms = packet_at;
++        if (!prop_event_current(&e, packet_at, true)) break;
++        int slot = prop_event_n;
++        for (int i = 0; i < prop_event_n; i++) {
++            const SstProp *q = &in_prop_events[i];
++            // A newer sample replaces a pending one of the same stream; host events coalesce per phase.
++            if (q->from == e.from && sst_prop_key_equal(&q->key, &e.key) &&
++                sst_world_same_area(&q->scene, &e.scene) && (e.from || q->phase == e.phase)) { slot = i; break; }
++        }
++        if (slot < prop_event_n) {
++            const SstProp *q = &in_prop_events[slot];
++            // Never let a later THROW sample overwrite a pending terminal DROP/BREAK.
++            if (e.from && (int32_t)(e.sequence - q->sequence) <= 0) break;
++            if (e.from && prop_event_settles(q) && !prop_event_settles(&e)) break;
++            in_prop_events[slot] = e;
++        } else if (slot < PROP_EVENT_QUEUE) in_prop_events[prop_event_n++] = e;
++        break;
++    }
+     case T_PICKUP: {
+         SstPickupCommit commit;
+         if (!sst_pickup_commit_decode(body, n, &commit)) break;
+@@ -828,8 +915,8 @@ out:
      sock = SST_INVALID_SOCKET;
      if (udp_sock!=SST_INVALID_SOCKET) sst_socket_close(udp_sock);
      udp_sock=SST_INVALID_SOCKET; udp_active=udp_offered=false; udp_clear_live();
 -    memset(players, 0, sizeof players);
 -    in_n = enemy_n = motion_n = chest_n = prop_n = 0; world_request = false;
 +    memset(players, 0, sizeof players); sst_rig_remote_reset(); // no LEAVE follows for these players
-+    in_n = enemy_n = motion_n = anim_n = chest_n = prop_n = 0; world_request = false;
++    in_n = enemy_n = motion_n = anim_n = chest_n = prop_n = prop_event_n = 0; world_request = false;
      forget_pickups(0);
      refresh_active = refresh_done = 0;
      memset(in_flag_slots, 0, sizeof in_flag_slots); recovery_needed = false;
-@@ -899,11 +934,11 @@ void sst_net_start(const SstConfig *c) {
+@@ -899,11 +986,11 @@ void sst_net_start(const SstConfig *c) {
      out_n = in_n = 0;
      memset(out_flag_slots, 0, sizeof out_flag_slots); memset(in_flag_slots, 0, sizeof in_flag_slots);
      recovery_needed = false; recovery_at = 0; queue_recoveries = 0;
 -    enemy_n = motion_n = chest_n = prop_n = 0; world_request = false;
-+    enemy_n = motion_n = anim_n = chest_n = prop_n = 0; world_request = false;
++    enemy_n = motion_n = anim_n = chest_n = prop_n = prop_event_n = 0; world_request = false;
      forget_pickups(0);
      prop_rate_at = 0; prop_carries = prop_places = 0;
      refresh_active = refresh_done = 0;
@@ -154,7 +237,7 @@ index de27398..6800690 100644
      failure=SST_FAIL_NONE;attempts=consecutive_failures=handshakes=0;retry_at=handshake_at=0;
      connect_timeout_ms=env_ms("SST_CONNECT_TIMEOUT_MS",5000);
      handshake_timeout_ms=env_ms("SST_HANDSHAKE_TIMEOUT_MS",10000);
-@@ -1015,6 +1050,16 @@ void sst_net_send_pose(const SstPose *p) {
+@@ -1015,6 +1102,16 @@ void sst_net_send_pose(const SstPose *p) {
      pthread_mutex_unlock(&mu);
  }
  
@@ -171,7 +254,7 @@ index de27398..6800690 100644
  void sst_net_send_flag(uint8_t kind, uint16_t index, uint8_t value) {
      pthread_mutex_lock(&mu);
      if (sock != SST_INVALID_SOCKET && status == SST_ONLINE) {
-@@ -1117,6 +1162,23 @@ void sst_net_poll_motion(SstMotionFn fn, void *user) {
+@@ -1117,6 +1214,23 @@ void sst_net_poll_motion(SstMotionFn fn, void *user) {
      pthread_mutex_unlock(&mu);
      if (fn) for (int i = 0; i < n; i++) fn(&batch[i], user);
  }
@@ -195,3 +278,45 @@ index de27398..6800690 100644
  void sst_net_send_prop(const SstProp *prop) {
      if (!sst_prop_valid(prop)) return;
      pthread_mutex_lock(&mu);
+@@ -1148,6 +1262,41 @@ void sst_net_poll_props(SstPropFn fn, void *user) {
+     pthread_mutex_unlock(&mu);
+     if (fn) for (int i = 0; i < count; i++) fn(&batch[i], user);
+ }
++bool sst_net_send_prop_event(const SstProp *event) {
++    if (!sst_prop_event_valid(event) || (event->phase != SST_PROP_THROW &&
++        event->phase != SST_PROP_BREAK && event->phase != SST_PROP_DROP)) return false;
++    bool queued = false;
++    pthread_mutex_lock(&mu);
++    uint64_t now = sst_now_ms();
++    if (now < prop_rate_at || now - prop_rate_at >= 1000) {
++        prop_rate_at = now; prop_carries = prop_places = 0;
++    }
++    // THROW shares the carry allowance; DROP/BREAK share the placement reserve.
++    bool flight = event->phase == SST_PROP_THROW;
++    unsigned *count = flight ? &prop_carries : &prop_places;
++    unsigned limit = flight ? 30 : 16;
++    size_t budget = flight ? 64 * 1024 : 128 * 1024;
++    if (status == SST_ONLINE && sock != SST_INVALID_SOCKET && have_scene &&
++        sst_world_same_area(&my_scene, &event->scene) && send_len < budget && *count < limit) {
++        Buf body = {0};
++        body.n = sst_prop_event_encode(event, body.b, sizeof body.b);
++        if (body.n) { size_t before = send_len; queue_frame(T_PROP_EVENT, &body); queued = send_len > before; }
++        if (queued) (*count)++;
++    }
++    pthread_mutex_unlock(&mu);
++    return queued;
++}
++void sst_net_poll_prop_events(SstPropFn fn, void *user) {
++    SstProp batch[PROP_EVENT_QUEUE];
++    int count = 0;
++    pthread_mutex_lock(&mu);
++    uint64_t now = sst_now_ms();
++    for (int i = 0; i < prop_event_n; i++)
++        if (prop_event_current(&in_prop_events[i], now, false)) batch[count++] = in_prop_events[i];
++    prop_event_n = 0;
++    pthread_mutex_unlock(&mu);
++    if (fn) for (int i = 0; i < count; i++) fn(&batch[i], user);
++}
+ bool sst_net_send_pickup(const SstPickup *pickup) {
+     if (!sst_pickup_valid(pickup)) return false;
+     bool queued = false;
