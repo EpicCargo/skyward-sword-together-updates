@@ -565,6 +565,7 @@ typedef struct {
     unsigned area_possible;    // areas the host may still consider ours (bit set), until the PONG barrier
     uint32_t scene_token;      // PING token sent right after the latest SCENE
     uint64_t skel_hold_until;  // skeletons resume a little after poses at a boundary
+    bool skel_force_valid;     // the previous send stored no body: the next one is a clean pair
     uint8_t rx[1 << 18];
     size_t rn;
     int others_area[65536 / 64]; // tiny map: id -> area (ids stay small in this test)
@@ -611,6 +612,8 @@ static void peer_skel(Peer *p) {
     unsigned tag[3]; skel_tag_of(p->area, p->slot, p->epoch, tag);
     uint8_t seg[2][SKEL_BUF], bad[SKEL_BUF]; size_t n[2];
     unsigned kind = srnd(100);
+    if (p->skel_force_valid) kind = 0; // faults never starve a live peer past the freshness window
+    p->skel_force_valid = kind >= 83 && !(kind >= 90 && kind < 92);
     uint32_t tick = p->tick;
     if (kind >= 86 && kind < 90) tick -= 1 + srnd(40);                 // stale / reordered tick
     if (kind >= 90 && kind < 92) tick -= 400 + srnd(5000);             // restarted counter

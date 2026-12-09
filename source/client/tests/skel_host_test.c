@@ -205,9 +205,10 @@ static void client_skel_yields_to_reliable(void) {
     for (uint64_t until = sst_now_ms() + 10000; sst_now_ms() < until; rounds++) {
         for (int k = 0; k < 256; k++) sst_net_send_skeleton(body, sizeof body);
         sleep_ms(20); // the network thread writes whatever the kernel still takes
+        if (sst_net_stats().queued_bytes < 16 * 1024 - sizeof body) continue;
+        sleep_ms(100); // settled only if it is still backed up afterwards
         if (sst_net_stats().queued_bytes >= 16 * 1024 - sizeof body) break;
     }
-    sleep_ms(100);
     uint64_t q0 = sst_net_stats().queued_bytes;
     fprintf(stderr, "  client queue backed up at %llu bytes after %u rounds\n", (unsigned long long)q0, rounds);
     CHECK(q0 >= 16 * 1024 - sizeof body - 5 && q0 < 16 * 1024 + sizeof body + 5);
