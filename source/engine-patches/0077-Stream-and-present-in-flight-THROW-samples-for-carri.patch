@@ -1,0 +1,98 @@
+From 9b3072afcbc811506e9b289a51568f83b408a94b Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 9 Dec 2026 14:18:01 -0500
+Subject: [PATCH] Stream and present in-flight THROW samples for carried
+ objects
+
+---
+ runtime/hle/sst_prop_bridge.h | 46 ++++++++++++++++++++++++++++++-----
+ 1 file changed, 40 insertions(+), 6 deletions(-)
+
+diff --git a/runtime/hle/sst_prop_bridge.h b/runtime/hle/sst_prop_bridge.h
+index efa083d..121aa57 100644
+--- a/runtime/hle/sst_prop_bridge.h
++++ b/runtime/hle/sst_prop_bridge.h
+@@ -6,7 +6,7 @@
+ #include "../sst/sst_remote.h"
+ 
+ typedef struct {
+-    uint64_t actor, sent_at, settle_until, admit_after;
++    uint64_t actor, sent_at, settle_until, admit_after, throw_until;
+     uint32_t instance, applied_sequence, applied_generation;
+     uint16_t applied_owner;
+     uint8_t applied_phase;
+@@ -375,8 +375,37 @@ static void prop_callback_context(void) {
+ }
+ 
+ static void prop_send(PropBinding *b, bool held, uint64_t now) {
+-    if (held) { b->remote_held = false; b->local_held = true; b->local_placed = false; b->settle_until = now + 1000; }
+-    else if (b->local_held) { b->local_held = false; b->local_placed = true; }
++    if (held) { b->remote_held = false; b->local_held = true; b->local_placed = false; b->settle_until = now + 1000; b->throw_until = 0; }
++    else if (b->local_held) { b->local_held = false; b->local_placed = true; b->throw_until = now + 2000; }
++    // In flight after a release (throw/roll): stream THROW samples at the carry cadence while the native
++    // velocity (actor+0x1e8, units per 30 Hz frame) says it is still moving; PLACE resumes once it settles.
++    if (!held && b->local_placed && now < b->throw_until) {
++        float v[3]; memcpy(v, (const void *)(uintptr_t)(b->actor + 0x1e8), sizeof v);
++        bool finite = isfinite(v[0]) && isfinite(v[1]) && isfinite(v[2]);
++        float speed = finite ? sqrtf(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]) : 0;
++        if (speed > 0.5f && speed < 500.0f) {
++            if (now - b->sent_at < 33u) return;
++            SstPropNativePose fly; SstLocal at = sst_game_read_local(&SST_LAYOUT_SSHD_100, sst_game_pose_tick());
++            if (!prop_local_matches(at) || !sst_prop_native_sample(b->actor, &fly)) return;
++            SstProp t = {.scene=at.scene, .key=b->key, .sequence=++props_bridge.sequence,
++                .pose_tick=at.pose.tick, .phase=SST_PROP_THROW, .yaw=at.pose.rot[1]};
++            memcpy(t.origin, at.pose.pos, sizeof t.origin);
++            memcpy(t.pos, fly.pos, sizeof t.pos); memcpy(t.rot, fly.rot, sizeof t.rot);
++            memcpy(t.matrix, fly.matrix, sizeof t.matrix);
++            for (unsigned i = 0; i < 3; i++) t.velocity[i] = v[i] * 30.0f;
++            if (!sst_prop_event_valid(&t)) return;
++            SstPropLocal *ledger = prop_ledger(), approved = *ledger;
++            if (!sst_prop_local_outgoing(ledger, &t)) { b->throw_until = 0; return; }
++            if (!sst_props_update(&props_bridge.state, sst_net_my_id(), props_bridge.generation, &t, now)) {
++                *ledger = approved; b->throw_until = 0; return;
++            }
++            b->sent_at = now;
++            sst_net_send_prop_event(&t);
++            if (ENV("SST_TRACE")) LOG("[sst-prop] throw id=%u seq=%u speed=%.1f\n", b->key.placed_id, t.sequence, speed);
++            return;
++        }
++        if (now + 1700 > b->throw_until && speed <= 0.5f) b->throw_until = 0; // settled after the impulse: PLACE takes over
++    }
+     if (!held && !b->local_placed) return;
+     if (now - b->sent_at < (held || now < b->settle_until ? 33u : 500u)) return;
+     // Fair, bounded final-placement announcements across all 32 bindings. The
+@@ -465,7 +494,12 @@ static bool prop_display_pose(const SstProp *p,SstPropNativePose *out) {
+ // so it is treated as absent, exactly as the legacy view did.
+ static bool prop_target(const SstPropKey *key, uint64_t now, SstProp *out) {
+     SstProp target;
+-    if (!sst_props_get_any(&props_bridge.state, key, now, &target) || target.phase == SST_PROP_THROW) return false;
++    if (!sst_props_get_any(&props_bridge.state, key, now, &target)) return false;
++    if (target.phase == SST_PROP_THROW) {  // in flight: present the extrapolated sample (no gravity between 30 Hz samples)
++        float at[3];
++        if (!sst_prop_flight_position(&target, now, 0.0f, at)) return false;
++        for (unsigned i = 0; i < 3; i++) { target.pos[i] = at[i]; target.matrix[4 * i + 3] = at[i]; }
++    }
+     *out = target; return true;
+ }
+ static bool prop_target_applied(const PropBinding *b, const SstProp *t) {
+@@ -560,7 +594,7 @@ static void prop_execute(Cpu *c, GuestFn original) {
+         }
+         have_target=prop_target(&b->key,sst_now_ms(),&target);
+         if (have_target &&
+-            target.from != sst_net_my_id() && (target.phase == SST_PROP_CARRY ||
++            target.from != sst_net_my_id() && (target.phase == SST_PROP_CARRY || target.phase == SST_PROP_THROW ||
+             !prop_target_applied(b, &target))) {
+             if(target.phase==SST_PROP_CARRY) {
+                 // Before the first remote lift, retain a real stationary native
+@@ -569,7 +603,7 @@ static void prop_execute(Cpu *c, GuestFn original) {
+                     candidate=prop_display_pose(&target,&pose);
+                     if(!candidate){pose=b->rest.pose;candidate=parked=true;}
+                 } else sst_prop_presentation_stats.carry_denied++;
+-            } else if(target.phase==SST_PROP_PLACE) {
++            } else if(target.phase==SST_PROP_PLACE || target.phase==SST_PROP_THROW) {
+                 if(passive)candidate=prop_display_pose(&target,&pose);
+             } else {
+                 // DROP (holder left the area) and BREAK carry the holder's last in-hand
+-- 
+2.43.0
+
