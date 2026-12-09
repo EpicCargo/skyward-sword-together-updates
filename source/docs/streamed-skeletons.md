@@ -47,8 +47,9 @@ The sender works on the render thread, so it does as little as the stream needs:
   that has not learned its model yet: it is still solved, on up to 8 frames, so a peer who
   joins later can be drawn at once.
 - Rendering runs at about 60 fps and pose ticks at 30 Hz. Each model is solved once per pose
-  tick; later render frames of that tick reuse the joints. A tick's packet therefore holds its
-  first render frame, not the newest. The `solve_reused` stat counts these reuses.
+  tick; later render frames of that tick reuse the joints and publish nothing. A tick's packet
+  therefore holds its first render frame (joints and model-only parts together), not the
+  newest. `solved` counts solver runs and `solve_reused` counts these reuses.
 - Everything in the solve that does not depend on the palette is built once at model load:
   the unknown joints, their bind-relative locals, the envelope slots that constrain them and
   the Cholesky factor of the normal equations, which never changes.

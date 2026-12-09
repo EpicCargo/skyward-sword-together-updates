@@ -437,6 +437,11 @@ static void finish_frame(void) {
     associate_frame();
     if (!(building.classes & (1u << SST_RIG_BODY))) return; // a frame without the body is not streamed
     if (!frame_peers) return; // solved only to learn mesh models: nobody to stream to
+    // Only the first render frame of a pose tick is streamed: later frames reuse its joints, and
+    // republishing them with this frame's model-only parts would mix two frames in one packet.
+    bool fresh_body = false;
+    for (unsigned i = 0; i < SST_RIG_MODELS; i++) if (model_classes[i] == SST_RIG_BODY && fresh_model[i]) fresh_body = true;
+    if (!fresh_body) return;
     uint8_t buffer[2][SST_RIG_SEGMENT_MAX];
     size_t n0 = sst_rig_encode(&building, 0, buffer[0], sizeof buffer[0]);
     size_t n1 = sst_rig_encode(&building, 1, buffer[1], sizeof buffer[1]);
@@ -520,7 +525,8 @@ void sst_rig_local_draw(uint16_t mesh, const SstPose *local, const float view[12
         if (building.classes & (1u << cls)) { if (solved_model[i]) info->model = (int8_t)i; return; }
         // Render frames repeat a pose tick (about 60 fps vs 30 Hz): the tick's first solve serves the rest.
         // A mesh still learning its model is solved from its own palette instead.
-        if (reuse[i].valid && reuse[i].tick == local->tick && reuse[i].generation == load_generation &&
+        // building.tick latches the tick of the frame's first draw, so all classes take the same path.
+        if (reuse[i].valid && reuse[i].tick == building.tick && reuse[i].generation == load_generation &&
             local_frame - reuse[i].frame <= REUSE_MAX_FRAMES && info->model >= 0) {
             memcpy(building.joints[cls], reuse[i].joints, sizeof reuse[i].joints);
             solved_model[i] = true;
@@ -541,7 +547,7 @@ void sst_rig_local_draw(uint16_t mesh, const SstPose *local, const float view[12
             continue; // e.g. hands models share a size with each other only
         }
         reuse[i].valid = true;
-        reuse[i].tick = local->tick;
+        reuse[i].tick = building.tick;
         reuse[i].generation = load_generation;
         reuse[i].frame = local_frame;
         memcpy(reuse[i].joints, building.joints[cls], sizeof reuse[i].joints);

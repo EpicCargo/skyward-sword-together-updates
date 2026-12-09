@@ -361,7 +361,7 @@ static bool same_bits(const void *a, const void *b, size_t n) { return !memcmp(a
 static void solver_equivalence(const SstSkelModel *m, const char *name, unsigned rounds) {
     static float palette[SST_RIG_PALETTE][12], a[SST_SKEL_MAX_JOINTS][12], b[SST_SKEL_MAX_JOINTS][12];
     static float rp[SST_MDL0_MAX_MATRICES][12], rn[SST_MDL0_MAX_MATRICES][12], fp[SST_MDL0_MAX_MATRICES][12], fn[SST_MDL0_MAX_MATRICES][12];
-    unsigned identical = 0, palettes_identical = 0, solved = 0, worst_case = 0;
+    unsigned identical = 0, palettes_identical = 0, solved = 0, worst_case = 0, overflow_checked = 0, overflow_rejected = 0;
     float worst = 0;
     CHECK(m->unknowns > 0 && m->solve_slots > 0 && m->factor_ok);
     for (unsigned r = 0; r < rounds; r++) {
@@ -377,16 +377,25 @@ static void solver_equivalence(const SstSkelModel *m, const char *name, unsigned
         if (oka) { solved++; if (ea > worst) worst = ea; }
         // Palette rebuild: decoded influences == MDL0 program interpreter, outputs and rejections.
         if (r % 5 == 4) { b[rnd() % m->model.nodes][0] += .5f; }                     // not rigid: both reject
-        if (r % 7 == 6) { b[rnd() % m->model.nodes][7] = 9.9e5f; worst_case++; }    // envelope overflow
+        if (r % 7 == 6) { // rigid joint whose world*inverse_bind leaves the 1e6 range: both reject
+            unsigned node = 0;
+            for (unsigned i = 0; i < m->model.nodes; i++) if (m->envelope_node[i] && fabsf(m->inverse[i][3]) > 1) node = i;
+            static const float id[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+            memcpy(b[node], id, sizeof id);
+            for (unsigned k = 0; k < 3; k++) b[node][4 * k + 3] = copysignf(1e6f, m->inverse[node][4 * k + 3]);
+            worst_case++;
+        }
         unsigned cap = r % 2 ? SST_RIG_PALETTE : SST_MDL0_MAX_MATRICES;
         memset(rp, 0x33, sizeof rp); memset(rn, 0x33, sizeof rn); memset(fp, 0x33, sizeof fp); memset(fn, 0x33, sizeof fn);
         bool pa = sst_mdl0_palettes(&m->model, (const float (*)[12])b, m->model.nodes, rp, rn, cap);
         bool pb = sst_skeleton_palettes(m, (const float (*)[12])b, fp, fn, cap);
         if (pa == pb && same_bits(rp, fp, sizeof rp) && same_bits(rn, fn, sizeof rn)) palettes_identical++;
+        if (r % 7 == 6 && r % 5 != 4 && oka) { overflow_checked++; if (!pa && !pb) overflow_rejected++; }
     }
     CHECK(identical == rounds);
     CHECK(palettes_identical == rounds);
     CHECK(solved > rounds / 2 && worst < 2.0f);
+    CHECK(overflow_checked > 0 && overflow_rejected == overflow_checked);
     // The combined solve+palettes call matches solve followed by a rebuild.
     CHECK(pose_palette(m, .4f, 1e-3f, palette));
     float e1, e2;
@@ -423,18 +432,23 @@ static void solver_costs(const SstSkelModel *m, const char *name) {
 }
 
 // ------------------------------------------------------------------ sender path (sst_rig_local_*)
-enum { BODY_MESH = 6, HEAD_MESH = 15, TICKS = 24 };
+enum { BODY_MESH = 6, HEAD_MESH = 15, SWORD_MESH = 30, TICKS = 24 };
 static const float view_identity[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
 static float tick_palette[TICKS][2][SST_RIG_PALETTE][12];
 
 // One render frame drawing the body and head (identity camera, actor at the origin: view == canonical).
-static void draw_frame(uint64_t frame, uint32_t tick, unsigned which) {
+static float sword[12] = {1, 0, 0, 3, 0, 1, 0, 40, 0, 0, 1, 2};
+// The head draw may carry a later tick than the body (the game thread advances it concurrently).
+static void draw_frame_ticks(uint64_t frame, uint32_t tick, uint32_t head_tick, unsigned which) {
     SstPose pose = {0};
     pose.tick = tick;
     sst_rig_local_frame(frame);
     sst_rig_local_draw(BODY_MESH, &pose, view_identity, view_identity, tick_palette[which][0], 368 * 48);
+    sst_rig_local_draw(SWORD_MESH, &pose, view_identity, sword, NULL, 0); // model-only part
+    pose.tick = head_tick;
     sst_rig_local_draw(HEAD_MESH, &pose, view_identity, view_identity, tick_palette[which][1], 24 * 48);
 }
+static void draw_frame(uint64_t frame, uint32_t tick, unsigned which) { draw_frame_ticks(frame, tick, tick, which); }
 static unsigned take_packets(uint8_t seg[2][SST_RIG_SEGMENT_MAX], size_t sizes[2]) { return sst_rig_local_packets(seg, sizes); }
 
 static void sender_path(void) {
@@ -456,7 +470,8 @@ static void sender_path(void) {
     take_packets(seg, sizes);
     CHECK(sst_rig_mesh_model(BODY_MESH) == sst_rig_model_index("pl_body") && sst_rig_mesh_model(HEAD_MESH) == sst_rig_model_index("pl_head"));
 
-    // Packets equal the reference solve of the same palette, and repeated frames of a tick reuse that solve.
+    // Packets equal the reference solve of the same palette. Repeated frames of a tick reuse that solve
+    // and publish nothing, so a packet never mixes joints and parts of two frames.
     unsigned exact = 0;
     SstRigStats before = sst_rig_stats();
     for (unsigned t = 0; t < TICKS; t++) {
@@ -464,36 +479,44 @@ static void sender_path(void) {
         draw_frame(frame++, tick, t);
         sst_rig_local_frame(frame++);
         unsigned n = take_packets(seg, sizes);
+        sword[3] += 1; // the part moves between the two render frames of the tick
         draw_frame(frame++, tick, t); // a second render frame of the same pose tick
         sst_rig_local_frame(frame++);
+        sword[3] -= 1;
         unsigned m = take_packets(again, again_sizes);
         static SstRigFrame want;
         memset(&want, 0, sizeof want);
         want.tick = tick;
         want.classes = (1u << SST_RIG_BODY) | (1u << SST_RIG_HEAD);
         want.joint_count[SST_RIG_BODY] = 35; want.joint_count[SST_RIG_HEAD] = 10;
+        want.part_count = 1; want.part_mesh[0] = SWORD_MESH; memcpy(want.part[0], sword, sizeof sword);
         float e;
         CHECK(ref_solve(body, (const float (*)[12])tick_palette[t][0], 368, want.joints[SST_RIG_BODY], &e));
         CHECK(ref_solve(head, (const float (*)[12])tick_palette[t][1], 24, want.joints[SST_RIG_HEAD], &e));
         uint8_t w[2][SST_RIG_SEGMENT_MAX];
         size_t w0 = sst_rig_encode(&want, 0, w[0], sizeof w[0]), w1 = sst_rig_encode(&want, 1, w[1], sizeof w[1]);
-        if (n == 2 && m == 2 && sizes[0] == w0 && sizes[1] == w1 && same_bits(seg[0], w[0], w0) && same_bits(seg[1], w[1], w1) &&
-            again_sizes[0] == w0 && again_sizes[1] == w1 && same_bits(again[0], w[0], w0) && same_bits(again[1], w[1], w1))
+        if (n == 2 && m == 0 && sizes[0] == w0 && sizes[1] == w1 && same_bits(seg[0], w[0], w0) && same_bits(seg[1], w[1], w1))
             exact++;
     }
     SstRigStats after = sst_rig_stats();
     CHECK(exact == TICKS);
     CHECK(after.solved - before.solved == 2u * TICKS);       // body + head, once per tick
     CHECK(after.solve_reused - before.solve_reused == 2u * TICKS);
-    CHECK(after.packets - before.packets == 2u * TICKS);
+    CHECK(after.packets - before.packets == TICKS);
 
-    // A different palette within the same tick keeps the tick's first solve (the packet is unchanged).
+    // A different palette within the same tick keeps the tick's first solve and publishes nothing new.
     draw_frame(frame++, 5000, 0);
     sst_rig_local_frame(frame++);
-    take_packets(seg, sizes);
+    CHECK(take_packets(seg, sizes) == 2);
+    before = sst_rig_stats();
     draw_frame(frame++, 5000, 1);
     sst_rig_local_frame(frame++);
-    CHECK(take_packets(again, again_sizes) == 2 && same_bits(seg[0], again[0], sizes[0]));
+    CHECK(take_packets(again, again_sizes) == 0);
+    // A head draw that already sees the next tick still follows the frame's first draw: both reuse.
+    draw_frame_ticks(frame++, 5000, 5001, 1);
+    sst_rig_local_frame(frame++);
+    after = sst_rig_stats();
+    CHECK(after.solved == before.solved && after.solve_reused - before.solve_reused == 4 && take_packets(again, again_sizes) == 0);
     // ... but never across a long gap of render frames, nor after a reload.
     before = sst_rig_stats();
     frame += 100;
