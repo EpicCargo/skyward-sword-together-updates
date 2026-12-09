@@ -1,0 +1,45 @@
+From e1929ddc47e3ba485b45eb65eff596bad2e4f848 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 9 Dec 2026 02:49:12 -0500
+Subject: [PATCH] Treat first-person and non-visible Link draws as no puppet
+ source
+
+---
+ runtime/nvn/vulkan/exec.c | 14 +++++++++++++-
+ 1 file changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/runtime/nvn/vulkan/exec.c b/runtime/nvn/vulkan/exec.c
+index 5fb804b..512bd4e 100644
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -3431,7 +3431,18 @@ static void draw_(CmdRec *r, bool indexed,SstOriginMarker origin) {
+             if (!forced && !fp) sst_rig_local_frame(frame);
+             if(!fp)sst_animation_source_frame(&local.scene,&local.pose,frame,!forced);
+             if(!forced && !fp)sst_animation_set_length(local.pose.anim_id,local.animation_length);
+-            if(!forced && !fp)sst_fp_save(avatar_mesh,r,indexed,&local);
++            // First person: the game keeps issuing Link draws that are not a visible body (depth-only or faded,
++            // camera at Link's head). Those are no source for remote puppets; the cached-draw fallback takes over.
++            bool own_fp = false;
++            {
++                float cv[12]; sst_camera_view(&camera, cv);
++                float eye[3];
++                for (unsigned i = 0; i < 3; i++) eye[i] = -(cv[i] * cv[3] + cv[4 + i] * cv[7] + cv[8 + i] * cv[11]);
++                float dx = eye[0] - local.pose.pos[0], dz = eye[2] - local.pose.pos[2];
++                own_fp = dx * dx + dz * dz < 80.0f * 80.0f;
++            }
++            bool visible_source = st.ds[0] && st.ds[1] && (st.channel_mask & 0xF) && !own_fp;
++            if(!forced && !fp && visible_source)sst_fp_save(avatar_mesh,r,indexed,&local);
+             if (sampled_frame != frame) {
+                 nremote = sst_remote_network_sample(&local.scene, remote, SST_MAX_PLAYERS);
+                 for (int peer = 0; peer < nremote; peer++) {
+@@ -3471,6 +3482,7 @@ static void draw_(CmdRec *r, bool indexed,SstOriginMarker origin) {
+                         SstAnimationPose animation;
+                         bool streamed = rig[peer].ready;
+                         if (fp && !streamed) continue; // the legacy cache needs a live local source
++                        if (!fp && !forced && !visible_source && streamed) continue; // fallback draws this peer instead
+                         const SstPose *placement = streamed ? &remote[peer].pose : &replay[peer].pose;
+                         if (!streamed) {
+                             uint16_t peer_mesh=sst_avatar_remote_pose_mesh(avatar_mesh,pose_mesh,remote[peer].pose.equip_flags);
+-- 
+2.43.0
+
