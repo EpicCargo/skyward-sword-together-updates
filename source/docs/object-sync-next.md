@@ -201,3 +201,8 @@ Each item names the evidence it still needs. None of them is assumed known.
   exists, so it is likely a bulk copy), so the poke can't simulate a throw. Scripted throw tests need
   the gesture source first. Throws by real players are unaffected; receivers present the release through the
   existing DROP/PLACE rest path until THROW presentation (hook 2) exists.
+- Live (patch 0072, recompiler site patch at main+0xa6be84): with throwpoke armed and tilt 1.00 the forced
+  swing check is never called while carrying, so the throw branch (main+0xa5ab10 -> 0xa5b174) is not
+  reached at all with scripted stick input. It is entered from main+0xa5a944/0xa5a974 after a vtable+0x158
+  check (main+0xa5a934) whose input condition is still unknown. Next: trace which input makes vtable+0x158
+  return 0 while carrying, or confirm the throw input in a human playtest and record it here.
