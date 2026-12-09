@@ -253,3 +253,7 @@ Each item names the evidence it still needs. None of them is assumed known.
 - The hall's three BigTubo (layer 0: (2568,-4631), (2664,-4654), (3011,-3470)) sit beyond a wall at z ~ -3300.
   Test placement sweeps stop there from every approach tried, so big-pot carry needs a playtest or a
   reachable big pot elsewhere. Small pots, throws, breaks and quest-barrel exclusion are verified.
+- Skyloft (F000 r0) has syncable normal barrels (p1=fffffff0) at (8765,-3717,-4833) and nearby, below the
+  main island. The nearest same-level entrance (42, warp 1102) is a sky-fall arrival (action 20), so the
+  harness can't reach them yet. Syncable barrel carry stays covered by the fixtures only, and live big pot
+  and normal barrel carry need a reachable location or a playtest.
