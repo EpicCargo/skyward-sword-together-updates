@@ -4,17 +4,17 @@
  "harness": "build/coop-skel59-20261208/run-windows-pair.py (state machine, per-step checks)",
  "runtime": {
   "engine_patches": 63,
-  "ci_artifact": "windows-runtime-46efc9df2bc48b5d651bc6e109f98b7e5afcb33d"
+  "ci_artifact": "windows-runtime-71576ecf92019d7c014504344f03454310c05e09"
  },
  "verified_live": {
   "remote_walk_idle": "guest sees host walking and idle from streamed skeletons; no head nod across six idle frames (100-frame spacing)",
   "first_person": "guest in first person (action 104) sees host fully textured and lit; 576 replay frames, 8640 puppet draws, 0 format skips",
   "cold_carry": "guest that never carried anything sees host lift a small hall pot with both arms and carry it overhead while walking; guest props received=292 carried=821 placed=46",
   "enemy_motion_single_owner": "Bokoblin area F400 (dest 5599): both clients elect host as motion owner (owner_changes<=1); guest received 1615 MOTION and applied 11085 actor updates, 0 rejected; peer pose age 16-172 ms; ~45-50 fps on both clients",
-  "enemy_anim_bridge_live": "SST_ENEMY_ANIM=1 on both: owner sent animation state, follower accepted 855 records (5 rejected), all 80 reads within tolerance (keep=80, enemies idle) so no setFrame writes were needed; no fps loss"
+  "enemy_anim_bridge_live": "SST_ENEMY_ANIM=1 on both: owner sent animation state, follower accepted 855 records (5 rejected), all 80 reads within tolerance (keep=80, enemies idle) so no setFrame writes were needed; no fps loss",
+  "sword_swing": "guest flicks the right stick outside the Lower East Door (button-only mode via the emulated Pro Controller); guest action 109 (attack) for ~250 frames; host sees the guest's avatar draw the sword and slash horizontally with the blade out; guest skeleton solve_failed=0 after accepting body residuals up to 16 (swings scale bones and fit at 4-12 units; the old 2.0 limit dropped them and froze peers on idle)"
  },
  "not_yet_verified": [
-  "sword swings (no test save past the Practice Sword loads in the harness yet)",
   "enemy animation correction under combat (setFrame writes were not exercised: enemies stayed idle)",
   "hand shapes beyond the viewer's current shapes",
   "throws, large pots, barrels, contention (client logic only)",

@@ -91,3 +91,12 @@ peers attached. The cache is dropped on any stage/room/layer or player-instance 
   viewer's current shape on the same side at the remote's hand transform.
 - The remote's sword uses the viewer's own sword meshes.
 - Enemy animation is unchanged by this feature.
+
+## Solve acceptance (2026-12-09)
+
+The sender keeps a rigid least-squares solve only if its rebuilt palette matches the game's palette
+within a residual limit. Sword swings scale and stretch body bones, so those frames fit at about 4 to 12
+units. The body class accepts residuals up to `SST_RIG_SOLVE_MAX_ERROR` (16). Hand models share palette
+sizes, so they keep the strict 2.0 limit that picks the right model. With the old 2.0 body limit, the
+swinger stopped streaming during attacks and peers saw it standing idle. `SST_TRACE=1` logs
+`[sst-rig] solve-fail model= class= count= error=` (rate limited) when a solve is still rejected.
