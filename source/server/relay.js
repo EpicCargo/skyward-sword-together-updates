@@ -373,7 +373,7 @@ function createRelay({ log = () => {} } = {}) {
         break;
       case T.SKEL: // optional streamed skeleton segment, opaque; same area, dropped under backpressure
         if (body.length < 7 || body.length > 510 || !p.pose) break;
-        for (const o of others(p)) if (sameArea(o.scene, p.scene) && o.sock.writableLength < 32768) send(o, forwarded(T.SKEL, p, body));
+        for (const o of others(p)) if (sameArea(o.scene, p.scene) && o.sock.writableLength < 6144) send(o, forwarded(T.SKEL, p, body));
         break;
       case T.FLAG: {
         const kind = r.u8(), index = r.u16(), value = r.u8();
@@ -472,7 +472,7 @@ function createRelay({ log = () => {} } = {}) {
           : frameAt !== 0 || length !== 0 || speed !== 0) break;
         if (others(p).some(o => o.team === p.team && o.id < p.id && sameArea(o.scene, area) && motionEligible(o))) break;
         // Host parity: dropped once the receiver's backlog reaches TX_MAX / 2 (64 KiB).
-        for (const o of others(p)) if (o.team === p.team && sameArea(o.scene, area) && o.sock.writableLength < 65536)
+        for (const o of others(p)) if (o.team === p.team && sameArea(o.scene, area) && o.sock.writableLength < 8192)
           send(o, forwarded(T.ANIM, p, body));
         break;
       }

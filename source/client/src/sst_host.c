@@ -161,8 +161,8 @@ static void forward(Host *h, Peer *from, unsigned type, const uint8_t *body, siz
         if (to == from || !to->id || to->fd == SST_INVALID_SOCKET)
             continue;
         if (type == MOTION && to->tx_n >= TX_MAX / 2 && !udp_live(to,sst_now_ms())) continue;
-        if (type == SKEL && to->tx_n >= TX_MAX / 4) continue; // replaceable; never delays reliable frames
-        if (type == ANIM && to->tx_n >= TX_MAX / 2) continue;  // refreshed by the owner; droppable
+        if (type == SKEL && to->tx_n >= 6 * 1024) continue; // replaceable: never let skeletons build a standing queue
+        if (type == ANIM && to->tx_n >= 8 * 1024) continue;  // refreshed by the owner; droppable
         if (type == ANIM && strcmp(to->team, from->team)) continue;
         if ((type == POSE || type == SKEL || type == ANIM || type == ENEMY || type == MOTION || type == PROP || type == PROPS_ALL ||
              type == PROP_EVENT) && (strcmp(to->scene.stage, from->scene.stage) ||

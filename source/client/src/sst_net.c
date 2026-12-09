@@ -1132,7 +1132,7 @@ void sst_net_send_pose(const SstPose *p) {
 void sst_net_send_skeleton(const uint8_t *body, size_t count) {
     if (!body || !count || count > SST_RIG_SEGMENT_MAX) return;
     pthread_mutex_lock(&mu);
-    if (sock != SST_INVALID_SOCKET && status == SST_ONLINE && send_len < 16 * 1024)
+    if (sock != SST_INVALID_SOCKET && status == SST_ONLINE && send_len < 4 * 1024)
         queue_bytes(T_SKEL, body, count);
     pthread_mutex_unlock(&mu);
 }
@@ -1245,7 +1245,7 @@ void sst_net_send_anim(const SstEnemyAnim *a) {
     if (!n) return;
     pthread_mutex_lock(&mu);
     // TCP only (state changes should arrive in order); dropped under backpressure.
-    if (status == SST_ONLINE && sock != SST_INVALID_SOCKET && send_len < 32 * 1024)
+    if (status == SST_ONLINE && sock != SST_INVALID_SOCKET && send_len < 8 * 1024)
         queue_bytes(T_ANIM, body, n);
     pthread_mutex_unlock(&mu);
 }
@@ -1372,9 +1372,9 @@ uint16_t sst_net_motion_owner(const SstScene *scene, bool eligible) {
     static uint64_t traced;
     if (getenv("SST_TRACE") && now_ms - traced >= 2000) {
         traced = now_ms;
-        fprintf(stderr, "[sst-motion-elect] me=%u eligible=%d owner=%u team='%s' area=%s/%u/%u udp_active=%d my_epoch=%u rx=%u drop mine=%u peer=%u epoch=%u area=%u\n",
+        fprintf(stderr, "[sst-motion-elect] me=%u eligible=%d owner=%u team='%s' area=%s/%u/%u udp_active=%d send_len=%zu my_epoch=%u rx=%u drop mine=%u peer=%u epoch=%u area=%u\n",
                 my_id, eligible, owner, cfg.team, scene ? scene->stage : "-", scene ? scene->room : 0, scene ? scene->layer : 0,
-                udp_active, udp_scene, udp_received, udp_drop_mine, udp_drop_peer, udp_drop_epoch, udp_drop_area);
+                udp_active, send_len, udp_scene, udp_received, udp_drop_mine, udp_drop_peer, udp_drop_epoch, udp_drop_area);
         for (int i = 0; i < SST_MAX_PLAYERS; i++) {
             const SstPlayer *q = &players[i];
             if (!q->active || !q->id || q->id == my_id) continue;
