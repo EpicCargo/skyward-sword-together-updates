@@ -1,8 +1,17 @@
 // Seeded session-lifecycle soak: the real embedded host, the real network client (through a
 // fault-injecting loopback proxy) and three raw protocol peers, driven through disconnects,
 // same/new-ID reconnects, scene changes, death/reload, idle, host restarts, tick wraparound
-// and malformed frames in both directions. A deterministic pure-logic fuzz of the remote
-// playout path runs first. Loopback only; no game, assets or saves.
+// and malformed frames in both directions, cutscenes, consumer stalls with queue overflow,
+// slow readers and carried props. A deterministic pure-logic fuzz of the remote playout path
+// runs first. Loopback only (POSIX sockets; not in the Windows network test list); no game,
+// assets or saves.
+//
+// The event schedule is seeded, but real sockets, threads and clocks make the interleaving
+// vary between runs; invariants only judge outcomes outside short settling windows.
+// Invariants: no cross-area or cross-presence pose/display/prop carry-over, departed peers
+// vanish, presence generations advance, own-client and same-session IDs survive reconnects,
+// reconnects succeed once the host is reachable, the client never stops as FAILED, motion
+// ownership matches ground truth, cached progress converges, queues and heap stay bounded.
 //
 //   lifecycle_soak_test [--seed N] [--seconds N] [--udp] [--quiet]
 // --udp connects the client directly with UDP movement enabled (no proxy faults); raw peers
@@ -12,6 +21,7 @@
 #include "../src/sst_pose_buffer.h"
 #include "../src/sst_remote.h"
 #include "../src/sst_enemy_motion.h"
+#include "../src/sst_props.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -322,9 +332,9 @@ typedef struct {
     uint8_t session[16];
     uint16_t id;
     uint32_t epoch, tick;
-    bool dead, cutscene;
-    uint32_t motion_seq;
-    uint64_t rejoin_at, idle_until, boundary_at, offline_at;
+    bool dead, cutscene, tainted; // tainted: the host may discard this connection's later frames
+    uint32_t motion_seq, prop_seq, enemy_seq;
+    uint64_t rejoin_at, idle_until, boundary_at, offline_at, dead_until, slow_until;
     unsigned host_gen;
     uint16_t last_id;
     uint8_t rx[1 << 18];
@@ -333,6 +343,14 @@ typedef struct {
 } Peer;
 static Peer peers[PEERS];
 static uint32_t next_epoch = 1;
+enum { STORY_FLAGS = 1202, SCENE_FLAGS = 2800, FLAG_UNIVERSE = STORY_FLAGS + SCENE_FLAGS };
+static uint8_t flag_cached[FLAG_UNIVERSE], flag_delivered[FLAG_UNIVERSE]; // current host session
+static int flag_slot(unsigned kind, unsigned index) {
+    if (kind == 0 && index < STORY_FLAGS) return (int)index;
+    if (kind == 2 && index < SCENE_FLAGS) return STORY_FLAGS + (int)index;
+    return -1;
+}
+static unsigned long recoveries_seen, props_checked, props_live;
 
 static void frame_out(int fd, uint8_t type, const uint8_t *body, size_t n) {
     uint8_t b[700]; uint32_t len = (uint32_t)n + 1;
@@ -367,6 +385,39 @@ static void peer_motion(Peer *p) {
     float pos[3] = {(float)p->slot, 0, 0}, vel[3] = {0}; int16_t rot[3] = {0};
     memcpy(b + n, pos, 12); n += 12; memcpy(b + n, rot, 6); n += 6; memcpy(b + n, vel, 12); n += 12;
     frame_out(p->fd, 0x31, b, n);
+}
+static SstPropKey peer_key(int slot, int area) {
+    return (SstPropKey){.placed_id = (uint16_t)(20 + slot), .profile = SST_PROP_PROFILE, .params = 0xfffffff0,
+                        .room = areas[area].room, .layer = areas[area].layer};
+}
+// A carried vase; origin encodes (slot, epoch) so carry-over across presences is visible.
+static void peer_prop(Peer *p) {
+    float x = (float)p->slot, y = (float)p->epoch;
+    SstProp pr = {.scene = areas[p->area], .key = peer_key(p->slot, p->area), .sequence = ++p->prop_seq,
+                  .pose_tick = p->tick, .phase = SST_PROP_CARRY, .origin = {x, y, 0}, .pos = {x, y + 100, 0},
+                  .matrix = {1, 0, 0, x, 0, 1, 0, y + 100, 0, 0, 1, 0}};
+    uint8_t b[SST_PROP_WIRE_MAX]; size_t n = sst_prop_encode(&pr, b, sizeof b);
+    if (n) frame_out(p->fd, 0x34, b, n);
+}
+static void peer_enemies(Peer *p, unsigned count) {
+    for (unsigned i = 0; i < count; i++) {
+        uint8_t b[64]; size_t n = put_s(b, areas[p->area].stage);
+        b[n++] = areas[p->area].room; b[n++] = areas[p->area].layer;
+        uint64_t key = sst_world_enemy_key(0x17e, (uint16_t)(1 + rnd(64)), 0); memcpy(b + n, &key, 8); n += 8;
+        uint32_t seq = ++p->enemy_seq; memcpy(b + n, &seq, 4); n += 4;
+        uint16_t profile = 0x17e, damage = 1, health = (uint16_t)(1 + rnd(20));
+        memcpy(b + n, &profile, 2); n += 2; memcpy(b + n, &damage, 2); n += 2; memcpy(b + n, &health, 2); n += 2;
+        b[n++] = 0;
+        frame_out(p->fd, 0x30, b, n);
+    }
+}
+static void peer_flags(Peer *p, unsigned count) {
+    for (unsigned i = 0; i < count; i++) {
+        uint8_t kind = rnd(3) ? 2 : 0;
+        uint16_t index = (uint16_t)rnd(kind ? SCENE_FLAGS : STORY_FLAGS);
+        uint8_t b[4] = {kind, (uint8_t)index, (uint8_t)(index >> 8), 1};
+        frame_out(p->fd, 0x20, b, 4);
+    }
 }
 static void peer_drop(Peer *p, const char *why) {
     if (p->fd >= 0) close(p->fd);
@@ -408,6 +459,10 @@ static void peer_read(Peer *p) {
                        "host forwarded player %u pose from area %d after its SCENE to area %d",
                        from, area, p->others_area[from] - 1);
         }
+        if (type == 0x20 && n == 6 && b[5]) {
+            int slot = flag_slot(b[2], (unsigned)(b[3] | b[4] << 8));
+            if (slot >= 0) flag_cached[slot] = 1;
+        }
         if (type == 0x03 && n >= 2) {
             uint16_t from = (uint16_t)(b[0] | b[1] << 8);
             if (from < sizeof p->others_area / sizeof *p->others_area) p->others_area[from] = 0;
@@ -418,6 +473,7 @@ static void peer_read(Peer *p) {
 }
 static bool peer_join(Peer *p, bool new_identity) {
     p->fd = socket(AF_INET, SOCK_STREAM, 0);
+    int small = 16384; setsockopt(p->fd, SOL_SOCKET, SO_RCVBUF, &small, sizeof small);
     struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(host_port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
     if (connect(p->fd, (void *)&a, sizeof a)) { close(p->fd); p->fd = -1; p->rejoin_at = sst_now_ms() + 300; return false; }
     int one = 1; setsockopt(p->fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
@@ -433,7 +489,9 @@ static bool peer_join(Peer *p, bool new_identity) {
     uint64_t deadline = sst_now_ms() + 2000;
     while (!p->online && p->fd >= 0 && sst_now_ms() < deadline) { peer_read(p); usleep(1000); }
     if (!p->online) { if (p->fd >= 0) peer_drop(p, "no welcome"); return false; }
-    p->dead = false; p->cutscene = false; p->motion_seq = rnd(2) ? 0 : UINT32_MAX - 5;
+    p->dead = false; p->cutscene = false; p->tainted = false; p->dead_until = p->slow_until = 0;
+    p->motion_seq = rnd(2) ? 0 : UINT32_MAX - 5;
+    p->prop_seq = rnd(2) ? 0 : UINT32_MAX - 3;
     p->tick = rnd(4) ? p->tick : UINT32_MAX - rnd(200); // restart near the wrap, or continue
     peer_scene(p); peer_pose(p);
     p->idle_until = 0;
@@ -446,14 +504,16 @@ static SstConfig local_config;
 static int local_area;
 static uint32_t local_tick, local_epoch;
 static bool local_dead, local_cutscene;
+static uint64_t local_dead_until, stall_until;
 static uint64_t local_stable_at; // last local transition/connection change
 static uint16_t local_expect_id; // nonzero: expected ID after the next reconnect
-static uint64_t local_reconnect_deadline;
+static uint64_t local_reconnect_deadline; // after losing an ONLINE connection: first backoff plus slack
+static bool attempts_armed; static unsigned attempts_base; // host became reachable during backoff
 static uint32_t last_generation;
 static bool host_up;
 static uint64_t host_restart_at;
 static unsigned host_generation;
-static unsigned events[16];
+static unsigned events[18];
 static unsigned udp_received_total;
 static unsigned long checked_poses, checked_displays, checked_live, handshakes_seen;
 
@@ -476,7 +536,8 @@ static int expected_owner(uint64_t now) {
     uint16_t owner = local_cutscene || local_dead ? 0 : sst_net_my_id();
     for (int k = 0; k < PEERS; k++) {
         Peer *p = &peers[k];
-        if (now - p->boundary_at < 1500 || now < p->idle_until + 1700 || now - p->offline_at < 1000) return -1;
+        if (now - p->boundary_at < 1500 || now < p->idle_until + 1700 || now - p->offline_at < 1000 ||
+            (p->online && p->tainted)) return -1;
         if (p->online && p->area == local_area && !p->cutscene && !p->dead && (!owner || p->id < owner)) owner = p->id;
     }
     return owner;
@@ -484,12 +545,54 @@ static int expected_owner(uint64_t now) {
 static int owner_now = -1;
 static void motion_seen(const SstEnemyMotion *m, void *user) {
     (void)user;
-    if (owner_now < 0) return;
+    // Samples queued during a consumer stall predate this stable window; the bridge ages them out.
+    if (owner_now < 0 || sst_now_ms() - m->received_ms > 200) return;
     motion_from_owner++;
     EXPECT(m->from == owner_now, "client received enemy movement from %u while %d owns the area", m->from, owner_now);
 }
 typedef struct { bool seen; uint32_t generation; SstScene scene; uint32_t tick; } Seen;
 static Seen seen_players[65536];
+static SstPropState prop_state;
+static void prop_arrived(const SstProp *p, void *user) {
+    (void)user; sst_props_update(&prop_state, p->from, p->presence_generation, p, sst_now_ms());
+}
+// The bridge binds the current-area roster each tick; a prop target must never outlive the
+// presence (JOIN, SCENE, LEAVE, reconnect) that sent it.
+static void check_props(const SstPlayer *ps, int n, uint64_t now) {
+    if (sst_net_status(NULL, 0) != SST_ONLINE) { sst_props_reset(&prop_state); return; }
+    sst_props_begin(&prop_state, &areas[local_area], local_epoch);
+    SstPropPresence roster[SST_MAX_PLAYERS + 1]; size_t count = 0;
+    roster[count++] = (SstPropPresence){sst_net_my_id(), sst_net_generation()};
+    for (int i = 0; i < n && count <= SST_MAX_PLAYERS; i++)
+        if (area_index(&ps[i].scene) == local_area) roster[count++] = (SstPropPresence){ps[i].id, ps[i].presence_generation};
+    if (roster[0].id && count <= SST_MAX_PLAYERS) sst_props_roster(&prop_state, roster, count);
+    if (now >= stall_until) sst_net_poll_props(prop_arrived, NULL);
+    for (int k = 0; k < PEERS; k++) {
+        SstPropKey key = peer_key(k, local_area); SstProp out;
+        Peer *src = &peers[k];
+        if (!sst_props_get(&prop_state, &key, now, &out)) {
+            if (src->online && src->area == local_area && !src->cutscene && !src->dead && !src->tainted &&
+                now - src->boundary_at > 1500 && now > src->idle_until + 1500 && now - local_stable_at > 1500 &&
+                now >= stall_until + 500) {
+                props_live++;
+                violation("stable peer %d carry not reproduced", k);
+                src->boundary_at = now;
+            }
+            continue;
+        }
+        props_checked++;
+        const SstPlayer *owner = NULL;
+        for (int i = 0; i < n; i++) if (ps[i].id == out.from) owner = &ps[i];
+        EXPECT(owner && owner->presence_generation == out.presence_generation && area_index(&owner->scene) == local_area,
+               "carry from %u (presence %u) outlived its presence", out.from, out.presence_generation);
+        EXPECT((int)out.origin[0] == k, "prop key %d replays slot %d", k, (int)out.origin[0]);
+        int area, slot; uint32_t epoch;
+        if (owner && owner->has_pose && decode(&owner->pose, &area, &slot, &epoch))
+            EXPECT(epoch == (uint32_t)out.origin[1], "carry from epoch %u shown for presence epoch %u",
+                   (uint32_t)out.origin[1], epoch);
+        EXPECT(src->online || now - src->offline_at < 2000, "departed peer %d carry still replayed", k);
+    }
+}
 static void check_client(uint64_t frame) {
     uint64_t now = sst_now_ms();
     SstStatus status = sst_net_status(NULL, 0);
@@ -508,10 +611,21 @@ static void check_client(uint64_t frame) {
             EXPECT(id == local_expect_id, "own-client reconnect with the same session changed ID %u -> %u", local_expect_id, id);
             local_expect_id = 0;
         }
-        local_reconnect_deadline = 0;
+        local_reconnect_deadline = 0; attempts_armed = false;
         handshakes_seen++;
         note("client handshake %u as id %u", generation, id);
     }
+    if (attempts_armed && status != SST_ONLINE) {
+        // Backoff may legitimately escalate across failed connects while the host was down, but
+        // once the host is reachable, the next attempts must succeed.
+        SstNetDiag d = sst_net_diag();
+        if (d.attempts > attempts_base + 2) {
+            violation("client made %u connect attempts after the host became reachable without joining (%s)",
+                      d.attempts - attempts_base, d.last_error);
+            attempts_armed = false;
+        }
+    }
+    if (status == SST_ONLINE) attempts_armed = false;
     if (local_reconnect_deadline && status != SST_ONLINE && now > local_reconnect_deadline) {
         SstNetDiag d = sst_net_diag();
         violation("client still offline %llu ms after the host became reachable (phase %s, retry in %llu ms)",
@@ -550,6 +664,10 @@ static void check_client(uint64_t frame) {
             }
         }
     }
+    check_props(ps, n, now);
+    static unsigned recoveries_this_connection;
+    if (stats.queue_recoveries > recoveries_this_connection) recoveries_seen += stats.queue_recoveries - recoveries_this_connection;
+    recoveries_this_connection = stats.queue_recoveries;
     owner_now = expected_owner(now);
     if (owner_now >= 0) {
         checked_owner++;
@@ -577,7 +695,8 @@ static void check_client(uint64_t frame) {
     if (status == SST_ONLINE && now - local_stable_at > 1500)
         for (int k = 0; k < PEERS; k++) {
             Peer *src = &peers[k];
-            if (!src->online || src->area != local_area || now - src->boundary_at < 1500 || now < src->idle_until + 1500)
+            if (!src->online || src->tainted || src->area != local_area || now - src->boundary_at < 1500 ||
+                now < src->idle_until + 1500)
                 continue;
             bool found = false;
             checked_live++;
@@ -595,9 +714,10 @@ static void check_client(uint64_t frame) {
 }
 
 // ---------------------------------------------------------------- malformed traffic
-static void malformed_to_host(Peer *p) {
+static bool malformed_to_host(Peer *p) {
     uint8_t b[600] = {0};
-    switch (rnd(8)) {
+    unsigned choice = rnd(8);
+    switch (choice) {
     case 0: { uint32_t bad = 0; send_all(p->fd, &bad, 4); break; }                 // zero length
     case 1: { uint32_t bad = 70000; send_all(p->fd, &bad, 4); break; }             // oversized
     case 2: frame_out(p->fd, 0x11, b, 20); break;                                  // short POSE
@@ -607,6 +727,7 @@ static void malformed_to_host(Peer *p) {
     case 6: frame_out(p->fd, 0x01, b, 2); break;                                    // repeated HELLO (ignored)
     default: frame_out(p->fd, 0x7e, b, 9); break;                                   // unknown type (ignored)
     }
+    return choice < 6; // the host closes the sender
 }
 static void malformed_to_client(void) {
     uint8_t b[600] = {0};
@@ -629,7 +750,9 @@ static void malformed_to_client(void) {
 
 // ---------------------------------------------------------------- main soak
 static void drain_flag(uint8_t kind, uint16_t index, uint8_t value, uint16_t from, void *user) {
-    (void)kind; (void)index; (void)value; (void)from; (void)user;
+    (void)from; (void)user;
+    int slot = flag_slot(kind, index);
+    if (slot >= 0 && value) flag_delivered[slot] = 1;
 }
 static void drain_enemy(const SstEnemyEvent *e, void *user) { (void)e; (void)user; }
 static void host_start(void) {
@@ -637,6 +760,7 @@ static void host_start(void) {
     for (int attempt = 0; attempt < 50; attempt++) {
         if (sst_host_start(host_port, "coop", why, sizeof why)) {
             host_port = sst_host_port(); host_up = true; host_generation++;
+            memset(flag_cached, 0, sizeof flag_cached); memset(flag_delivered, 0, sizeof flag_delivered);
             return;
         }
         usleep(100000);
@@ -667,12 +791,20 @@ static void soak(unsigned seconds) {
         if (!host_up && now >= host_restart_at) {
             host_start();
             note("host restarted (session %u)", host_generation);
-            local_reconnect_deadline = now + 3000; // first backoff (1 s) plus handshake slack
+            attempts_armed = sst_net_status(NULL, 0) != SST_ONLINE; attempts_base = sst_net_diag().attempts;
             for (int i = 0; i < PEERS; i++) peers[i].rejoin_at = now + rnd(500);
         }
         for (int i = 0; i < PEERS; i++) {
             Peer *p = &peers[i];
-            if (p->fd >= 0) peer_read(p);
+            if (p->fd >= 0 && now >= p->slow_until) peer_read(p);
+            if (p->online && p->slow_until && now >= p->slow_until + 1000) {
+                p->slow_until = 0; p->tainted = false; p->boundary_at = now;
+                note("peer %d kept by the host after its stall", p->slot);
+            }
+            if (p->online && p->dead && now >= p->dead_until) {                // reload after death
+                p->dead = false; peer_scene(p); peer_pose(p);
+                note("peer %d reloaded after death", p->slot);
+            }
             if (!p->online && host_up && p->fd < 0 && now >= p->rejoin_at) {
                 uint16_t old = p->id;
                 bool fresh = !rnd(3);
@@ -682,30 +814,35 @@ static void soak(unsigned seconds) {
             }
             if (p->online && p->fd >= 0 && now >= p->idle_until && frame % 3 == (unsigned)i % 3) peer_pose(p);
             if (p->online && p->fd >= 0 && now >= p->idle_until && frame % 10 == (unsigned)i) peer_motion(p);
+            if (p->online && p->fd >= 0 && now >= p->idle_until && !p->dead && !p->cutscene && frame % 10 == (unsigned)i + 4)
+                peer_prop(p);
+        }
+        if (local_dead && now >= local_dead_until) {
+            local_dead = false; local_scene(); note("local reloaded after death");
         }
         if (sst_net_status(NULL, 0) == SST_ONLINE && frame % 3 == 0) local_pose();
         owner_now = expected_owner(now);
-        // Drain consumer queues as the game bridge would.
-        sst_net_poll_flags(drain_flag, NULL);
-        sst_net_poll_enemies(drain_enemy, NULL);
-        sst_net_poll_motion(motion_seen, NULL);
-        sst_net_poll_props(NULL, NULL);
-        sst_net_poll_pickups(NULL, NULL);
-        sst_net_poll_chests(NULL, NULL);
-        sst_net_take_world_request();
+        // Drain consumer queues as the game bridge would, except while a native menu/load stalls it.
+        if (now >= stall_until) {
+            sst_net_poll_flags(drain_flag, NULL);
+            sst_net_poll_enemies(drain_enemy, NULL);
+            sst_net_poll_motion(motion_seen, NULL);
+            sst_net_poll_pickups(NULL, NULL);
+            sst_net_poll_chests(NULL, NULL);
+            sst_net_take_world_request();
+        }
         check_client(frame);
 
-        bool calm = (now - t_start) % 9000 >= 5500;
+        bool calm = (now - t_start) % 9000 >= 5500 || now + 8000 > end;
         if (!calm && frame % 40 == 0) {
             Peer *p = &peers[rnd(PEERS)];
             unsigned kind = rnd(100);
             if (kind < 18 && p->online) {                                  // peer area change / same-area reload
                 events[0]++; p->area = rnd(3) ? pick_area() : p->area; peer_scene(p); peer_pose(p);
                 note("peer %d -> area %d epoch %u", p->slot, p->area, p->epoch);
-            } else if (kind < 24 && p->online) {                           // death then reload
-                events[1]++; p->dead = true; peer_pose(p);
+            } else if (kind < 24 && p->online && !p->dead) {               // death, game over, reload
+                events[1]++; p->dead = true; p->dead_until = now + 800 + rnd(1500); p->boundary_at = now; peer_pose(p);
                 note("peer %d died", p->slot);
-                p->dead = false; peer_scene(p); peer_pose(p);
             } else if (kind < 32 && p->online) {                           // unplanned disconnect, maybe mid-frame
                 events[2]++;
                 if (rnd(2)) { uint8_t part[9] = {37, 0, 0, 0, 0x11, 1, 2, 3, 4}; send_all(p->fd, part, sizeof part); }
@@ -718,36 +855,58 @@ static void soak(unsigned seconds) {
                 if (peer_join(p, false)) EXPECT(p->id == id, "live replacement changed id %u -> %u", id, p->id);
                 close(old);
             } else if (kind < 42 && p->online) {                           // malformed frame to the host
-                events[4]++; malformed_to_host(p);
+                events[4]++; p->tainted = malformed_to_host(p);
                 note("peer %d sent malformed traffic", p->slot);
             } else if (kind < 47 && p->online) {                           // idle (stale pose)
                 events[5]++; p->idle_until = now + 1200 + rnd(1800);
                 note("peer %d idle", p->slot);
+            } else if (kind < 50 && p->online && !p->tainted) {            // slow reader under an enemy flood
+                events[16]++; p->tainted = true; p->slow_until = now + 2000 + rnd(3000);
+                for (int k = 0; k < PEERS; k++) if (peers[k].online && &peers[k] != p && !peers[k].tainted) {
+                    if (peers[k].area != p->area) { peers[k].area = p->area; peer_scene(&peers[k]); peer_pose(&peers[k]); }
+                    peer_enemies(&peers[k], 2000 + rnd(4000)); break;
+                }
+                note("peer %d stops reading during an enemy flood", p->slot);
+            } else if (kind < 54) {                                        // consumer stall + progress/damage burst
+                events[17]++; stall_until = now + 1500 + rnd(2500);
+                bool flood = false;
+                for (int k = 0; k < PEERS; k++) if (peers[k].online && !peers[k].tainted) {
+                    peer_flags(&peers[k], 600 + rnd(1200));
+                    if (!flood) { // one teammate fights in the stalled player's area: overflow its damage queue
+                        if (peers[k].area != local_area) { peers[k].area = local_area; peer_scene(&peers[k]); peer_pose(&peers[k]); }
+                        peer_enemies(&peers[k], 600 + rnd(400)); flood = true;
+                    }
+                }
+                note("client consumer stalled during a progress/damage burst");
             } else if (kind < 60) {                                        // local area change / reload
                 events[6]++; local_area = rnd(3) ? pick_area() : local_area; local_scene();
                 note("local -> area %d", local_area);
             } else if (kind < 64) {                                        // local death and reload
-                events[7]++; local_dead = true; local_pose(); local_dead = false; local_scene();
-                note("local died and reloaded");
+                if (!local_dead) {
+                    events[7]++; local_dead = true; local_dead_until = now + 800 + rnd(1500);
+                    local_stable_at = now; local_pose(); note("local died");
+                }
             } else if (kind < 70 && !udp_mode) {                           // own-client transport loss
                 events[8]++;
-                if (sst_net_status(NULL, 0) == SST_ONLINE && host_up) local_expect_id = sst_net_my_id();
+                bool was_online = sst_net_status(NULL, 0) == SST_ONLINE && host_up;
+                if (was_online) local_expect_id = sst_net_my_id();
                 proxy_command_cut(rnd(2) ? CUT_MID_FRAME : CUT_CLEAN);
-                local_reconnect_deadline = sst_now_ms() + 3000;
+                if (was_online) local_reconnect_deadline = sst_now_ms() + 3000; // backoff restarts at 1 s
                 note("client transport cut");
             } else if (kind < 73) {                                        // own-client Disconnect/Connect
                 events[9]++; sst_net_stop(); sst_net_start(&local_config); local_scene();
-                local_expect_id = 0; local_reconnect_deadline = host_up ? sst_now_ms() + 3000 : 0;
+                local_expect_id = 0; local_reconnect_deadline = host_up ? sst_now_ms() + 3000 : 0; attempts_armed = false;
                 note("client restarted (new session)");
             } else if (kind < 82 && !udp_mode) {                           // malformed frames to the client
                 events[10]++; for (unsigned k = 1 + rnd(4); k; k--) malformed_to_client();
             } else if (kind < 84 && !udp_mode) {                           // corrupt framing to the client
                 events[11]++; uint8_t b[1] = {0}; proxy_frame(0x11, b, 0, rnd(2) ? 0 : 1u << 20);
-                local_reconnect_deadline = sst_now_ms() + 3000;
+                if (sst_net_status(NULL, 0) == SST_ONLINE && host_up) local_reconnect_deadline = sst_now_ms() + 3000;
                 note("corrupt frame length sent to client");
             } else if (kind < 87 && host_up) {                             // host leaves and returns
                 events[12]++; sst_host_stop(); host_up = false; host_restart_at = now + 200 + rnd(1500);
-                local_expect_id = 0; local_reconnect_deadline = 0;
+                for (int k = 0; k < PEERS; k++) if (peers[k].fd >= 0) { peers[k].slow_until = 0; peer_read(&peers[k]); }
+                local_expect_id = 0; local_reconnect_deadline = 0; attempts_armed = false;
                 note("host stopped");
             } else if (kind < 89 && p->online) {                           // fifth player rejected
                 events[13]++;
@@ -781,6 +940,12 @@ static void soak(unsigned seconds) {
         }
         usleep(10000);
     }
+    if (sst_net_status(NULL, 0) == SST_ONLINE && host_up && sst_now_ms() - local_stable_at > 3000) {
+        unsigned cached = 0, missing = 0;
+        for (int i = 0; i < FLAG_UNIVERSE; i++) { cached += flag_cached[i]; missing += flag_cached[i] && !flag_delivered[i]; }
+        fprintf(stderr, "flags: %u cached this host session, %u not delivered to the client\n", cached, missing);
+        EXPECT(!missing, "%u cached progress flags never reached the client", missing);
+    }
     if (!host_up) host_start();
     if (baseline) {
         size_t now_bytes = __sanitizer_get_current_allocated_bytes();
@@ -813,9 +978,11 @@ int main(int argc, char **argv) {
     fprintf(stderr, "lifecycle soak: pure playout fuzz %s\n", pure ? "FAILED" : "passed");
     if (seconds) soak(seconds);
     fprintf(stderr, "events: area %u death %u drop %u replace %u bad-to-host %u idle %u local-area %u local-death %u "
-            "cut %u restart %u bad-to-client %u bad-length %u host-restart %u fifth %u flags %u global-idle %u\n",
+            "cut %u restart %u bad-to-client %u bad-length %u host-restart %u fifth/cutscene %u flags %u global-idle %u "
+            "slow-reader %u stall %u\n",
             events[0], events[1], events[2], events[3], events[4], events[5], events[6], events[7], events[8],
-            events[9], events[10], events[11], events[12], events[13], events[14], events[15]);
+            events[9], events[10], events[11], events[12], events[13], events[14], events[15], events[16], events[17]);
+    fprintf(stderr, "queues: %lu automatic recoveries; props: %lu replayed carries checked\n", recoveries_seen, props_checked);
     fprintf(stderr, "udp: %u datagrams received by the client\n", udp_received_total);
     fprintf(stderr, "checked: %lu roster poses, %lu displayed remotes, %lu liveness, %lu client handshakes, "
             "%lu owner elections, %lu owned movement samples\n",

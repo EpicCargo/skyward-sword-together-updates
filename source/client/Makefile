@@ -232,6 +232,7 @@ test: $(B)/prop_roster_test $(B)/origin_test $(B)/geometry_only_test $(B)/phase_
 	./$(B)/diagnostics_test
 	./$(B)/rejoin_test
 	./$(B)/host_id_wrap_test
+	./$(B)/host_slow_reader_test
 	./$(B)/lifecycle_soak_test --quiet --seconds 30
 	./$(B)/udp_queue_test
 	python3 tests/queue_e2e.py
@@ -360,10 +361,16 @@ $(B)/scene_transport_test: tests/scene_transport_test.c tests/rejoin_test.c $(LI
 test: $(B)/lifecycle_soak_test
 
 $(B)/lifecycle_soak_test: tests/lifecycle_soak_test.c $(LIB) $(HDR) | $(B)
-	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/lifecycle_soak_test.c $(LIB) $(LDLIBS)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ tests/lifecycle_soak_test.c $(LIB) $(LDLIBS)
 
 # Host player-ID wraparound; the test seam exists only in this build.
 test: $(B)/host_id_wrap_test
 
 $(B)/host_id_wrap_test: tests/host_id_wrap_test.c $(LIB) $(HDR) | $(B)
-	$(CC) $(CFLAGS) -DSST_HOST_TEST_HOOKS -fsanitize=address,undefined -o $@ tests/host_id_wrap_test.c $(LIB) $(LDLIBS)
+	$(CC) $(CFLAGS) -DSST_HOST_TEST_HOOKS -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ tests/host_id_wrap_test.c $(LIB) $(LDLIBS)
+
+# A peer that stops reading is released at its send-queue limit, not after 30 s.
+test: $(B)/host_slow_reader_test
+
+$(B)/host_slow_reader_test: tests/host_slow_reader_test.c $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ tests/host_slow_reader_test.c $(LIB) $(LDLIBS)

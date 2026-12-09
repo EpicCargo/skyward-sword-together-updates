@@ -369,6 +369,11 @@ samples is pending live verification.
 
 - The relay rejects a HELLO with a different `proto` (ERROR, close).
 - A reconnect with the same `session` replaces the old connection and keeps the player id.
+- `Session full (4 players)` is transient: a restarted game can arrive before the host reaps its
+  previous socket. Clients with auto-reconnect keep retrying with backoff; other ERRORs are final.
+  Backoff restarts at one second after every completed handshake.
+- New ids skip ids held by connected players or reserved for a recent session's rejoin, so the
+  16-bit counter can wrap in long hosted sessions without duplicating a live id.
 - Streamed POSE and ENEMY in the embedded host require matching stage, room and layer. Requested
   fresh pose snapshots may cross areas for recovery. The legacy Node relay streams poses by stage.
 - Empty room or team names are valid: everyone with an empty room shares the public room.
