@@ -1,0 +1,53 @@
+From d4a9ba2fe02db2413828bb77caf83de0d04c403a Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 9 Dec 2026 14:07:01 -0500
+Subject: [PATCH] Apply Skyward Sword site patches (SKY_PATCHES) in the
+ generator
+
+---
+ tools/gen.py     | 7 ++++++-
+ tools/patches.py | 3 ++-
+ 2 files changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/tools/gen.py b/tools/gen.py
+index a62d695..9ec6eed 100644
+--- a/tools/gen.py
++++ b/tools/gen.py
+@@ -424,6 +424,11 @@ class Module:
+                 out.append('    ' + PATCHES[a](self, a))
+                 last = 'op'
+                 continue
++            if self.is_skyward and a in SKY_PATCHES:  # Skyward Sword site patches (tools/patches.py SKY_PATCHES)
++                flush()
++                out.append('    ' + SKY_PATCHES[a](self, a))
++                last = 'op'
++                continue
+             if self.is_skyward and a in SKY_TIMING_STORES:
+                 flush()
+                 reg, offset, word = SKY_TIMING_STORES[a]
+@@ -493,7 +498,7 @@ class Module:
+         return out
+ 
+ 
+-from patches import PATCHES
++from patches import PATCHES, SKY_PATCHES
+ 
+ # Skyward Sword HD 1.0.0: shared step in original 30 Hz units, and the matching duration in milliseconds.
+ SKY_TIMING_STORES = {
+diff --git a/tools/patches.py b/tools/patches.py
+index 9d73312..6f60af6 100644
+--- a/tools/patches.py
++++ b/tools/patches.py
+@@ -519,7 +519,8 @@ def _throw_gesture(gen, a):
+             f'  /* {a:#x}: str x19, [sp, #-0x20]! (carried-object swing check: test throwpoke) */')
+ 
+ 
+-PATCHES[THROW_GESTURE_SITE] = _throw_gesture
++# Skyward Sword HD 1.0.0 site patches (gen.py applies these only to the Skyward Sword main module).
++SKY_PATCHES = {THROW_GESTURE_SITE: _throw_gesture}
+ 
+ 
+ # No Guardian Acorns / Pieces of Power (randomizer no-buff-drops, runtime/hle/qol.c): the drop roll main+0x89b960 reads
+-- 
+2.43.0
+

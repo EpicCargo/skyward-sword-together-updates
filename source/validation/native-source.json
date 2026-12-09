@@ -1,7 +1,7 @@
 {
   "base_commit": "506a9bc5aead5fc9598bb8f4a521f3b26f8897e8",
-  "engine_tree": "49aca1606bc3e1c6b647f456b1bd928051806272",
-  "engine_patches": 75,
+  "engine_tree": "f629f5283150b08c86c07deb01d3076a1ea2371b",
+  "engine_patches": 76,
   "native_file_sha256": {
     "client/Makefile": "a64e60d756c44449524c3e79121f32877582ce4dc037c1b3f8f00f8d400cfcb8",
     "client/src/sst_animation.c": "a0e2799fa417033c65f7d05652e7f4f48e571d9b63b2842f27291f6c92b6fe8c",
@@ -229,6 +229,7 @@
     "engine-patches/0073-Buffer-stderr-on-Windows-and-flush-it-once-a-second.patch": "628f7931963f2908800e4af9dff27b5646948d609f0b8678e9285a8e9a333969",
     "engine-patches/0074-Rebuild-the-game-library-for-the-throw-site-patch-ad.patch": "8f8d0f276f75c969569107437a9eb40ec751bad3cfc15eeacd9f85d271a7acc1",
     "engine-patches/0075-Restore-GAMELIB_ID-the-bundled-generator-predates-th.patch": "2f36bbe21f6304b606a3ea279e379151390c16ebabee4de1643c0c6e072fd7de",
+    "engine-patches/0076-Apply-Skyward-Sword-site-patches-SKY_PATCHES-in-the-.patch": "af8eec491131180b5c5ed68411f6c4fd0030bbbb67dee8198405b91eb830fb84",
     "engine/runtime/cpu.h": "0e601f6c37ac49ec3b7c7f2f76327f5089e6a58795dffb9f7b2f00cc3e10fe15",
     "engine/runtime/dispatch.c": "26b6215098f157b86e1c2a903a936848f7734521bf64b4c045043c9c7c9097ad",
     "engine/runtime/fnprof.c": "00ac0607ccc8c9b4b914a06d358a01658531b3faff18c693b929aa7cb3ecaf97",
