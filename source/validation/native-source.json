@@ -1,7 +1,7 @@
 {
   "base_commit": "506a9bc5aead5fc9598bb8f4a521f3b26f8897e8",
-  "engine_tree": "a2ee8e069ebba25ce53fd16d76d91ff0754e4a08",
-  "engine_patches": 59,
+  "engine_tree": "345bda0d79dc3eb77f835521191969173c3d4599",
+  "engine_patches": 60,
   "native_file_sha256": {
     "client/Makefile": "1a977dc1b3c0f502da6df09525ff8851cd13601666e490c61b6ed029a28ebd73",
     "client/src/sst_animation.c": "a0e2799fa417033c65f7d05652e7f4f48e571d9b63b2842f27291f6c92b6fe8c",
@@ -213,6 +213,7 @@
     "engine-patches/0057-Expire-first-person-cache-entries-not-drawn-in-the-l.patch": "e49893d592a48a0da4006e9bcfc4464dc337354c2ecba99e736db46f2a378f05",
     "engine-patches/0058-Detect-first-person-by-the-native-action-let-test-pl.patch": "ee15bfb8ee9a4b40cf8a22f8875320ed8ab245991c9c3e6f8a8c107ff62e3dd6",
     "engine-patches/0059-Re-issue-cached-visible-Link-draws-right-after-first.patch": "5d21ebf503c240de12cab84b16c89a53396380419d1b0bcbe4898c0140396ef6",
+    "engine-patches/0060-Probe-enemy-animation-and-state-fields.patch": "c3dd328634bba29af8823b82a2b93a8c8bde027db91142d1b9051b3647aa446d",
     "engine/runtime/cpu.h": "0e601f6c37ac49ec3b7c7f2f76327f5089e6a58795dffb9f7b2f00cc3e10fe15",
     "engine/runtime/dispatch.c": "26b6215098f157b86e1c2a903a936848f7734521bf64b4c045043c9c7c9097ad",
     "engine/runtime/fnprof.c": "00ac0607ccc8c9b4b914a06d358a01658531b3faff18c693b929aa7cb3ecaf97",
@@ -256,7 +257,7 @@
     "engine/runtime/hle/sst_prop_walk.h": "092ad1e499eaeaf16e66dcb2cc3eda6c72af720082e7f1c1694bea8bc4170a03",
     "engine/runtime/hle/sst_source_lifecycle.c": "87b80871f445788696a7711f54d4bf6c5d149e6a4a67e31199e1e43a4565e795",
     "engine/runtime/hle/sst_source_lifecycle.h": "389dbf4639391777948bfc582a50746f1810c6bea6e3ff5be4673ae84e633c5b",
-    "engine/runtime/hle/sst_world.c": "ccc782d00bb1d68ff249b2f96598ea80faa450b967d58f5d81154d46ec03dd25",
+    "engine/runtime/hle/sst_world.c": "3c63636823790580e593ccc8bdd6a1ec24d56e791066cd9e94fdf8ceb6de0126",
     "engine/runtime/hle/stick.h": "c1023f3edaffa495c73837561583de2b90b603185858119c3f26411fd69b7dc4",
     "engine/runtime/hle/swkbd.c": "2a4d2cde79270e575719c299a8501c530aad81bde602150eab3fce92f9d09c12",
     "engine/runtime/hle/vi.c": "f7e21305db885ad37e16e89dc9c05e2a2708e7eb3279af13c1907840ae3969a7",
