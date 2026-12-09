@@ -1,0 +1,75 @@
+From 67e41a476ebddcbaaf36f86b3593cd9d0369e6a1 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 9 Dec 2026 11:38:41 -0500
+Subject: [PATCH] Time the world tick sections (SST_PERF)
+
+---
+ runtime/hle/sst_world.c | 23 +++++++++++++++++++++--
+ 1 file changed, 21 insertions(+), 2 deletions(-)
+
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index 84b0054..cf9eb9e 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -56,6 +56,18 @@ static void motion_clear(void) {
+     memset(&motion, 0, sizeof motion); motion_follow = false; motion_follow_generation = 0;
+ }
+ static void follow_frame(uint64_t now);
++static void follow_frame_body(uint64_t now);
++#include <time.h>
++static double perf_us(void) {
++    struct timespec ts; timespec_get(&ts, TIME_UTC); return ts.tv_sec * 1e6 + ts.tv_nsec / 1e3;
++}
++static struct { double tick, move, follow, anim, max_tick; unsigned calls, follows; uint64_t at; } perf;
++static void perf_report(uint64_t now) {
++    if (!ENV("SST_PERF") || now - perf.at < 2000) return;
++    LOG("[sst-perf] calls=%u tick_ms=%.1f max_tick_ms=%.2f move_ms=%.1f follow_ms=%.1f (%u passes) anim_ms=%.1f per 2s\n",
++        perf.calls, perf.tick / 1000, perf.max_tick / 1000, perf.move / 1000, perf.follow / 1000, perf.follows, perf.anim / 1000);
++    memset(&perf, 0, sizeof perf); perf.at = now;
++}
+ static uint64_t last_ms, paused_until, scratch;
+ static uint64_t area_request_at;
+ static uint32_t loaded_player;
+@@ -2157,6 +2169,11 @@ static void follow_frame(uint64_t now) {
+     static uint64_t last_follow;
+     if (now >= last_follow && now - last_follow < 8) return;
+     last_follow = now;
++    double perf_f0 = perf_us(); perf.follows++;
++    follow_frame_body(now);
++    perf.follow += perf_us() - perf_f0;
++}
++static void follow_frame_body(uint64_t now) {
+     bool progress, enemy; sst_world_options(&progress, &enemy); (void)progress;
+     if (!enemy || !g_sst.sync_enemies || !g_sst.sync_enemy_motion || !sst_motion_enabled() ||
+         sst_net_status(NULL, 0) != SST_ONLINE || motion_follow_generation != sst_net_generation()) {
+@@ -2444,7 +2461,7 @@ static void enemy_anim(Cpu *c, const SstLocal *l, uint32_t load, uint64_t now) {
+ 
+ void sst_world_game_tick(Cpu *c) {
+     if (in_tick || pthread_mutex_trylock(&tick_mu)) return;
+-    in_tick = true; uint64_t now = sst_now_ms();
++    in_tick = true; uint64_t now = sst_now_ms(); double perf_t0 = perf_us();
+     recovery_test_input();
+     pickup_debug_test_input(c);
+     // Fault injection is confined to isolated debug-data runs and the local test mailbox.
+@@ -2631,8 +2648,9 @@ void sst_world_game_tick(Cpu *c) {
+         sst_net_poll_enemies(enemy && !boss && !trial ? defer_enemy : discard_enemy, NULL);
+     }
+     if (enemy && sst_motion_enabled() && !boss && !trial && !event && !paused) {
+-        movement(&l, load, now);
++        double t1 = perf_us(); movement(&l, load, now); double t2 = perf_us();
+         enemy_anim(c, &l, load, now); // SST_ENEMY_ANIM=1 only; default off
++        perf.move += t2 - t1; perf.anim += perf_us() - t2;
+     } else {
+         motion_clear(); sst_net_poll_motion(NULL, NULL);
+         anim_clear(); sst_net_poll_anim(NULL, NULL);
+@@ -2642,6 +2660,7 @@ void sst_world_game_tick(Cpu *c) {
+     recover(c, l, fm, boss, paused, trial, now);
+     sst_world_status_set(boss, applied, enemy_updates, NULL);
+ done:
++    { double dt = perf_us() - perf_t0; perf.tick += dt; if (dt > perf.max_tick) perf.max_tick = dt; perf.calls++; perf_report(now); }
+     in_tick = false; pthread_mutex_unlock(&tick_mu);
+ }
+ RT_ON_RESET(sst_world_bridge_reset) {
+-- 
+2.43.0
+
