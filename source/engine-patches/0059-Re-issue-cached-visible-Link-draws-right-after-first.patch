@@ -1,0 +1,75 @@
+From 9065facfab8a45684a28144abc7f2850ced74635 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 9 Dec 2026 03:41:32 -0500
+Subject: [PATCH] Re-issue cached visible Link draws right after first-person
+ Link draws
+
+---
+ runtime/nvn/vulkan/exec.c | 30 +++++++++++++++++++++++++++++-
+ 1 file changed, 29 insertions(+), 1 deletion(-)
+
+diff --git a/runtime/nvn/vulkan/exec.c b/runtime/nvn/vulkan/exec.c
+index 0665198..796eb6f 100644
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -2831,6 +2831,8 @@ static bool source74_hide_enabled(void) {
+ }
+ 
+ static void draw_(CmdRec *r, bool indexed,SstOriginMarker origin);
++static unsigned sst_fp_anchor_mesh; // 1 + Link mesh whose cached visible draw should follow this native draw
++static void sst_fp_anchor_replay(void);
+ static void draw(CmdRec *r, bool indexed,SstOriginMarker invocation) {
+     PROF_T0();
+     SstOriginMarker recorded;memcpy(recorded.bytes,r->source_origin,16);
+@@ -2849,6 +2851,7 @@ static void draw(CmdRec *r, bool indexed,SstOriginMarker invocation) {
+     if(forced)source78_batch_forced=true;
+     draw_(r,indexed,effective);
+     if(forced)sst_origin_replay_leave(); // also covers every draw_ early return
++    if(sst_fp_anchor_mesh)sst_fp_anchor_replay();
+     PROF_ADD(prof_draw);
+ }
+ static uint64_t prof_tp_;
+@@ -2939,6 +2942,31 @@ static void sst_fp_maybe_replay(void) {
+     ss_forget();
+     sst_fp_stats.replay_frames++;
+ }
++static void sst_fp_anchor_replay(void) {
++    unsigned want = sst_fp_anchor_mesh; sst_fp_anchor_mesh = 0;
++    if (!want || sst_fp_replaying || !sst_rig_ready()) return;
++    uint64_t frame = renderer_present_count();
++    SstLocal local = sst_game_local();
++    if (!local.valid || (sst_world_pose_flags() & 0xc0)) return;
++    for (unsigned i = 0; i < SST_FP_MESHES; i++) {
++        SstFpEntry *e = &sst_fp_cache[i];
++        if (!e->valid || e->mesh != want - 1u) continue;
++        if (strcmp(e->scene.stage, local.scene.stage) || e->scene.room != local.scene.room || e->scene.layer != local.scene.layer ||
++            e->player != local.player_address || e->instance != local.player_instance || e->seen != sst_fp_link_frame ||
++            memcmp(&e->state.rt, &st.rt, sizeof(RtState))) return;
++        __typeof__(st) saved = st;
++        st = e->state; st.rt_dirty = false;
++        sst_fp_replaying = true;
++        CmdRec rec = e->rec; SstOriginMarker none = {{0}};
++        draw_(&rec, e->indexed, none);
++        sst_fp_replaying = false;
++        st = saved;
++        ss_forget();
++        sst_fp_done_frame = frame; // the end-of-pass fallback is not needed this frame
++        sst_fp_stats.replay_draws++;
++        return;
++    }
++}
+ static void draw_(CmdRec *r, bool indexed,SstOriginMarker origin) {
+     bool forced=sst_origin_is_forced(origin);bool hide_native=sst_fp_replaying;SstOriginProof source_proof={0};SstLocal forced_local={0};
+     if(forced) {
+@@ -3480,7 +3508,7 @@ static void draw_(CmdRec *r, bool indexed,SstOriginMarker origin) {
+                         SstAnimationPose animation;
+                         bool streamed = rig[peer].ready;
+                         if (fp && !streamed) continue; // the legacy cache needs a live local source
+-                        if (!fp && !forced && !visible_source && streamed) continue; // fallback draws this peer instead
++                        if (!fp && !forced && !visible_source && streamed) { sst_fp_anchor_mesh = avatar_mesh + 1u; continue; } // re-issued after this draw
+                         const SstPose *placement = streamed ? &remote[peer].pose : &replay[peer].pose;
+                         if (!streamed) {
+                             uint16_t peer_mesh=sst_avatar_remote_pose_mesh(avatar_mesh,pose_mesh,remote[peer].pose.equip_flags);
+-- 
+2.43.0
+
