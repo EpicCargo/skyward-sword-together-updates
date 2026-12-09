@@ -405,7 +405,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
             sst_debug_log(SST_DBG_NET,"invalid co-op welcome rejected");break;
         }
         my_id = get16(&r);
-        memset(players, 0, sizeof players);
+        memset(players, 0, sizeof players); sst_rig_remote_reset(); // no LEAVE follows for these players
         forget_props(0); prop_rate_at = 0; prop_carries = prop_places = 0;
         forget_pickups(0);
         int count = get8(&r);
@@ -838,7 +838,7 @@ out:
     sock = SST_INVALID_SOCKET;
     if (udp_sock!=SST_INVALID_SOCKET) sst_socket_close(udp_sock);
     udp_sock=SST_INVALID_SOCKET; udp_active=udp_offered=false; udp_clear_live();
-    memset(players, 0, sizeof players);
+    memset(players, 0, sizeof players); sst_rig_remote_reset(); // no LEAVE follows for these players
     in_n = enemy_n = motion_n = chest_n = prop_n = 0; world_request = false;
     forget_pickups(0);
     refresh_active = refresh_done = 0;
@@ -913,7 +913,7 @@ void sst_net_start(const SstConfig *c) {
     forget_pickups(0);
     prop_rate_at = 0; prop_carries = prop_places = 0;
     refresh_active = refresh_done = 0;
-    memset(players, 0, sizeof players);
+    memset(players, 0, sizeof players); sst_rig_remote_reset(); // no LEAVE follows for these players
     failure=SST_FAIL_NONE;attempts=consecutive_failures=handshakes=0;retry_at=handshake_at=0;
     connect_timeout_ms=env_ms("SST_CONNECT_TIMEOUT_MS",5000);
     handshake_timeout_ms=env_ms("SST_HANDSHAKE_TIMEOUT_MS",10000);

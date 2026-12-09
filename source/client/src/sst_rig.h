@@ -66,6 +66,11 @@ typedef struct {
     float positions[SST_RIG_MODELS][SST_RIG_PALETTE][12]; // canonical palettes, lazily built
     float normals[SST_RIG_MODELS][SST_RIG_PALETTE][12];
 } SstRigPose;
+// Skeleton frame shown at the displayed pose tick tick_a + t * (tick_c - tick_a): the received
+// frames on either side of it are blended; outside the history the nearest end is held.
+// Needs no models (prepare adds them); false when nothing fresh is held for this presence.
+bool sst_rig_remote_frame(uint16_t id, uint32_t presence, uint32_t tick_a, uint32_t tick_c, float t,
+                          uint64_t now_ms, SstRigFrame *out);
 // Interpolates the received frames bracketing the displayed pose ticks.
 bool sst_rig_remote_prepare(uint16_t id, uint32_t presence, uint32_t tick_a, uint32_t tick_c, float t,
                             uint64_t now_ms, SstRigPose *out);

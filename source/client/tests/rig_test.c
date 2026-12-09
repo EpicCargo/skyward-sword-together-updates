@@ -36,6 +36,79 @@ static void fill(SstRigFrame *f, uint32_t tick, float phase) {
     }
 }
 
+// Sends the body segment of a synthetic frame; *decoded gets what the receiver stores.
+static void send_body(uint16_t id, uint32_t presence, uint32_t tick, float phase, uint64_t now, SstRigFrame *decoded) {
+    static SstRigFrame f;
+    uint8_t seg[SST_RIG_SEGMENT_MAX];
+    unsigned segment;
+    fill(&f, tick, phase);
+    size_t n = sst_rig_encode(&f, 0, seg, sizeof seg);
+    CHECK(n > 0);
+    if (decoded) CHECK(sst_rig_decode(seg, n, decoded, &segment));
+    sst_rig_remote_receive(id, presence, seg, n, now);
+}
+static float body_diff(const SstRigFrame *a, const SstRigFrame *b) {
+    float w = 0;
+    for (unsigned i = 0; i < 35; i++) w = fmaxf(w, diff(a->joints[0][i], b->joints[0][i]));
+    return w;
+}
+
+static void remote_regressions(void) {
+    static SstRigFrame f100, f102, f104, out, want;
+    // Skeletons arrive every second pose tick. The displayed pose between ticks 102 and 103 must move
+    // toward the 104 skeleton instead of holding 102 and then catching up at double speed.
+    sst_rig_remote_reset();
+    send_body(7, 3, 100, .1f, 1000, &f100);
+    send_body(7, 3, 102, .4f, 1010, &f102);
+    send_body(7, 3, 104, .7f, 1020, &f104);
+    CHECK(sst_rig_remote_frame(7, 3, 102, 103, .5f, 1030, &out));
+    sst_rig_blend(&f102, &f104, .25f, &want);
+    CHECK(body_diff(&out, &want) < 1e-5f && body_diff(&out, &f102) > 1e-3f);
+    CHECK(sst_rig_remote_frame(7, 3, 101, 102, .5f, 1030, &out));
+    sst_rig_blend(&f100, &f102, .75f, &want);
+    CHECK(body_diff(&out, &want) < 1e-5f);
+    // Equal, reversed or NaN brackets display tick_a itself, which lies between the 102 and 104 skeletons.
+    sst_rig_blend(&f102, &f104, .5f, &want);
+    CHECK(sst_rig_remote_frame(7, 3, 103, 103, .9f, 1030, &out) && body_diff(&out, &want) < 1e-5f);
+    CHECK(sst_rig_remote_frame(7, 3, 103, 101, .9f, 1030, &out) && body_diff(&out, &want) < 1e-5f);
+    CHECK(sst_rig_remote_frame(7, 3, 103, 105, NAN, 1030, &out) && body_diff(&out, &want) < 1e-5f);
+    CHECK(sst_rig_remote_frame(7, 3, 102, 102, 0, 1030, &out) && body_diff(&out, &f102) == 0);
+    // Past the newest: hold. Before the oldest: oldest.
+    CHECK(sst_rig_remote_frame(7, 3, 110, 111, .5f, 1030, &out) && body_diff(&out, &f104) == 0);
+    CHECK(sst_rig_remote_frame(7, 3, 90, 91, .5f, 1030, &out) && body_diff(&out, &f100) == 0);
+    // A different presence generation never sees these frames.
+    CHECK(!sst_rig_remote_frame(7, 4, 102, 103, .5f, 1030, &out));
+
+    // A frame stamped just after the render thread read its clock is fresh, not rejected.
+    CHECK(sst_rig_remote_frame(7, 3, 104, 104, 0, 1019, &out));
+    CHECK(!sst_rig_remote_frame(7, 3, 104, 104, 0, 1020 + SST_RIG_FRESH_MS + 1, &out));
+
+    // Restarted counter: the pre-restart history must not be shown as the "oldest" frame.
+    static SstRigFrame f5;
+    send_body(7, 3, 1000, .8f, 1035, NULL);
+    send_body(7, 3, 5, .9f, 1040, &f5);
+    CHECK(sst_rig_remote_frame(7, 3, 4, 4, 0, 1050, &out) && body_diff(&out, &f5) == 0);
+    CHECK(sst_rig_remote_frame(7, 3, 103, 103, 0, 1050, &out) && body_diff(&out, &f5) == 0);
+
+    // Wraparound brackets interpolate across zero.
+    static SstRigFrame w0, w1;
+    sst_rig_remote_reset();
+    send_body(8, 1, 0xfffffffeu, .2f, 2000, &w0);
+    send_body(8, 1, 0, .6f, 2010, &w1);
+    CHECK(sst_rig_remote_frame(8, 1, 0xffffffffu, 0, .5f, 2020, &out));
+    sst_rig_blend(&w0, &w1, .75f, &want);
+    CHECK(body_diff(&out, &want) < 1e-5f);
+
+    // Players that vanished without a LEAVE must not exhaust the table for later players.
+    sst_rig_remote_reset();
+    for (uint16_t id = 1; id <= SST_MAX_PLAYERS; id++) send_body(id, 1, 10, .1f, 3000, NULL);
+    send_body(100, 1, 10, .1f, 3000 + SST_RIG_FRESH_MS / 2, NULL);
+    CHECK(!sst_rig_remote_frame(100, 1, 10, 10, 0, 3000 + SST_RIG_FRESH_MS / 2, &out)); // live peers keep their slots
+    send_body(100, 1, 11, .1f, 3000 + SST_RIG_FRESH_MS + 1, NULL);
+    CHECK(sst_rig_remote_frame(100, 1, 11, 11, 0, 3000 + SST_RIG_FRESH_MS + 1, &out));
+    sst_rig_remote_reset();
+}
+
 int main(void) {
     SstRigFrame a, b, out;
     unsigned segment;
@@ -100,6 +173,7 @@ int main(void) {
     static SstRigPose pose;
     CHECK(!sst_rig_ready() && !sst_rig_remote_prepare(5, 1, 1000, 1000, 0, 110, &pose) && !pose.ready);
     sst_rig_remote_forget(5);
+    remote_regressions();
     // Loader rejects garbage.
     CHECK(!sst_rig_load_objectpack(seg[0], n0));
     CHECK(!sst_rig_load_brres(seg[0], n0));

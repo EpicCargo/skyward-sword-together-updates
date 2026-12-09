@@ -246,8 +246,16 @@ const SstSkelModel *sst_rig_model(int i) { return ready && i >= 0 && i < (int)SS
 int sst_rig_model_class(int i) { return i >= 0 && i < (int)SST_RIG_MODELS ? model_classes[i] : -1; }
 
 // ---------------------------------------------------------------- codec
-static SstRigStats stats;
-SstRigStats sst_rig_stats(void) { return stats; }
+// Counters are bumped from the render and network threads and read by the render thread.
+static struct {
+    _Atomic uint64_t solved, solve_failed, packets, received, rejected, prepared, uniform_ok, uniform_denied;
+} stats;
+#define STAT(field) atomic_fetch_add_explicit(&stats.field, 1, memory_order_relaxed)
+#define STAT_LOAD(field) atomic_load_explicit(&stats.field, memory_order_relaxed)
+SstRigStats sst_rig_stats(void) {
+    return (SstRigStats){STAT_LOAD(solved), STAT_LOAD(solve_failed), STAT_LOAD(packets), STAT_LOAD(received),
+                         STAT_LOAD(rejected), STAT_LOAD(prepared), STAT_LOAD(uniform_ok), STAT_LOAD(uniform_denied)};
+}
 
 static bool put_joint(uint8_t *out, const SstSkelJoint *j) {
     for (unsigned k = 0; k < 4; k++) { out[2 * k] = (uint8_t)j->q[k]; out[2 * k + 1] = (uint8_t)((uint16_t)j->q[k] >> 8); }
@@ -415,7 +423,7 @@ static void finish_frame(void) {
     packet_n[1] = n1;
     packet_seq++;
     pthread_mutex_unlock(&packet_mu);
-    stats.packets++;
+    STAT(packets);
 }
 void sst_rig_local_frame(uint64_t frame) {
     init_meshes();
@@ -474,7 +482,7 @@ void sst_rig_local_draw(uint16_t mesh, const SstPose *local, const float view[12
         for (unsigned s = 0; s < count; s++) mul(inv, p + 12 * s, canonical[s]);
         float error = 0;
         if (!sst_skeleton_solve(&models[i], (const float (*)[12])canonical, count, building.joints[cls], &error) || error > 2.0f) {
-            stats.solve_failed++;
+            STAT(solve_failed);
             continue; // e.g. hands models share a size with each other only
         }
         static float normals[SST_RIG_PALETTE][12];
@@ -483,7 +491,7 @@ void sst_rig_local_draw(uint16_t mesh, const SstPose *local, const float view[12
         building.joint_count[cls] = class_joints[cls];
         building.classes |= (uint8_t)(1u << cls);
         info->model = (int8_t)i;
-        stats.solved++;
+        STAT(solved);
         (void)last_solved_tick; (void)have_solved_tick;
         return;
     }
@@ -502,22 +510,37 @@ typedef struct {
 static Remote remotes[SST_MAX_PLAYERS];
 static pthread_mutex_t remote_mu = PTHREAD_MUTEX_INITIALIZER;
 
+// Milliseconds since the newest frame. A frame stamped after the caller read its clock is age 0.
+static uint64_t remote_age(const Remote *r, uint64_t now) {
+    if (!r->count) return UINT64_MAX;
+    uint64_t at = r->received[r->head];
+    return now > at ? now - at : 0;
+}
+static void remote_start(Remote *r, uint16_t id, uint32_t presence) {
+    memset(r, 0, sizeof *r);
+    r->used = true; r->id = id; r->presence = presence;
+}
+
 void sst_rig_remote_receive(uint16_t id, uint32_t presence, const uint8_t *body, size_t n, uint64_t now) {
-    static SstRigFrame f; // network thread only
+    static SstRigFrame f; // guarded by remote_mu
     unsigned segment = 0;
-    if (!id || !sst_rig_decode(body, n, &f, &segment)) { stats.rejected++; return; }
+    if (!id) { STAT(rejected); return; }
     pthread_mutex_lock(&remote_mu);
-    Remote *r = NULL, *free_slot = NULL;
+    if (!sst_rig_decode(body, n, &f, &segment)) { pthread_mutex_unlock(&remote_mu); STAT(rejected); return; }
+    Remote *r = NULL, *free_slot = NULL, *stale = NULL;
     for (unsigned i = 0; i < SST_MAX_PLAYERS; i++) {
         if (remotes[i].used && remotes[i].id == id) { r = &remotes[i]; break; }
-        if (!remotes[i].used && !free_slot) free_slot = &remotes[i];
+        if (!remotes[i].used) { if (!free_slot) free_slot = &remotes[i]; }
+        else if (!stale || remote_age(&remotes[i], now) > remote_age(stale, now)) stale = &remotes[i];
     }
-    if (r && r->presence != presence) { memset(r, 0, sizeof *r); r->used = true; r->id = id; r->presence = presence; }
-    if (!r && free_slot) { r = free_slot; memset(r, 0, sizeof *r); r->used = true; r->id = id; r->presence = presence; }
+    // Departures without a LEAVE (our own reconnect, a lost session) must not exhaust the table.
+    if (!r && !free_slot && stale && remote_age(stale, now) > SST_RIG_FRESH_MS) free_slot = stale;
+    if (r && r->presence != presence) remote_start(r, id, presence);
+    if (!r && free_slot) { r = free_slot; remote_start(r, id, presence); }
     if (r && segment == 0) {
-        bool newer = !r->count || (int32_t)(f.tick - r->frames[r->head].tick) > 0 ||
-                     (int32_t)(r->frames[r->head].tick - f.tick) > 300; // restarted counter
-        if (newer) {
+        int32_t ahead = r->count ? (int32_t)(f.tick - r->frames[r->head].tick) : 1;
+        if (ahead < -300) { r->count = 0; r->head = 0; ahead = 1; } // restarted counter: older history is another timeline
+        if (ahead > 0) {
             SstRigFrame *prev = r->count ? &r->frames[r->head] : NULL;
             unsigned next = (r->head + 1) % RING;
             SstRigFrame *slot = &r->frames[next];
@@ -530,7 +553,7 @@ void sst_rig_remote_receive(uint16_t id, uint32_t presence, const uint8_t *body,
             r->head = next;
             r->received[next] = now;
             if (r->count < RING) r->count++;
-            stats.received++;
+            STAT(received);
         }
     } else if (r && r->count) {
         for (unsigned k = 0; k < r->count; k++) {
@@ -561,39 +584,43 @@ void sst_rig_remote_reset(void) {
     pthread_mutex_unlock(&remote_mu);
 }
 
+bool sst_rig_remote_frame(uint16_t id, uint32_t presence, uint32_t tick_a, uint32_t tick_c, float t,
+                          uint64_t now, SstRigFrame *out) {
+    bool ok = false;
+    pthread_mutex_lock(&remote_mu);
+    Remote *r = NULL;
+    for (unsigned i = 0; i < SST_MAX_PLAYERS; i++) if (remotes[i].used && remotes[i].id == id && remotes[i].presence == presence) r = &remotes[i];
+    if (r && r->count && remote_age(r, now) <= SST_RIG_FRESH_MS) {
+        // The displayed pose sits at tick_a + t * (tick_c - tick_a). Skeletons arrive at about half the
+        // pose rate, so bracket that tick with the skeleton frames on either side of it.
+        if (!(t >= 0)) t = 0; // also NaN
+        if (t > 1) t = 1;
+        int32_t span = (int32_t)(tick_c - tick_a);
+        double target = span > 0 ? (double)t * span : 0;
+        int a = -1, c = -1;
+        double oa = 0, oc = 0;
+        for (unsigned k = 0; k < r->count; k++) {
+            unsigned i = (r->head + RING - k) % RING;
+            double o = (double)(int32_t)(r->frames[i].tick - tick_a);
+            if (o <= target) { if (a < 0 || o > oa) { a = (int)i; oa = o; } }
+            else if (c < 0 || o < oc) { c = (int)i; oc = o; }
+        }
+        if (a < 0) *out = r->frames[c];      // displayed tick older than history: oldest
+        else if (c < 0) *out = r->frames[a]; // at or after the newest: hold
+        else sst_rig_blend(&r->frames[a], &r->frames[c], (float)((target - oa) / (oc - oa)), out);
+        ok = (out->classes & (1u << SST_RIG_BODY)) != 0;
+    }
+    pthread_mutex_unlock(&remote_mu);
+    return ok;
+}
+
 bool sst_rig_remote_prepare(uint16_t id, uint32_t presence, uint32_t tick_a, uint32_t tick_c, float t,
                             uint64_t now, SstRigPose *out) {
     out->ready = false;
     memset(out->built, 0, sizeof out->built);
     if (!atomic_load(&ready)) return false;
-    pthread_mutex_lock(&remote_mu);
-    Remote *r = NULL;
-    for (unsigned i = 0; i < SST_MAX_PLAYERS; i++) if (remotes[i].used && remotes[i].id == id && remotes[i].presence == presence) r = &remotes[i];
-    if (r && r->count && now >= r->received[r->head] && now - r->received[r->head] <= SST_RIG_FRESH_MS) {
-        // Newest frame at or before each displayed tick.
-        int a = -1, c = -1;
-        for (unsigned k = 0; k < r->count; k++) {
-            unsigned i = (r->head + RING - k) % RING;
-            int32_t da = (int32_t)(tick_a - r->frames[i].tick), dc = (int32_t)(tick_c - r->frames[i].tick);
-            if (a < 0 && da >= 0) a = (int)i;
-            if (c < 0 && dc >= 0) c = (int)i;
-        }
-        if (a < 0) a = (int)((r->head + RING - (r->count - 1)) % RING); // displayed tick older than history: oldest
-        if (c < 0) c = a;
-        if (a == c) out->frame = r->frames[a];
-        else {
-            // Re-weight t onto the actual skeleton ticks.
-            float span = (float)(int32_t)(r->frames[c].tick - r->frames[a].tick);
-            float target = (float)(int32_t)(tick_a - r->frames[a].tick) + t * (float)(int32_t)(tick_c - tick_a);
-            float w = span > 0 ? target / span : 0;
-            if (w < 0) w = 0;
-            if (w > 1) w = 1;
-            sst_rig_blend(&r->frames[a], &r->frames[c], w, &out->frame);
-        }
-        out->ready = (out->frame.classes & (1u << SST_RIG_BODY)) != 0;
-    }
-    pthread_mutex_unlock(&remote_mu);
-    if (out->ready) stats.prepared++;
+    out->ready = sst_rig_remote_frame(id, presence, tick_a, tick_c, t, now, &out->frame);
+    if (out->ready) STAT(prepared);
     return out->ready;
 }
 
@@ -645,7 +672,7 @@ bool sst_rig_uniform(SstRigPose *pose, uint16_t mesh, const SstPose *remote, con
         }
         mul(mv, c, m);
         if (!finite_n(m, 12)) goto deny;
-        stats.uniform_ok++;
+        STAT(uniform_ok);
         return true;
     }
     if (buffer != 3 && buffer != 4) goto deny;
@@ -655,9 +682,9 @@ bool sst_rig_uniform(SstRigPose *pose, uint16_t mesh, const SstPose *remote, con
     transform_palette((float (*)[12])uniform, buffer == 3 ? (const float (*)[12])pose->positions[info->model]
                                                            : (const float (*)[12])pose->normals[info->model],
                       count, mv, buffer == 4);
-    stats.uniform_ok++;
+    STAT(uniform_ok);
     return true;
 deny:
-    stats.uniform_denied++;
+    STAT(uniform_denied);
     return false;
 }
