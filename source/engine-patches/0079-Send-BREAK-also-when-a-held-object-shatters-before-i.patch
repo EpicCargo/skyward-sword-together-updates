@@ -1,0 +1,30 @@
+From a6da1c7dafb8768964cae2ecff226f6cd0d1d536 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 9 Dec 2026 14:56:50 -0500
+Subject: [PATCH] Send BREAK also when a held object shatters before its
+ release sample
+
+---
+ runtime/hle/sst_prop_bridge.h | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/runtime/hle/sst_prop_bridge.h b/runtime/hle/sst_prop_bridge.h
+index 6cf20ad..2619ef2 100644
+--- a/runtime/hle/sst_prop_bridge.h
++++ b/runtime/hle/sst_prop_bridge.h
+@@ -172,8 +172,10 @@ static bool prop_discover(uint64_t player, const SstScene *scene) {
+             b->instance==context.live[j].instance && sst_prop_key_equal(&b->key,&context.live[j].key)) {
+             b->seen=true;break;
+         }
+-        if(!b->seen && b->actor && b->local_placed && b->has_last && sst_now_ms() - b->released_at < 4000) {
+-            // Our thrown/released object vanished within seconds of the release: it shattered. Tell
++        if(!b->seen && b->actor && b->has_last &&
++           (b->local_held || (b->local_placed && sst_now_ms() - b->released_at < 4000))) {
++            // Our held or just-released object vanished (a throw into a wall can shatter it before any
++            // release sample): it broke. Tell
+             // peers (BREAK, last own pose) so their copy is removed instead of left behind.
+             SstProp brk = b->last_sent; brk.phase = SST_PROP_BREAK; brk.sequence = ++props_bridge.sequence;
+             memset(brk.velocity, 0, sizeof brk.velocity);
+-- 
+2.43.0
+
