@@ -1,7 +1,7 @@
 {
   "base_commit": "506a9bc5aead5fc9598bb8f4a521f3b26f8897e8",
-  "engine_tree": "b53cbff88c6f6f82cc68691e09212ce5908814c9",
-  "engine_patches": 67,
+  "engine_tree": "e21bb62d59be1ded0da9e229a1d358f888439508",
+  "engine_patches": 68,
   "native_file_sha256": {
     "client/Makefile": "a64e60d756c44449524c3e79121f32877582ce4dc037c1b3f8f00f8d400cfcb8",
     "client/src/sst_animation.c": "a0e2799fa417033c65f7d05652e7f4f48e571d9b63b2842f27291f6c92b6fe8c",
@@ -221,6 +221,7 @@
     "engine-patches/0065-Trace-the-carried-object-throw-gate-SST_THROW_TRACE-.patch": "453004ac419e10817a4ad3d8d66d729ae08155855a68f2644e9af7cfb7e441b4",
     "engine-patches/0066-Trace-enemy-motion-actor-positions-SST_TRACE.patch": "3201dbd47e87e7028de2be5bb2b443cf922e2cedf7eaa9a0ad857c78d332d376",
     "engine-patches/0067-Add-a-test-only-throwpoke-dev-request.patch": "cd69a1467b16cd2dbc0cfb33bd5c1e398d0ec1ff8c128f2b06a89c3fd8fdfeee",
+    "engine-patches/0068-Make-the-actor-tree-walk-linear-and-cap-follower-pas.patch": "04f293c4c51e765641c55b4d824daa968f4a998838d5fa355425ca4d51e04dd7",
     "engine/runtime/cpu.h": "0e601f6c37ac49ec3b7c7f2f76327f5089e6a58795dffb9f7b2f00cc3e10fe15",
     "engine/runtime/dispatch.c": "26b6215098f157b86e1c2a903a936848f7734521bf64b4c045043c9c7c9097ad",
     "engine/runtime/fnprof.c": "00ac0607ccc8c9b4b914a06d358a01658531b3faff18c693b929aa7cb3ecaf97",
@@ -264,7 +265,7 @@
     "engine/runtime/hle/sst_prop_walk.h": "092ad1e499eaeaf16e66dcb2cc3eda6c72af720082e7f1c1694bea8bc4170a03",
     "engine/runtime/hle/sst_source_lifecycle.c": "87b80871f445788696a7711f54d4bf6c5d149e6a4a67e31199e1e43a4565e795",
     "engine/runtime/hle/sst_source_lifecycle.h": "389dbf4639391777948bfc582a50746f1810c6bea6e3ff5be4673ae84e633c5b",
-    "engine/runtime/hle/sst_world.c": "e642269d60f172be5663121282d0ed77129ead578a7cff0cf3e4a025fcc0941e",
+    "engine/runtime/hle/sst_world.c": "fb3653f3ddd1cd576e96b5760b06b999b290df415ff6e9e4f4e549dfb4aad044",
     "engine/runtime/hle/stick.h": "c1023f3edaffa495c73837561583de2b90b603185858119c3f26411fd69b7dc4",
     "engine/runtime/hle/swkbd.c": "2a4d2cde79270e575719c299a8501c530aad81bde602150eab3fce92f9d09c12",
     "engine/runtime/hle/vi.c": "f7e21305db885ad37e16e89dc9c05e2a2708e7eb3279af13c1907840ae3969a7",

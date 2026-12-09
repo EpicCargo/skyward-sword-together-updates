@@ -1,0 +1,51 @@
+From 2867c079aa7714efcc764fac02642a3fe8f25f83 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 9 Dec 2026 11:19:47 -0500
+Subject: [PATCH] Make the actor tree walk linear and cap follower passes
+
+---
+ runtime/hle/sst_world.c | 18 +++++++++++++++---
+ 1 file changed, 15 insertions(+), 3 deletions(-)
+
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index 6008454..84b0054 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -362,12 +362,19 @@ static bool find_actors(uint64_t player, uint8_t room) {
+         uint64_t parent = r64(node); if (!parent) break;
+         node = parent; if (i == 63) return true;
+     }
+-    uint64_t stack[4096], visited[4096]; unsigned count = 0, top = 0;
++    // Visited set: open addressing with a per-walk stamp (the old linear scan was O(n^2) per walk, and
++    // walks run every native frame in large areas: Faron Woods fell below 1 fps with motion sync on).
++    static uint64_t vis_key[8192]; static uint32_t vis_stamp[8192], stamp;
++    if (++stamp == 0) { memset(vis_stamp, 0, sizeof vis_stamp); stamp = 1; }
++    uint64_t stack[4096]; unsigned count = 0, top = 0;
+     stack[top++] = node; bool boss = false;
+     while (top && count < 4096) {
+         node = stack[--top]; if (!ptr(node, 0x28)) return true;
+-        for (unsigned i = 0; i < count; i++) if (visited[i] == node) return true;
+-        visited[count++] = node;
++        for (unsigned h = (unsigned)((node >> 3) * 0x9e3779b97f4a7c15ull >> 51);; h = (h + 1) & 8191) {
++            if (vis_stamp[h] != stamp) { vis_stamp[h] = stamp; vis_key[h] = node; break; }
++            if (vis_key[h] == node) return true;   // a cycle: the tree is under construction
++        }
++        count++;
+         uint64_t a = r64(node + 0x20);
+         if (!ptr(a, 0x18) || a + 0x18 != node) return true;
+         uint16_t profile = r16(a + 0x10);
+@@ -2145,6 +2152,11 @@ static bool motion_source_live(const SstMotionTrack *track, const SstPlayer *pla
+ static void follow_frame(uint64_t now) {
+     if (!motion_follow) return;
+     now = sst_now_ms();
++    // Native input frames can run several times per rendered frame when rendering is slow; each pass
++    // walks the actor tree, so cap the follower to one pass per 8 ms to avoid a slowdown spiral.
++    static uint64_t last_follow;
++    if (now >= last_follow && now - last_follow < 8) return;
++    last_follow = now;
+     bool progress, enemy; sst_world_options(&progress, &enemy); (void)progress;
+     if (!enemy || !g_sst.sync_enemies || !g_sst.sync_enemy_motion || !sst_motion_enabled() ||
+         sst_net_status(NULL, 0) != SST_ONLINE || motion_follow_generation != sst_net_generation()) {
+-- 
+2.43.0
+
