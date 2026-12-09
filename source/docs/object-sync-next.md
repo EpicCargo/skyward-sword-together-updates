@@ -179,3 +179,19 @@ Each item names the evidence it still needs. None of them is assumed known.
 - Old-peer mix: a props58/items59 host with new clients, and a new host with
   old clients. Neither disconnects anyone. Old clients ignore 0x36 and keep the
   previous lowest-ID behavior.
+
+## Throw input findings (2026-12-09, live trace patch 0065 + static analysis)
+
+- Throw/roll is player action 65, set in the item-use check (f_a5a290, 0xa5b1f0). Two gates must pass in
+  the same tick: the swing trigger (bit 7 of player+0x63f1, read by f_a6be84 for the Pro Controller kind)
+  and the carry tilt (f32 player+0x6534: >0.7 allows a throw, <0.3 a roll).
+- Live: the right stick drives the tilt, inverted. Holding RSTICK_DOWN takes it to 1.00 (throw side) and
+  RSTICK_UP to 0.00 (roll side), moving 0.1 to 0.2 per sample. It settles back to 0.50 at neutral. The carry
+  anim is 0x1af (throw allowed) for the hall pot.
+- Live: the trigger byte stayed 0x00 for every tried input while carrying: holds, a down flick after 2-4
+  neutral frames, and left/right flicks right after a down hold. A/ZR put the object down (action 66).
+  The writer of player+0x63f1 is still unknown. Next step: find it (or trace the byte during a sword flick,
+  which does trigger attacks) before scripting throws.
+- Thrown objects: the release state is at actor+0x358 (not 0x368; 1 = carried, 4 = released/unlinked) and
+  the world velocity is the vec3 at actor+0x1e8 (units per frame), both from static analysis of the 0x1f0
+  code. They are still to be confirmed live.
