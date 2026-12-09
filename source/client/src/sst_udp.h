@@ -56,6 +56,9 @@ static inline void sst_udp_feedback(SstUdpBudget *b, bool good) {
     b->rate=good ? (b->rate<23500 ? b->rate+500 : 24000) : (b->rate>3000 ? b->rate/2 : 1500);
     if (b->credit>b->rate/4) b->credit=b->rate/4;
 }
+// Replaceable enemy motion must never starve player poses (they drive owner election and
+// avatars): spend only if `reserve` bytes of credit remain afterwards.
+static inline bool sst_udp_spend_reserve(SstUdpBudget *b, uint64_t now, size_t bytes, size_t reserve);
 static inline bool sst_udp_spend(SstUdpBudget *b, uint64_t now, size_t bytes) {
     if (!b->rate) { b->rate=6000; b->credit=1500; b->at=now; }
     uint64_t add=(now-b->at)*b->rate/1000;
@@ -63,3 +66,12 @@ static inline bool sst_udp_spend(SstUdpBudget *b, uint64_t now, size_t bytes) {
     if (bytes>b->credit) return false;
     b->credit-=(unsigned)bytes; return true;
 }
+
+static inline bool sst_udp_spend_reserve(SstUdpBudget *b, uint64_t now, size_t bytes, size_t reserve) {
+    if (!b->rate) { b->rate=6000; b->credit=1500; b->at=now; }
+    uint64_t add=(now-b->at)*b->rate/1000;
+    if (add) { b->credit=(unsigned)(add+b->credit>b->rate/4 ? b->rate/4 : add+b->credit); b->at=now; }
+    if (bytes+reserve>b->credit) return false;
+    b->credit-=(unsigned)bytes; return true;
+}
+#define SST_UDP_POSE_RESERVE 400u

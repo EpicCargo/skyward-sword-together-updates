@@ -261,7 +261,8 @@ static void udp_tick(uint64_t now) {
             if (!udp_active || !udp_scene) {
                 Buf b={0}; memcpy(b.b,live->body,live->n); b.n=live->n;
                 if (send_len<64*1024) { queue_frame(live->type,&b); sent=true; }
-            } else if (sst_udp_spend(&udp_budget,now,SST_UDP_HEADER+4+live->n)) {
+            } else if (live->type==T_MOTION ? sst_udp_spend_reserve(&udp_budget,now,SST_UDP_HEADER+4+live->n,SST_UDP_POSE_RESERVE)
+                                            : sst_udp_spend(&udp_budget,now,SST_UDP_HEADER+4+live->n)) {
                 uint8_t body[132]; sst_udp_put32(body,udp_scene); memcpy(body+4,live->body,live->n);
                 sent=udp_write(live->type,body,live->n+4);
                 if (sent && live->type==T_POSE) udp_pose_at=now;

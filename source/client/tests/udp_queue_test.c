@@ -4,10 +4,17 @@
 
 static void paced_tick(uint64_t now) {
     udp_probe_at=udp_ack_at=now;
-    udp_budget=(SstUdpBudget){.at=now,.credit=SST_UDP_HEADER+4+36,.rate=6000};
+    udp_budget=(SstUdpBudget){.at=now,.credit=SST_UDP_HEADER+4+36+SST_UDP_POSE_RESERVE,.rate=6000};
     udp_tick(now);
 }
 int main(void) {
+    {   // Enemy motion keeps a reserve for player poses; poses may use all of the credit.
+        SstUdpBudget b={.at=1000,.credit=SST_UDP_HEADER+4+36,.rate=6000};
+        assert(!sst_udp_spend_reserve(&b,1000,SST_UDP_HEADER+4+36,SST_UDP_POSE_RESERVE));
+        assert(sst_udp_spend(&b,1000,SST_UDP_HEADER+4+36));
+        SstUdpBudget c={.at=1000,.credit=SST_UDP_HEADER+4+36+SST_UDP_POSE_RESERVE,.rate=6000};
+        assert(sst_udp_spend_reserve(&c,1000,SST_UDP_HEADER+4+36,SST_UDP_POSE_RESERVE) && c.credit==SST_UDP_POSE_RESERVE);
+    }
     udp_active=true; udp_scene=1;
     Buf body={.n=36};
     for (unsigned i=0;i<SST_ENEMIES+100;i++) queue_live(T_MOTION,&body,i+1);

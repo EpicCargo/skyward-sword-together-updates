@@ -174,7 +174,8 @@ static void forward(Host *h, Peer *from, unsigned type, const uint8_t *body, siz
             live[0]=from->id; live[1]=from->id>>8;
             sst_udp_put32(live+2,from->udp_scene); sst_udp_put32(live+6,to->udp_scene);
             memcpy(live+10,body,n);
-            if (sst_udp_spend(&to->udp_budget,sst_now_ms(),SST_UDP_HEADER+10+n))
+            if (type==MOTION ? sst_udp_spend_reserve(&to->udp_budget,sst_now_ms(),SST_UDP_HEADER+10+n,SST_UDP_POSE_RESERVE)
+                             : sst_udp_spend(&to->udp_budget,sst_now_ms(),SST_UDP_HEADER+10+n))
                 udp_send(h,to,type,live,10+n);
             // Movement is replaceable. Rate limiting must not spill into TCP.
         } else packet(to, type, &b);
