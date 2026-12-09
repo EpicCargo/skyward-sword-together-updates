@@ -1,0 +1,70 @@
+From df1ac2a023b16f580e5e12c6aa74d9e5a208b748 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 9 Dec 2026 03:22:10 -0500
+Subject: [PATCH] Detect first person by the native action; let test placement
+ set yaw
+
+---
+ runtime/hle/sst_dev.c     | 10 ++++++----
+ runtime/nvn/vulkan/exec.c | 10 ++--------
+ 2 files changed, 8 insertions(+), 12 deletions(-)
+
+diff --git a/runtime/hle/sst_dev.c b/runtime/hle/sst_dev.c
+index 843eb81..2a372e1 100644
+--- a/runtime/hle/sst_dev.c
++++ b/runtime/hle/sst_dev.c
+@@ -149,7 +149,7 @@ static void finish(bool ok,const char *text) {
+     pending=(SstDevRequest){0};destination_loading=false;sst_teleport_reset(&teleport);
+     if(!ok)sst_dev_native_stats.rejections++;sst_dev_finish(ok,text);
+ }
+-static float test_place_x,test_place_z;static bool test_place_pending;
++static float test_place_x,test_place_z;static bool test_place_pending;static int test_place_yaw=-1;
+ static void test_input(void) {
+     if(!ENV("LARECOMP_DEBUG_DATA"))return;
+     const char *path=ENV("SST_DEV_REQUEST_FILE");if(!path)return;
+@@ -158,8 +158,9 @@ static void test_input(void) {
+     if(!fgets(line,sizeof line,f))line[0]=0;fclose(f);remove(path);
+     int n=sscanf(line,"%31s %u %f",command,&number,&speed);
+     float px,pz;
+-    if(!strcmp(command,"place") && sscanf(line,"place %f %f",&px,&pz)==2 && isfinite(px) && isfinite(pz) && fabsf(px)<1e6f && fabsf(pz)<1e6f) {
+-        test_place_x=px;test_place_z=pz;test_place_pending=true;  // test-only: applied on the next ordinary game tick
++    int yaw=-1;
++    if(!strcmp(command,"place") && sscanf(line,"place %f %f %d",&px,&pz,&yaw)>=2 && isfinite(px) && isfinite(pz) && fabsf(px)<1e6f && fabsf(pz)<1e6f) {
++        test_place_x=px;test_place_z=pz;test_place_yaw=yaw>=0&&yaw<65536?yaw:-1;test_place_pending=true;  // test-only: next ordinary tick
+     }
+     else if(n>=2 && !strcmp(command,"warp"))sst_dev_queue_destination(number);
+     else if(n>=2 && !strcmp(command,"peer") && number<=65535)sst_dev_queue_peer((uint16_t)number);
+@@ -178,7 +179,8 @@ static void dev_update(Cpu *c) {
+             float *p=(float *)(uintptr_t)(local.player_address+SST_LAYOUT_SSHD_100.off_pos+0x30*copy);
+             p[0]=test_place_x;p[2]=test_place_z;
+         }
+-        LOG("[sst-dev] test place Link -> (%.1f, %.1f)\n",test_place_x,test_place_z);
++        if(test_place_yaw>=0)((int16_t *)(uintptr_t)(local.player_address+SST_LAYOUT_SSHD_100.off_rot))[1]=(int16_t)(uint16_t)test_place_yaw;
++        LOG("[sst-dev] test place Link -> (%.1f, %.1f) yaw %d\n",test_place_x,test_place_z,test_place_yaw);
+     }
+     SstDevRequest request;
+     if(!pending.kind && sst_dev_take_request(&request)) {
+diff --git a/runtime/nvn/vulkan/exec.c b/runtime/nvn/vulkan/exec.c
+index 557af8b..0665198 100644
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -3437,14 +3437,8 @@ static void draw_(CmdRec *r, bool indexed,SstOriginMarker origin) {
+             if(!forced && !fp)sst_animation_set_length(local.pose.anim_id,local.animation_length);
+             // First person: the game keeps issuing Link draws that are not a visible body (depth-only or faded,
+             // camera at Link's head). Those are no source for remote puppets; the cached-draw fallback takes over.
+-            bool own_fp = false;
+-            {
+-                float cv[12]; sst_camera_view(&camera, cv);
+-                float eye[3];
+-                for (unsigned i = 0; i < 3; i++) eye[i] = -(cv[i] * cv[3] + cv[4 + i] * cv[7] + cv[8 + i] * cv[11]);
+-                float dx = eye[0] - local.pose.pos[0], dz = eye[2] - local.pose.pos[2];
+-                own_fp = dx * dx + dz * dz < 80.0f * 80.0f;
+-            }
++            // Native first-person action (104, verified live); a tight interior camera is not first person.
++            bool own_fp = local.pose.action == 104;
+             bool visible_source = st.ds[0] && st.ds[1] && (st.channel_mask & 0xF) && !own_fp;
+             if(!forced && !fp && visible_source)sst_fp_save(avatar_mesh,r,indexed,&local);
+             if (sampled_frame != frame) {
+-- 
+2.43.0
+
