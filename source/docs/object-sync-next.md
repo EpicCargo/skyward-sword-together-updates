@@ -250,3 +250,6 @@ Each item names the evidence it still needs. None of them is assumed known.
   guest sees the host's lifting pose without the barrel. The hall BigTubo at (3011, -3470) could not be
   reached by test placement (the player stops at z = -3288), so big-pot carry still needs a reachable big
   pot elsewhere.
+- The hall's three BigTubo (layer 0: (2568,-4631), (2664,-4654), (3011,-3470)) sit beyond a wall at z ~ -3300.
+  Test placement sweeps stop there from every approach tried, so big-pot carry needs a playtest or a
+  reachable big pot elsewhere. Small pots, throws, breaks and quest-barrel exclusion are verified.
