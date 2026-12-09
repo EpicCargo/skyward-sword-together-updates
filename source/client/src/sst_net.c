@@ -103,6 +103,7 @@ static unsigned udp_probes_sent, udp_probes_acked;
 static bool udp_probe_acked[4];
 static unsigned enemy_rx_n, motion_rx_n;
 static uint64_t enemy_rx_at, motion_rx_at;
+static bool rejected_retry; // transient host rejection: end this connection, keep retrying
 
 // send buffer: written by any thread, drained by the network thread
 static uint8_t *sendbuf;
@@ -514,8 +515,12 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
         char reason[sizeof last_error]={0};getstr(&r,reason,sizeof reason);
         if(r.bad || r.o!=n)break;
         memcpy(last_error,reason,sizeof last_error);
-        status = SST_FAILED;
         failure=SST_FAIL_REJECTED;sst_debug_log(SST_DBG_NET,"host rejected join");
+        // A full session clears when a slot frees, including the host reaping a restarted
+        // or crashed client's previous socket. Keep auto-reconnect retrying; other rejections
+        // (protocol, room, team, malformed traffic) stay final.
+        if (!strncmp(reason, "Session full", 12)) rejected_retry = true;
+        else status = SST_FAILED;
         break;
     }
     case T_SCENE: {
@@ -831,6 +836,7 @@ static void run_connection(SstSocket fd) {
         }
     }
     ping_pending = have_rtt = false; packet_at = 0; round_trip_ms = 0;
+    rejected_retry = false;
     recovery_needed = false; recovery_at = 0; queue_recoveries = 0;
     forget_props(0); prop_rate_at = 0; prop_carries = prop_places = 0;
     forget_pickups(0);
@@ -884,7 +890,7 @@ static void run_connection(SstSocket fd) {
         }
         if ((pf.revents & POLLIN) && rlen < sizeof rbuf) {
             ptrdiff_t got = sst_socket_recv(fd, rbuf + rlen, sizeof rbuf - rlen);
-            if (got == 0) { if (status != SST_FAILED) set_error(SST_FAIL_CLOSED,"relay closed the connection"); break; }
+            if (got == 0) { if (status != SST_FAILED && !rejected_retry) set_error(SST_FAIL_CLOSED,"relay closed the connection"); break; }
             if (got < 0) { if (errno == EAGAIN || errno == EINTR) continue; set_error(SST_FAIL_CLOSED,"recv: %s", strerror(errno)); break; }
             rlen += (size_t)got;
             last_rx = sst_now_ms();
@@ -907,7 +913,7 @@ static void run_connection(SstSocket fd) {
             }
             memmove(rbuf, rbuf + off, rlen - off);
             rlen -= off;
-            if (status == SST_FAILED) goto out;
+            if (status == SST_FAILED || rejected_retry) goto out;
         }
     }
 out:
@@ -933,8 +939,12 @@ static void *net_main(void *arg) {
         SstSocket fd = dial();
         if (fd != SST_INVALID_SOCKET) {
             uint64_t t0 = sst_now_ms();
+            pthread_mutex_lock(&mu); unsigned welcomed = handshakes; pthread_mutex_unlock(&mu);
             run_connection(fd);
-            if (sst_now_ms() - t0 > 60000) attempt = 0;  // was stable: retry quickly
+            // A completed handshake proves the host is reachable: restart the backoff so
+            // repeated short sessions (flaky links, host restarts) retry after one second.
+            pthread_mutex_lock(&mu); welcomed = handshakes != welcomed; pthread_mutex_unlock(&mu);
+            if (welcomed || sst_now_ms() - t0 > 60000) attempt = 0;
         }
         if(!running)break;
         pthread_mutex_lock(&mu);consecutive_failures++;pthread_mutex_unlock(&mu);

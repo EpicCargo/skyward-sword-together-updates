@@ -102,6 +102,30 @@ static void reconnects_after_host_restart(void) {
     sst_host_stop();
 }
 
+// 3b. Every successful handshake restarts the backoff. A link that drops every ~30 s (or a host
+// restarted several times within a minute) must not escalate each reconnect toward 30 s.
+static void repeated_drops_keep_short_backoff(void) {
+    char why[160];
+    CHECK(sst_host_start(0, "room", why, sizeof why));
+    uint16_t port = sst_host_port();
+    SstConfig c = config(port, true);
+    sst_net_start(&c);
+    CHECK(WAIT_UNTIL(online(), 3000));
+    for (int drop = 0; drop < 4; drop++) {
+        uint32_t generation = sst_net_generation();
+        sst_host_stop();
+        CHECK(WAIT_UNTIL(!online(), 3000));
+        CHECK(sst_host_start(port, "room", why, sizeof why));
+        uint64_t t0 = sst_now_ms();
+        CHECK(WAIT_UNTIL(online() && sst_net_generation() != generation, 9000));
+        uint64_t took = sst_now_ms() - t0;
+        fprintf(stderr, "  reconnect %d after %llu ms\n", drop + 1, (unsigned long long)took);
+        CHECK(took < 2500);
+    }
+    sst_net_stop();
+    sst_host_stop();
+}
+
 // 4. Protocol version mismatch: the host refuses, and the client stops instead of retrying.
 static void protocol_mismatch_is_rejected(void) {
     char why[160];
@@ -172,6 +196,49 @@ static void disconnect_cleans_up(void) {
     sst_host_stop();
 }
 
+// 5b. A full session is transient: a restarted game (new session) can reach the host before
+// its previous socket is reaped, or while a crashed player's ghost awaits the host timeout.
+// Auto-reconnect must keep retrying and join once a slot frees, never stop as FAILED.
+static void full_session_retries(void) {
+    char why[160];
+    CHECK(sst_host_start(0, "room", why, sizeof why));
+    uint16_t port = sst_host_port();
+    RawPeer peers[4];
+    for (int i = 0; i < 4; i++) {
+        CHECK(raw_connect(&peers[i], port));
+        CHECK(raw_hello(&peers[i], SST_PROTO, "p", "room", "", (uint8_t)(20 + i)));
+        CHECK(raw_expect(&peers[i], 0x02, NULL, 0, NULL, 2000) == 0x02);
+    }
+    SstConfig c = config(port, true);
+    sst_net_start(&c);
+    char text[160] = "";
+    CHECK(WAIT_UNTIL((sst_net_status(text, sizeof text), strstr(text, "Session full") != NULL), 3000));
+    sleep_ms(300);
+    CHECK(sst_net_status(text, sizeof text) != SST_FAILED);
+    raw_close(&peers[0]);
+    CHECK(WAIT_UNTIL(online(), 6000));
+    sst_net_stop();
+    for (int i = 1; i < 4; i++) raw_close(&peers[i]);
+    sst_host_stop();
+
+    // Without auto-reconnect the rejection is final and reported.
+    CHECK(sst_host_start(0, "room", why, sizeof why));
+    port = sst_host_port();
+    for (int i = 0; i < 4; i++) {
+        CHECK(raw_connect(&peers[i], port));
+        CHECK(raw_hello(&peers[i], SST_PROTO, "p", "room", "", (uint8_t)(30 + i)));
+        CHECK(raw_expect(&peers[i], 0x02, NULL, 0, NULL, 2000) == 0x02);
+    }
+    c = config(port, false);
+    sst_net_start(&c);
+    CHECK(WAIT_UNTIL(sst_net_status(text, sizeof text) != SST_CONNECTING, 3000));
+    CHECK(strstr(text, "Session full") != NULL);
+    CHECK(sst_net_status(NULL, 0) != SST_ONLINE);
+    sst_net_stop();
+    for (int i = 0; i < 4; i++) raw_close(&peers[i]);
+    sst_host_stop();
+}
+
 // 6. Save-state independence: HELLO carries only protocol, name, room, team and a random
 // session. No save, progression or scene data can affect whether the TCP connect succeeds.
 static void hello_contains_no_save_state(void) {
@@ -208,8 +275,10 @@ int main(void) {
     RUN(unreachable_host_times_out);
     RUN(closed_port_is_refused);
     RUN(reconnects_after_host_restart);
+    RUN(repeated_drops_keep_short_backoff);
     RUN(protocol_mismatch_is_rejected);
     RUN(disconnect_cleans_up);
+    RUN(full_session_retries);
     RUN(hello_contains_no_save_state);
     TEST_EXIT();
 }

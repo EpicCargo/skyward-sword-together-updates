@@ -231,6 +231,8 @@ test: $(B)/prop_roster_test $(B)/origin_test $(B)/geometry_only_test $(B)/phase_
 	./$(B)/chest_test
 	./$(B)/diagnostics_test
 	./$(B)/rejoin_test
+	./$(B)/host_id_wrap_test
+	./$(B)/lifecycle_soak_test --quiet --seconds 30
 	./$(B)/udp_queue_test
 	python3 tests/queue_e2e.py
 	python3 tests/queue_e2e.py tests/fixtures/queue-backlog.json
@@ -353,3 +355,15 @@ $(B)/scene_incarnation_test: tests/scene_incarnation_test.c $(LIB) $(HDR) | $(B)
 
 $(B)/scene_transport_test: tests/scene_transport_test.c tests/rejoin_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -Wno-unused-function -fsanitize=address,undefined -o $@ tests/scene_transport_test.c $(LIB) $(LDLIBS)
+
+# Seeded lifecycle soak: real host + real client through a fault proxy + raw peers.
+test: $(B)/lifecycle_soak_test
+
+$(B)/lifecycle_soak_test: tests/lifecycle_soak_test.c $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/lifecycle_soak_test.c $(LIB) $(LDLIBS)
+
+# Host player-ID wraparound; the test seam exists only in this build.
+test: $(B)/host_id_wrap_test
+
+$(B)/host_id_wrap_test: tests/host_id_wrap_test.c $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -DSST_HOST_TEST_HOOKS -fsanitize=address,undefined -o $@ tests/host_id_wrap_test.c $(LIB) $(LDLIBS)

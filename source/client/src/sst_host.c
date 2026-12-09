@@ -71,6 +71,11 @@ static pthread_t worker;
 static atomic_bool running;
 static uint16_t bound_port;
 static char bound_address[INET_ADDRSTRLEN];
+#ifdef SST_HOST_TEST_HOOKS
+// Test-only seam: jump the ID counter to exercise wraparound without 65535 joins.
+static atomic_uint test_next_id;
+void sst_host_test_set_next_id(uint16_t id) { atomic_store(&test_next_id, id); }
+#endif
 
 typedef struct {
     uint8_t b[FRAME_MAX];
@@ -367,9 +372,19 @@ static void hello(Host *h, Peer *p, const uint8_t *b, size_t n) {
                 break;
             }
     if (!p->id) {
-        p->id = h->next_id++;
-        if (!h->next_id)
-            h->next_id = 1;
+        // The u16 counter wraps in long sessions. Never reuse an ID held by a connected
+        // player or reserved for a recent session's rejoin (at most 40 of 65535 IDs).
+        bool taken;
+        do {
+            p->id = h->next_id++;
+            if (!h->next_id)
+                h->next_id = 1;
+            taken = false;
+            for (int i = 0; i < CONNECTIONS && !taken; i++)
+                taken = &h->peer[i] != p && h->peer[i].id == p->id;
+            for (int i = 0; i < HISTORY && !taken; i++)
+                taken = h->history[i].id == p->id;
+        } while (taken);
         Identity *identity = &h->history[h->next_history++ % HISTORY];
         memcpy(identity->session, p->session, 16);
         identity->id = p->id;
@@ -661,6 +676,10 @@ static void catchup(Host *h, Peer *p) {
 static void *serve(void *arg) {
     Host *h = arg;
     while (atomic_load(&running)) {
+#ifdef SST_HOST_TEST_HOOKS
+        uint32_t jump = atomic_exchange(&test_next_id, 0);
+        if (jump) h->next_id = (uint16_t)jump;
+#endif
         SstPoll f[CONNECTIONS + 2] = {{h->listener, POLLIN, 0}};
         f[CONNECTIONS+1]=(SstPoll){h->udp,POLLIN,0};
         for (int i = 0; i < CONNECTIONS; i++) {
