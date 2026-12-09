@@ -3,8 +3,8 @@
  "platform": "native Windows, two full clients (host + cold guest), hidden windows, loopback host",
  "harness": "build/coop-skel59-20261208/run-windows-pair.py (state machine, per-step checks)",
  "runtime": {
-  "engine_patches": 70,
-  "ci_artifact": "windows-runtime (run 48355856193)"
+  "engine_patches": 73,
+  "ci_artifact": "windows-runtime (run 48372581014)"
  },
  "verified_live": {
   "remote_walk_idle": "guest sees host walking and idle from streamed skeletons; no head nod across six idle frames (100-frame spacing)",
@@ -15,16 +15,16 @@
   "sword_swing": "guest flicks the right stick outside the Lower East Door (button-only mode via the emulated Pro Controller); guest action 109 (attack) for ~250 frames; host sees the guest's avatar draw the sword and slash horizontally with the blade out; guest skeleton solve_failed=0 after accepting body residuals up to 16 (swings scale bones and fit at 4-12 units; the old 2.0 limit dropped them and froze peers on idle)",
   "guest_reconnect": "guest drops and rejoins mid-session (test-only dev request 'rejoin', patch 0064): world progress sharing resumes, both sides stream >=20 skeleton frames to each other within ~7 s, both peers draw each other, and host/guest walk steps pass afterwards",
   "carry_putdown": "host lifts a hall pot, walks, presses A: pot is put down beside the host and the guest presents it at the same place",
-  "large_area_motion_sync": "Faron Woods (39 synced enemies, mostly Keese): with patches 0068/0070 both clients hold ~27 fps under full tracing (from <1 fps), one motion owner, follower applied 114756 actor updates with 0 rejected; follower pass 1.2 ms per 2 s"
+  "large_area_motion_sync": "Faron Woods (39 synced enemies): with 0068/0070/0073 both clients hold 57-60 fps with full enemy motion + animation sync and tracing; world tick 3-6 ms per 2 s; one motion owner, 0 rejected",
+  "enemy_anim_corrections": "Faron Woods with SST_ENEMY_ANIM=1: follower accepted ~900 animation records/s window with 0 rejected and issued setFrame nudges (4-44 per second, 324 logged detail lines) to keep Keese/Bokoblin clips in phase with the owner"
  },
  "not_yet_verified": [
-  "enemy animation correction under combat (setFrame writes were not exercised: enemies stayed idle)",
   "hand shapes beyond the viewer's current shapes",
   "throws, large pots, barrels, contention (client logic only)",
   "separate PCs over the internet",
   "throw/roll input in button-only mode (A and ZR put the pot down; right-stick up while carrying did nothing)",
   "full game relaunch reconnect (only in-game drop/rejoin tested)"
  ],
- "notes": "31 carry denials coincide with parked=31 (pause/transition parking); judged not a presentation failure but kept visible here. The diagnostic SST_ENEMY_PROBE=1 drops the game to ~0.2 fps (45 log lines per frame); it caused the earlier 6 s pose ages and split enemy ownership and must not be enabled for gameplay or sync tests. Under SST_TRACE each unbuffered stderr write to the D: log costs tens to hundreds of ms in the harness (PowerShell-redirected), so per-actor or per-frame trace lines collapse the frame rate; traces must stay batched (one line per second).",
+ "notes": "31 carry denials coincide with parked=31 (pause/transition parking); judged not a presentation failure but kept visible here. The diagnostic SST_ENEMY_PROBE=1 drops the game to ~0.2 fps (45 log lines per frame); it caused the earlier 6 s pose ages and split enemy ownership and must not be enabled for gameplay or sync tests. Under SST_TRACE each unbuffered stderr write to the D: log costs tens to hundreds of ms in the harness (PowerShell-redirected), so per-actor or per-frame trace lines collapse the frame rate; traces must stay batched (one line per second). Patch 0073 buffers stderr (64 KiB, flushed once a second and before faults/exit); before it, each log line cost tens to hundreds of ms in the harness.",
  "raw_logs_and_screenshots": "private, not in this repository"
 }
