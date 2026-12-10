@@ -247,8 +247,15 @@ jobs:
           @'
           import hashlib, json, marshal, pathlib, subprocess, sys, tempfile, zipfile
           WANT = json.loads(r'''{"json": "a3c2ef63f0b3e0ae97aac9dd5e7125795627857b3a138148e6f7021b00de2569", "_ios_support": "d47a2d85e67affbc2e50e05fedd87f00f26a9859f5dddd34994ab3d8ce8b2a59", "importlib_resources": "25b35340112e07fbdb306a2b8e2dc4fd14dc9befcf7ca89b3b32021f818fc3e7", "importlib_resources._adapters": "a636018b943bdfc5100386cb58df3676cdfae690557298f8e51915f9701c4b14", "importlib_resources._common": "7ba994b98dc2b4d9d264a5c75289a6c3ef850780bc70433118d31057c51e40cd", "importlib_resources._functional": "dbd3b9c7fcac4560874649a0a5a50dca27bc3714296452ad9030909cdbc6883b", "importlib_resources._itertools": "89b2b1035daa31f21e240664afa61e5c6a77895d4836b6b8087062eee1c4949f", "importlib_resources.abc": "cb0ad997e546d296dd8b9843aa60019be3d077eb53732fd436be287eaf128e20", "importlib_resources.compat": "30b0e33c44075c57bf30e5cd5ba23902598ce0e9bcaedd803a40d9843465d33a", "importlib_resources.compat.py39": "b383693c8125db3382bb8ecede52964e5e08ad37c8d1993a8d534d8c4e52ffe4", "importlib_resources.future": "ddcccbc35b8f0cb7311e27623956a73a20f795fbf3d5d6e6486674e658e79ae8", "importlib_resources.future.adapters": "27058548c98749b0c71e647bacb7ec395d115b19f42ab143a9bb9705f792e656", "importlib_resources.readers": "b227d5bf7ec79f85e66679c386d13afd89958b2e3f00dba92f793af830050242", "zipp": "b1cf1d84ce297101609e58475d48195f7655a5732cff4884b677acb1a9826762", "zipp._functools": "e1df07ce471030bbf43cfb4e901fc72e20b3191744de10b2b3ec87954633451f", "zipp.compat": "c5142ba331edb8036640d5cfa7077b133d187fc4016ee61d49a864d83528417d", "zipp.compat.py310": "762092489b6cb6be6873e88f889a89b54866f20f4d4b43590fc5ef6e5547031f", "zipp.compat.py313": "8286815243dffa47ff046fec001e40a1dcf659c34b0c1a59c834d1bf42e5b679", "zipp.glob": "32b4589b528f0ec430204e9bb50878279aa4064f689c68685eb2cde6967d17e1"}''')
+          def strip(co, rel):
+              # PyInstaller 6.12 building/utils.py strip_paths_in_code
+              consts = tuple(strip(c, rel) if isinstance(c, type(co)) else c for c in co.co_consts)
+              return co.replace(co_consts=consts, co_filename=rel)
           def code(src, rel):
-              return hashlib.sha256(marshal.dumps(compile(src, rel, 'exec'))).hexdigest()
+              # compile_pymodule: compile with the absolute path, strip it, write a .pyc;
+              # the PYZ writer then re-marshals the code object loaded from that .pyc.
+              co = strip(compile(src, 'C:\\site\\' + rel, 'exec', optimize=0), rel)
+              return hashlib.sha256(marshal.dumps(marshal.loads(marshal.dumps(co)))).hexdigest()
           lib = pathlib.Path(sys.base_prefix, 'Lib')
           for mod, rel in (('json', 'json\\__init__.py'), ('_ios_support', '_ios_support.py')):
               path = lib / rel.replace('\\', '/')
@@ -284,7 +291,7 @@ jobs:
           zipp==3.23.0 --hash=sha256:071652d6115ed432f5ce1d34c336c0adfd6a884660d1e9712a256d3d3bd4b14e
           importlib-resources==6.5.2 --hash=sha256:789cfdc3ed28c78b67a06acb8126751ced69a3d5f79c095a98298cd8a760ccec
           packaging==26.3 --hash=sha256:d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c
-          setuptools==84.2.1 --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2
+          setuptools==80.9.0 --hash=sha256:062d34222ad13e0cc312a4c02d73f059e86a4acbfbdea8f8f76b28c99f306922
           pywin32-ctypes==0.2.3 --hash=sha256:8a1513379d709975552d202d942d9837758905c8d01eb82b8bcc30918929e7b8
           capstone==5.0.9 --hash=sha256:732cedbbb56d42e723f14d7af6387f1454194a820b4b96b56d1e53f865ef85d0
           unicorn==2.1.4 --hash=sha256:d7107500c64ce5c168fbff6bef9485b5db1350050036f4cea568650cf8bdbdf5
