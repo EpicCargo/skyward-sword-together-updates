@@ -1,0 +1,26 @@
+From f3a75d77b62554aa390889ad3dea385eef1a8776 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Thu, 10 Dec 2026 03:01:39 -0500
+Subject: [PATCH] Fix the throw trace's control-mode address (main+0x193235c =
+ 0x700193235c)
+
+---
+ runtime/hle/sst_dev.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/runtime/hle/sst_dev.c b/runtime/hle/sst_dev.c
+index 7e5b853..9dd4297 100644
+--- a/runtime/hle/sst_dev.c
++++ b/runtime/hle/sst_dev.c
+@@ -197,7 +197,7 @@ static void dev_update(Cpu *c) {
+             memcpy(&tilt,pl+0x6534,4);memcpy(&trig,pl+0x63f1,1);memcpy(pv,pl+0x6600,12);memcpy(&anim,pl+0x1a44,2);
+             // Swing check main+0xa6be84: control mode byte main+0x193235c (8/9, or 6 with flag main+0x1932358 == 1)
+             // selects 0x63f1 bit 7; otherwise it tests (player+0x6395 & 0xf).
+-            uint8_t mode=*(const uint8_t *)(uintptr_t)0x710193235cull,flag=*(const uint8_t *)(uintptr_t)0x7101932358ull,b6395=pl[0x6395];
++            uint8_t mode=*(const uint8_t *)(uintptr_t)0x700193235cull,flag=*(const uint8_t *)(uintptr_t)0x7001932358ull,b6395=pl[0x6395];
+             LOG("[sst-throw] action=%u tilt=%.2f trig=0x%02x b6395=0x%02x mode=%u flag=%u anim=0x%x pitchv=%.2f,%.2f,%.2f\n",
+                 (unsigned)local.pose.action,tilt,trig,b6395,mode,flag,anim,pv[0],pv[1],pv[2]);
+         }
+-- 
+2.43.0
+
