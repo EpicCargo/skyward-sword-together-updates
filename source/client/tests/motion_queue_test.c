@@ -79,6 +79,26 @@ int main(void) {
     setup();
     incoming(2, UINT32_MAX, 10); incoming(2, 0, 11);
     assert(motion_n == 1 && in_motion[0].sequence == 0 && in_motion[0].pos[0] == 11);
+
+    // Sticky incumbency ends with the incumbent's SCENE (a same-area reload), as on the host and
+    // relay: once its new pose is fresh again the lowest ID (this client) owns, not the old incumbent.
+    setup();
+    my_id = 1; snprintf(cfg.team, sizeof cfg.team, "team");
+    uint64_t now = sst_now_ms();
+    motion_eligible_since = now > 5000 ? now - 5000 : 1; motion_eligible_scene = area; // not listening
+    SstPlayer *two = &players[0];
+    snprintf(two->team, sizeof two->team, "team");
+    two->has_pose = true; two->pose.equip_flags = SST_MOTION_CAPABLE; two->pose.health = 12; two->pose_time_ms = now;
+    players[1].active = false;
+    incoming(2, 1, 10);
+    assert(sst_net_motion_owner(&area, true) == 2); // incumbent keeps it
+    Buf scene = {0};
+    put16(&scene, 2); putstr(&scene, area.stage); put8(&scene, area.room); put8(&scene, area.layer); put8(&scene, 0);
+    on_frame(T_SCENE, scene.b, scene.n);
+    assert(!two->has_pose);
+    two->has_pose = true; two->pose_time_ms = sst_now_ms(); // its post-reload pose arrives
+    assert(sst_net_motion_owner(&area, true) == 1);
+    motion_n = 0; my_id = 0; cfg.team[0] = 0;
     puts("motion queue PASS: reconnect generation replaces pending old stream, same-generation ordering and unrelated queues preserved");
     return 0;
 }

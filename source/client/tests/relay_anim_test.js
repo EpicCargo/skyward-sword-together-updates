@@ -81,6 +81,18 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
   await wait(100);
   assert.strictEqual(anims(b).length, 3);
   assert.ok(Math.abs(anims(b)[2].body.readFloatLE(2 + anim().length - 4) - 1.07) < 1e-6);
+  // A wall-clock step back on the relay machine must not keep A's old pose "fresh": once A stops
+  // posing for 1.5 s, B (fresh pose) owns. The relay times freshness on a monotonic clock.
+  const realNow = Date.now;
+  Date.now = () => realNow() - 3600 * 1000;
+  try {
+    await wait(1600);
+    b.sock.write(frame(POSE, pose()));
+    await wait(50);
+    b.sock.write(frame(ANIM, anim({ frameAt: 6 })));
+    await wait(100);
+  } finally { Date.now = realNow; }
+  assert.strictEqual(anims(a).length, 1);
   for (const x of [a, b, c]) x.sock.destroy();
   server.close();
   console.log('relay anim PASS: owner-only team/area forwarding, invalid bodies ignored without disconnect');

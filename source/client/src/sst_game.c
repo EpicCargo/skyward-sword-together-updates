@@ -434,6 +434,17 @@ bool sst_game_scene_announce(SstSceneAnnounce *last, const SstLocal *l) {
     return changed;
 }
 
+bool sst_game_scene_reloaded(const SstSceneAnnounce *before, const SstLocal *l) {
+    const SstScene *a = &before->scene, *b = &l->scene;
+    return l->valid && b->stage[0] && before->player_instance && l->player_instance != before->player_instance &&
+        !strncmp(a->stage, b->stage, sizeof a->stage) && a->room == b->room && a->layer == b->layer;
+}
+
+const SstScene *sst_game_scene_leave_next(const SstSceneAnnounce *before, const SstLocal *l) {
+    static const SstScene reloaded; // empty stage: nothing of the old instance stays held
+    return sst_game_scene_reloaded(before, l) ? &reloaded : &l->scene;
+}
+
 void sst_game_reset(void) {
     sst_disconnect();
     sst_world_reset();
@@ -495,9 +506,11 @@ void sst_frame(uint64_t frame) {
                 l.pose.pos[0], l.pose.pos[1], l.pose.pos[2], l.pose.health, l.pose.max_health, l.pose.action);
     }
     if (!g_wanted || sst_net_status(NULL, 0) != SST_ONLINE) return;
+    SstSceneAnnounce before = g_last_scene;
     if (sst_game_scene_announce(&g_last_scene, &l)) {
         SstSceneLeaveFn leave = atomic_load(&g_scene_leave);
-        if (leave) leave(&l.scene); // old-area events must precede SCENE on the reliable stream
+        // Old-area events must precede SCENE on the reliable stream, including a same-area reload.
+        if (leave) leave(sst_game_scene_leave_next(&before, &l));
         sst_net_send_scene(&l.scene);
     }
     if (l.valid) {

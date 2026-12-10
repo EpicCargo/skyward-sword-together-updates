@@ -11,13 +11,17 @@ import json
 import math
 import os
 import re
+import shutil
 import struct
+import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 import zlib
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
@@ -448,5 +452,215 @@ def main(root=ROOT):
     fetch_notices(config["root"])
 
 
+# Public per-file sources for a release whose official ZIP is no longer served.
+# Every pin keeps the release's own size/CRC32/SHA256, so this changes where the
+# bytes come from but not what is accepted.
+SOURCES = "windows-support-sources.json"
+SOURCE_HOSTS = {"repo.msys2.org", "www.python.org", "files.pythonhosted.org", "api.nuget.org"}
+MAX_SOURCE_ARCHIVE = 256 * 1024 * 1024
+SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def load_sources(config):
+    root = config["root"]
+    path = active_patchset(root) / SOURCES
+    if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(root):
+        raise RuntimeError(f"No public source pins ({SOURCES}) for the selected Windows release")
+    pins = json.loads(path.read_text())
+    if not isinstance(pins, dict) or (pins.get("url"), pins.get("archive_size"), pins.get("asset_digest")) != (
+            config["url"], config["archive_size"], config["asset_digest"]):
+        raise ValueError("Public source pins describe a different Windows release")
+    archives, entries = pins.get("archives"), pins.get("entries")
+    if not isinstance(archives, dict) or not isinstance(entries, list) or not entries:
+        raise ValueError("Public source pins need archives and entries")
+    for key, spec in archives.items():
+        parsed = urllib.parse.urlsplit(spec.get("url", "")) if isinstance(spec, dict) else None
+        size = spec.get("size") if parsed else None
+        if (not parsed or parsed.scheme != "https" or parsed.netloc not in SOURCE_HOSTS or parsed.query or
+                parsed.fragment or not isinstance(spec.get("sha256"), str) or not SHA256.fullmatch(spec["sha256"]) or
+                isinstance(size, bool) or not isinstance(size, int) or not 0 < size <= MAX_SOURCE_ARCHIVE or
+                spec.get("format") not in ("zip", "tar.zst")):
+            raise ValueError("Invalid public source archive pin: " + str(key))
+    names = set()
+    for entry in entries:
+        source = entry.get("source") if isinstance(entry, dict) else None
+        if (not isinstance(source, dict) or len({"archive", "engine_blob", "text", "missing"} & source.keys()) != 1 or
+                "archive" in source and (source["archive"] not in archives or not isinstance(source.get("member"), str)) or
+                "engine_blob" in source and not re.fullmatch(r"[0-9a-f]{40}", str(source["engine_blob"])) or
+                "text" in source and not isinstance(source["text"], str)):
+            raise ValueError("Invalid public source for a support file")
+        if (entry.get("name") in names or not SHA256.fullmatch(str(entry.get("sha256"))) or
+                any(isinstance(entry.get(k), bool) or not isinstance(entry.get(k), int) or entry[k] < 0
+                    for k in ("offset", "compressed", "size", "crc", "method")) or entry["size"] > MAX_MEMBER):
+            raise ValueError("Invalid pinned support file: " + str(entry.get("name")))
+        names.add(entry["name"])
+        target_path(entry, config)
+    return archives, entries
+
+
+def source_archive(key, spec, folder):
+    """Download (or reuse) one pinned archive; returns a path whose SHA256 was just checked."""
+    suffix = ".zip" if spec["format"] == "zip" else ".tar.zst"
+    path = folder / (spec["sha256"] + suffix)
+    if path.is_symlink():
+        raise ValueError("Symlink public source archive is not supported")
+
+    def matches(candidate):
+        digest = hashlib.sha256()
+        with candidate.open("rb") as source:
+            for block in iter(lambda: source.read(1048576), b""):
+                digest.update(block)
+        return candidate.stat().st_size == spec["size"] and digest.hexdigest() == spec["sha256"]
+
+    if path.is_file() and matches(path):
+        return path
+    print(f"Downloading public source {key} ({spec['size']} bytes)", flush=True)
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(prefix=path.name + ".", suffix=".part", dir=folder, delete=False) as output:
+        temporary = Path(output.name)
+    try:
+        with urllib.request.urlopen(spec["url"], timeout=90) as response, temporary.open("wb") as output:
+            length = 0
+            while block := response.read(1048576):
+                length += len(block)
+                if length > spec["size"]:
+                    raise RuntimeError(f"Public source {key} is larger than pinned")
+                output.write(block)
+        if not matches(temporary):
+            raise RuntimeError(f"Public source {key} does not match its pinned SHA256")
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return path
+
+
+def archive_members(path, fmt, wanted_members):
+    """Read only the named members of a verified archive; nothing is extracted to disk or run."""
+    found = {}
+    if fmt == "zip":
+        with zipfile.ZipFile(path) as archive:
+            for member, size in wanted_members.items():
+                try:
+                    info = archive.getinfo(member)
+                except KeyError:
+                    continue
+                if info.file_size == size:
+                    found[member] = archive.read(info)
+        return found
+    zstd = shutil.which("zstd")
+    if not zstd:
+        raise RuntimeError("The zstd command is required to read MSYS2 .pkg.tar.zst packages")
+    process = subprocess.Popen([zstd, "-dcq", "--", str(path)], stdout=subprocess.PIPE)
+    try:
+        with tarfile.open(fileobj=process.stdout, mode="r|") as archive:
+            for member in archive:
+                if member.name in wanted_members and member.isreg() and member.size == wanted_members[member.name]:
+                    found[member.name] = archive.extractfile(member).read()
+    finally:
+        process.stdout.close()
+        if process.wait() not in (0, -13):
+            raise RuntimeError("zstd could not read " + path.name)
+    return found
+
+
+def engine_blob(root, blob):
+    engine = root / "engine"
+    if not (engine / ".git").exists():
+        raise RuntimeError("Restore the engine checkout (scripts/restore-engine.py) before using public sources")
+    command = ["git", "-C", str(engine), "cat-file"]
+    if subprocess.run(command + ["-t", blob], capture_output=True, text=True).stdout.strip() != "blob":
+        return None
+    return subprocess.run(command + ["blob", blob], capture_output=True, check=True).stdout
+
+
+def publish(entry, data, config):
+    target = target_path(entry, config)
+    if (len(data) != entry["size"] or zlib.crc32(data) != entry["crc"] or
+            hashlib.sha256(data).hexdigest() != entry["sha256"]):
+        return False
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(prefix=target.name + ".", suffix=".part", dir=target.parent, delete=False) as output:
+        temporary = Path(output.name)
+        output.write(data)
+    try:
+        os.link(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return True
+
+
+def main_public(root=ROOT, extra=None):
+    """Assemble the pinned support set from public sources and optional local files."""
+    config = load_config(root)
+    config["cache"].mkdir(parents=True, exist_ok=True)
+    if manifest_entries(config, "support-manifest.json", complete=True) is not None:
+        print("Verified complete cached support; no public source request.")
+        fetch_notices(config["root"])
+        return
+    archives, entries = load_sources(config)
+    for entry in entries:
+        target = target_path(entry, config)
+        if target.exists() and not valid(entry, config):
+            raise FileExistsError(f"Existing mismatched support file was preserved: {target}; select a fresh cache")
+    needed = [entry for entry in entries if not valid(entry, config)]
+    by_archive = {}
+    for entry in needed:
+        if "archive" in entry["source"]:
+            by_archive.setdefault(entry["source"]["archive"], []).append(entry)
+    for key in sorted(by_archive):
+        spec = archives[key]
+        path = source_archive(key, spec, config["cache"] / "public-sources")
+        group = by_archive[key]
+        found = archive_members(path, spec["format"], {e["source"]["member"]: e["size"] for e in group})
+        for entry in group:
+            data = found.get(entry["source"]["member"])
+            if data is None or not publish(entry, data, config):
+                raise RuntimeError(f"{key} does not provide the pinned {entry['name']}")
+    missing = []
+    for entry in needed:
+        source = entry["source"]
+        if "archive" in source:
+            continue
+        data = None
+        if "engine_blob" in source:
+            data = engine_blob(config["root"], source["engine_blob"])
+            if data is not None and source.get("crlf"):
+                data = data.replace(b"\n", b"\r\n")
+        elif "text" in source:
+            data = source["text"].encode("utf-8")
+        if data is None and extra is not None:
+            # A separately obtained file is accepted only by its pinned size/CRC/SHA256.
+            candidate = Path(extra) / entry["name"]
+            if candidate.is_file() and not candidate.is_symlink() and candidate.stat().st_size == entry["size"]:
+                data = candidate.read_bytes()
+        if data is None or not publish(entry, data, config):
+            missing.append(entry)
+    if missing:
+        raise SystemExit("Verified public files were kept. No public source provides these pinned files:\n" +
+                         "\n".join(f"  {e['name']}: {e['source'].get('missing', 'source did not match')}"
+                                   for e in missing) +
+                         "\nSupply them with --extra DIR (checked against the same pins) or import a backup.")
+    manifest = []
+    for entry in entries:
+        if not valid(entry, config):
+            raise RuntimeError("Missing or corrupt support file: " + entry["name"])
+        manifest.append({key: value for key, value in entry.items() if key != "source"})
+    write_manifest(config, manifest, "support-manifest.json")
+    print(f"Verified complete support from public sources ({len(manifest)} files).")
+    fetch_notices(config["root"])
+
+
 if __name__ == "__main__":
-    main()
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--public-sources", action="store_true",
+                        help="assemble the pinned support files from public per-file sources")
+    parser.add_argument("--extra", type=Path,
+                        help="with --public-sources: folder of separately obtained files, accepted only by their pins")
+    arguments = parser.parse_args()
+    if arguments.extra and not arguments.public_sources:
+        parser.error("--extra requires --public-sources")
+    if arguments.public_sources:
+        main_public(extra=arguments.extra)
+    else:
+        main()

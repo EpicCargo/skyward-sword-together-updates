@@ -77,6 +77,7 @@ jobs:
             client/build/enemy_anim_test
           for check in net_regress_test host_id_wrap_test host_slow_reader_test skel_host_test; do "client/build/$check"; done
           node client/tests/relay_anim_test.js
+          node client/tests/relay_id_wrap_test.js
           node client/tests/relay_parity_test.js client/build/host_fixture
           client/build/lifecycle_soak_test --seconds 30 --quiet
           for check in prop_lifecycle_test prop_contention_test prop_event_host_test prop_event_net_test; do

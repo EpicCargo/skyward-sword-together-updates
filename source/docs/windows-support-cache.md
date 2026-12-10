@@ -42,3 +42,63 @@ See [the scalar validation record](../validation/windows-support-import-20261111
 This recovers dependencies from an existing backup. It does not provide a new
 download source, cross compiler, system headers, game files or a complete Windows
 build. Full builds retain their existing resource guards.
+
+## Rebuild the cache from public sources
+
+The upstream repository (`Apolinario-coder/SkyRecomp`) returned 404 on 2026-12-10, not just the
+release asset. `engine-patches/windows-support-sources.json` pins a public origin
+for 78 of the 85 support files. Each entry keeps the size, CRC32 and SHA256 that
+was recorded from the official v2.0.2 ZIP, so the accepted bytes are unchanged:
+
+```sh
+python3 scripts/restore-engine.py   # engine checkout first; 8 files come from its base tree
+python3 scripts/fetch-windows-support.py --public-sources --extra /path/to/separately-obtained-files
+```
+
+Every source archive is downloaded over HTTPS from an allowlisted host
+(repo.msys2.org, www.python.org, files.pythonhosted.org, api.nuget.org). Its
+pinned SHA256 is checked before it is opened. Only the named members are read in
+memory. Nothing is unpacked to disk or executed, and the MSYS2 `.pkg.tar.zst`
+packages need the `zstd` command. Each file is then checked against its own pin
+and published without overwriting. `support-manifest.json` is written only after
+all 85 files verify, and the normal command reuses it afterwards. Verified
+archives stay in `.deps/windows-upstream-v202/public-sources/`. That is 193 MB,
+mostly the 157 MB Windows SDK NuGet package. The resulting manifest is
+byte-identical to one from the official release, including its original
+`validation` text. A clean-cache run on 2026-12-10 downloaded all 11 archives
+and reproduced the preserved 85-file support folder and manifest exactly. The 7
+unsourced files were supplied with `--extra`.
+
+| Support files | Public source (version) |
+|---|---|
+| `SDL3.dll`, `libshaderc_shared.dll`, `libgcc_s_seh-1.dll`, `libstdc++-6.dll`, `libwinpthread-1.dll`, `libiconv-2.dll` | MSYS2 UCRT64 packages: sdl3 3.4.18-1, shaderc 2026.4-1, libgcc and libstdc++ 16.2.0-4, libwinpthread 14.0.0.r426.g4564ee4b5-1, libiconv 1.19-1 |
+| `skygen/_internal/python313.dll`, `VCRUNTIME140*.dll`, `libffi-8.dll`, 7 `.pyd` | python.org `python-3.13.7-embed-amd64.zip` |
+| 43 `skygen/_internal/api-ms-win-*.dll` and `ucrtbase.dll` | NuGet `Microsoft.Windows.SDK.CPP` 10.0.26100.4654, `c/Redist/10.0.26100.0/ucrt/DLLs/x64` |
+| `unicorn.dll`, `capstone.dll`, lz4 `.pyd` and dist-info files | PyPI wheels unicorn 2.1.4 (cp37-abi3), capstone 5.0.9, lz4 4.4.5 (cp313) |
+| lz4 `INSTALLER` and `RECORD` | pip-generated text, pinned inline |
+| `Baloo2-*`, `icon.png`, `LICENSE*`, `skygen/_internal/rando/patch_variants.json` | Git blobs of the engine base tree (`patch_variants.json` with CRLF line endings, as in the Windows checkout) |
+
+These 7 files have no public origin. They were build outputs that existed only in
+the deleted release:
+
+- `avcodec-63.dll`, `avformat-63.dll`, `avutil-61.dll`, `swscale-10.dll`: the LGPL
+  FFmpeg 9.0.2 that `engine/tools/build_deps_windows.sh` built in MSYS2. Its source
+  tarball pin (`8c385028…e002e`) still matches ffmpeg.org.
+- `skygen/skygen.exe`, `skygen/lasgen.exe` (identical copies) and
+  `skygen/_internal/base_library.zip`: PyInstaller 6.22.3 output of
+  `tools/skygen.spec` under Python 3.13.7.
+
+Supply them with `--extra DIR`, using the same relative names. Any file there is
+accepted only if it matches its pin, so its origin does not matter. They can also
+come from a verified backup through the offline importer. To make a clean PC fully
+independent, rebuild these 7 files on Windows. Use the pristine `engine-patches/base.txt`
+tree, not the patched engine: patch 0075 depends on the bundled generator
+predating the throw-site patch. Build FFmpeg with `tools/build_deps_windows.sh`, and
+skygen with python.org 3.13.7 plus pyinstaller 6.22.3, capstone 5.0.9, unicorn
+2.1.4 and lz4 4.4.5, from a CRLF checkout. Compare each output with these pins.
+A mismatch is expected unless the build is reproducible. Any new pin needs a
+reviewed change to the sources file and to `support-manifest` expectations.
+
+The source archive pins are SHA256 values of what each official HTTPS origin
+served on 2026-12-10. MSYS2 package signatures and python.org Sigstore bundles
+were not checked separately.

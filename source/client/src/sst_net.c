@@ -568,6 +568,10 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
             p->scene=scene;
             p->has_pose = false;  // a pose from the old stage must not be drawn in the new one
             p->udp_scene=0;
+            // The host and relay forget a peer's enemy-motion incumbency on its SCENE (including a
+            // same-area reload); do the same, or this client keeps deferring to it while the host
+            // elects the lowest ID and nobody streams until the 1 s incumbency runs out.
+            if (motion_incumbent == id) motion_incumbent_at = 0;
         }
         break;
     }

@@ -16,6 +16,10 @@ const questReserved = new Set([35,326,360,361,373,382,383,384,386,387,394,395,39
 const crystalReceipts = new Set([934,935,936,938,940,941,942,943,944,945,946,947,3620,3636,3639]);
 const containerScenes = new Set(require('./reward-catalogue.json').filter(([i]) => i >= 832).map(([i]) => i));
 const MAX_FRAME = 65536;
+// Monotonic milliseconds (like sst_now_ms in the C host): a wall-clock step on the relay machine
+// must not keep an old pose fresh or a stale enemy-motion incumbent elected.
+const wallStart = Date.now(), monoStart = performance.now();
+const nowMs = () => wallStart + Math.floor(performance.now() - monoStart);
 const T = {
   HELLO: 0x01, WELCOME: 0x02, PLAYER_JOIN: 0x03, PLAYER_LEAVE: 0x04, ERROR: 0x05, PING: 0x06, PONG: 0x07,
   SCENE: 0x10, POSE: 0x11, SKEL: 0x12, FLAG: 0x20, WORLD_REQUEST: 0x21, RESYNC: 0x22, CHEST: 0x23, WORLD_DONE: 0x24, ENEMY: 0x30, MOTION: 0x31,
@@ -29,14 +33,14 @@ const regularEnemies = new Set([
 ]);
 function sameArea(a, b) { return a.stage === b.stage && a.room === b.room && a.layer === b.layer; }
 function motionEligible(p) {
-  return p.pose?.length === 36 && Date.now() - p.poseTime <= 1500 &&
+  return p.pose?.length === 36 && nowMs() - p.poseTime <= 1500 &&
     (p.pose[34] & 0xe0) === 0x20 && p.pose.readUInt16LE(30) > 0;
 }
 // Mirrors sst_host.c motion_owner + sst_motion_pick_owner_sticky: the peer whose MOTION was relayed
 // most recently in this area (within 1000 ms) keeps ownership while eligible; otherwise lowest ID.
 const MOTION_INCUMBENT_MS = 1000;
 function motionOwner(p, area, peers) {
-  const now = Date.now();
+  const now = nowMs();
   const eligible = [p, ...peers].filter(o => o.team === p.team && o.scene && sameArea(o.scene, area) && motionEligible(o));
   const incumbent = eligible.filter(o => o.motionAt && now - o.motionAt <= MOTION_INCUMBENT_MS)
     .sort((a, b) => b.motionAt - a.motionAt)[0];
@@ -258,7 +262,7 @@ function frame(type, ...parts) {
   return Buffer.concat([head, body]);
 }
 
-function createRelay({ log = () => {} } = {}) {
+function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test hook for id wraparound
   const rooms = new Map();   // room name -> { players: Map<id, Player>, teams: Map<team, Map<key, Buffer>> }
   const sessions = new Map(); // session hex -> Player
   let nextId = 1;
@@ -311,6 +315,17 @@ function createRelay({ log = () => {} } = {}) {
     if (v.forward) for (const o of others(p)) if (o.team === p.team && sameArea(o.scene, p.scene)) send(o, forwarded(type, p, body));
   }
 
+  // Ids wrap after 0xfff0 joins; skip any id a retained session still holds so a long-lived
+  // relay never gives a newcomer the id of a live (or reconnectable) player.
+  function allocId() {
+    const used = new Set([...sessions.values()].map(s => s.id));
+    for (let n = 0; n < maxId; n++) {
+      const id = nextId;
+      nextId = nextId >= maxId ? 1 : nextId + 1;
+      if (!used.has(id)) return id;
+    }
+    return 0;
+  }
   function onHello(sock, r) {
     // Check the version before parsing the rest so any other build (or a body too short to
     // carry one) gets a readable ERROR instead of a silent drop.
@@ -330,8 +345,9 @@ function createRelay({ log = () => {} } = {}) {
       log(`reconnect #${p.id} ${name}`);
     } else {
       if (p) leave(p);
-      p = { id: nextId++, name, room: roomName, team, session, sock, scene: { stage: '', room: 0, layer: 0, entrance: 0 } };
-      nextId = nextId > 0xfff0 ? 1 : nextId;
+      const id = allocId();
+      if (!id) { sock.end(frame(T.ERROR, strBuf('Relay full'))); return null; }
+      p = { id, name, room: roomName, team, session, sock, scene: { stage: '', room: 0, layer: 0, entrance: 0 } };
       sessions.set(session, p);
       room(roomName).players.set(p.id, p);
       log(`join #${p.id} ${name} room="${roomName}" team="${team}"`);
@@ -382,7 +398,7 @@ function createRelay({ log = () => {} } = {}) {
       }
       case T.POSE:
         if (body.length !== 36) throw new Error('invalid pose');
-        p.pose = body; p.poseTime = Date.now();
+        p.pose = body; p.poseTime = nowMs();
         for (const o of others(p)) if (o.scene.stage === p.scene.stage) send(o, forwarded(T.POSE, p, body));
         break;
       case T.SKEL: // optional streamed skeleton segment, opaque; same area, dropped under backpressure
@@ -411,7 +427,7 @@ function createRelay({ log = () => {} } = {}) {
         for (const [index, item] of chestCache(p)) send(p, forwarded(T.CHEST, sys, Buffer.concat([u16(index), u16(item)])));
         for (const [key, value] of teamCache(p))
           send(p, forwarded(T.FLAG, sys, Buffer.from([key >>> 16, key & 0xff, (key >>> 8) & 0xff, value])));
-        for (const o of others(p)) if (o.team === p.team && o.pose && Date.now() - o.poseTime < 1000)
+        for (const o of others(p)) if (o.team === p.team && o.pose && nowMs() - o.poseTime < 1000)
           send(p, forwarded(T.POSE, o, o.pose));
         if (body.length === 4) send(p, frame(T.WORLD_DONE, body));
         break;
@@ -440,8 +456,8 @@ function createRelay({ log = () => {} } = {}) {
       }
       case T.RESYNC:
         if (body.length) throw new Error('invalid resync request');
-        if (Date.now() - (p.lastRequest || 0) >= 1000) {
-          p.lastRequest = Date.now();
+        if (nowMs() - (p.lastRequest || 0) >= 1000) {
+          p.lastRequest = nowMs();
           for (const o of others(p)) if (o.team === p.team) send(o, forwarded(type, p, body));
         }
         break;
@@ -466,7 +482,7 @@ function createRelay({ log = () => {} } = {}) {
           if (!Number.isFinite(v) || Math.abs(v) > (offset >= 32 ? 1000 : 1e6)) valid = false;
         }
         if (!valid || motionOwner(p, area, others(p)) !== p.id) break;
-        p.motionAt = Date.now();
+        p.motionAt = nowMs();
         for (const o of others(p)) if (o.team === p.team && sameArea(o.scene, area) && o.sock.writableLength < 65536)
           send(o, forwarded(T.MOTION, p, body));
         break;
@@ -497,7 +513,7 @@ function createRelay({ log = () => {} } = {}) {
       case T.PROPS_ALL: { // optional carried objects; malformed bodies are ignored, never fatal
         const prop = propDecode(body, false);
         if (!prop || (type === T.PROP && prop.key.profile !== PROP.PROFILE)) break;
-        const now = Date.now();
+        const now = nowMs();
         if (propEligible(p, prop, now) && propRate(p, prop.phase, now)) propRelay(p, type, prop, body, now);
         break;
       }
@@ -505,7 +521,7 @@ function createRelay({ log = () => {} } = {}) {
         const prop = propDecode(body, true);
         // PLACE/REVOKE on 0x36 are host-originated only; a peer cannot forge them.
         if (!prop || ![PROP.THROW, PROP.BREAK, PROP.DROP].includes(prop.phase)) break;
-        const now = Date.now();
+        const now = nowMs();
         if (propEligible(p, prop, now) && propRate(p, prop.phase === PROP.THROW ? PROP.CARRY : PROP.PLACE, now))
           propRelay(p, T.PROP_EVENT, prop, body, now);
         break;

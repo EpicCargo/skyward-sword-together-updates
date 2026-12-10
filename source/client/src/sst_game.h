@@ -65,6 +65,12 @@ typedef struct { SstScene scene; uint32_t player_instance; } SstSceneAnnounce;
 // True when `l` must be (re)announced as SCENE; records it in `last`. An invalid
 // read compares the scene only and keeps the last known instance.
 bool sst_game_scene_announce(SstSceneAnnounce *last, const SstLocal *l);
+// True when `l` is a new player instance in the stage/room/layer recorded by `before`
+// (death/continue, recovery reload): the area stays, but every native object restarted.
+bool sst_game_scene_reloaded(const SstSceneAnnounce *before, const SstLocal *l);
+// The `next` an announced SCENE passes to the scene-leave callback: the new area, or an
+// empty-stage scene for a same-area reload so the old instance's held objects still DROP.
+const SstScene *sst_game_scene_leave_next(const SstSceneAnnounce *before, const SstLocal *l);
 // Reads the local player through `layout`. valid=false when there is no player or the data looks wrong.
 SstLocal sst_game_read_local(const SstGameLayout *layout, uint32_t tick);
 // Fresh renderer metadata for the currently published actor/scene only. Never
@@ -120,7 +126,8 @@ const char *sst_game_team(void); // effective connection team; saved direct-play
 void sst_game_reset(void); // engine reboot, after the old guest threads have stopped
 // Called on the render thread immediately before this client announces a new SCENE, while the
 // transport still accepts events for the old area (the prop bridge sends its room-change DROPs
-// here). The callback must not touch guest memory. NULL unregisters.
+// here). The callback must not touch guest memory. NULL unregisters. `next` has an empty
+// stage when the area is unknown (load gap) or was reloaded in place (sst_game_scene_leave_next).
 typedef void (*SstSceneLeaveFn)(const SstScene *next);
 void sst_game_set_scene_leave(SstSceneLeaveFn fn);
 // Once per presented frame, from the engine.

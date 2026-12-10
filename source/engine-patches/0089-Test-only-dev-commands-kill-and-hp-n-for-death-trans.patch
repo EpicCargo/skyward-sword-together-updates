@@ -1,0 +1,51 @@
+From d23dd517a34aee2ede9e6ab2040bce1eced66f0a Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Thu, 10 Dec 2026 15:14:12 -0500
+Subject: [PATCH] Test-only dev commands kill and hp <n> for death-transition
+ runs
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/hle/sst_dev.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/runtime/hle/sst_dev.c b/runtime/hle/sst_dev.c
+index d151784..e1c0ed2 100644
+--- a/runtime/hle/sst_dev.c
++++ b/runtime/hle/sst_dev.c
+@@ -154,6 +154,7 @@ static float test_place_x,test_place_z;static bool test_place_pending;static int
+ static unsigned test_throw_ticks; // test-only: answer the carried-object swing check (tools/patches.py THROW_GESTURE_SITE)
+ static volatile bool test_throw_ready;
+ static unsigned test_watch_off,test_watch_len; // test-only: 'watchp <hex off> <hex len>' arms the write watch on the player
++static int test_health=-1; // test-only: 'hp <n>' / 'kill' (= hp 0) set FileMgr current health (quarter hearts)
+ int rt_throw_force(Cpu *c) { (void)c; if (!test_throw_ready) return 0; LOG("[sst-dev] throwpoke: swing check forced\n"); return 1; }
+ static void test_input(void) {
+     if(!ENV("LARECOMP_DEBUG_DATA"))return;
+@@ -177,6 +178,8 @@ static void test_input(void) {
+         unsigned off=0,len=0;
+         if(sscanf(line,"watchp %x %x",&off,&len)==2 && off<0x10000 && len && len<=0x40){test_watch_off=off;test_watch_len=len;}
+     }
++    else if(n>=1 && !strcmp(command,"kill"))test_health=0;  // test-only: death transitions (COOP-REMAINING 2/5)
++    else if(n>=2 && !strcmp(command,"hp") && number<=80)test_health=(int)number;
+     else if(n>=1 && !strcmp(command,"rejoin") && !sst_host_port()){LOG("[sst-dev] rejoin: dropping and reconnecting the co-op link\n");sst_connect();}  // test-only, joiners only
+ }
+ static void dev_update(Cpu *c) {
+@@ -214,6 +217,15 @@ static void dev_update(Cpu *c) {
+                 (unsigned)local.pose.action,tilt,trig,b6395,mode,flag,anim,pv[0],pv[1],pv[2]);
+         }
+     }
++    if(ready && test_health>=0) {  // test-only: write the verified FileMgr health field (sst_game.c off_health)
++        uint64_t fm=read64(SST_LAYOUT_SSHD_100.file_mgr_ptr),at=fm+SST_LAYOUT_SSHD_100.off_health;
++        unsigned target=(unsigned)test_health;test_health=-1;
++        uint16_t before=ptr(fm,SST_LAYOUT_SSHD_100.off_health+2u)?read16(at):0;
++        if(before && before<=80 && target<=local.pose.max_health) {
++            uint16_t value=(uint16_t)target;memcpy((void *)(uintptr_t)at,&value,2);
++            LOG("[sst-dev] test health %u -> %u (read back %u)\n",before,target,read16(at));
++        } else LOG("[sst-dev] test health refused: current=%u target=%u capacity=%u\n",before,target,local.pose.max_health);
++    }
+     if(ready && test_place_pending) {  // LARECOMP_DEBUG_DATA test placement (x/z only, height kept)
+         test_place_pending=false;
+         for(unsigned copy=0;copy<1;copy++){
+-- 
+2.43.0
+

@@ -100,6 +100,7 @@ enemy-anim-test: $(B)/enemy_anim_test $(B)/anim_net_test $(B)/anim_host_test
 	./$(B)/anim_net_test
 	./$(B)/anim_host_test
 	node tests/relay_anim_test.js
+	node tests/relay_id_wrap_test.js
 
 test: $(B)/enemy_anim_test $(B)/anim_net_test $(B)/anim_host_test
 
@@ -195,6 +196,7 @@ test: $(B)/prop_roster_test $(B)/origin_test $(B)/geometry_only_test $(B)/phase_
 	./$(B)/anim_net_test
 	./$(B)/anim_host_test
 	node tests/relay_anim_test.js
+	node tests/relay_id_wrap_test.js
 	node tests/relay_parity_test.js $(B)/host_fixture
 	./$(B)/probe_tracks_test
 	python3 -c 'import subprocess,tempfile; d=tempfile.TemporaryDirectory(prefix="sst-probe-"); subprocess.run(["./$(B)/pose_probe_test",d.name],check=True); d.cleanup()'

@@ -179,6 +179,11 @@ int main(void) {
         assert(!sst_world_flag_allowed(SST_WORLD_STORY, flag));
         assert(!sst_world_receive(&w, SST_WORLD_STORY, flag, 1));
     }
+    // Thunder Dragon heart piece proof has no reward transaction: sharing it would let a
+    // teammate's dragon skip the receiver's own heart piece permanently.
+    assert(!sst_world_flag_allowed(SST_WORLD_STORY, 511));
+    assert(!sst_world_receive(&w, SST_WORLD_STORY, 511, 1));
+    assert(sst_world_flag_allowed(SST_WORLD_STORY, 512)); // Hylian Shield travels by receipt 5378
     for (unsigned id = 206; id <= 210; id++) {
         assert(sst_chest_trial_reserved(id));
         assert(!sst_world_receive(&w, SST_WORLD_STORY, id, 1));

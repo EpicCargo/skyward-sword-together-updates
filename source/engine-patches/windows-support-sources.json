@@ -1,0 +1,1350 @@
+{
+ "description": "Per-file public sources for the SkyRecomp v2.0.2 Windows support set. Every file keeps the size, CRC32 and SHA256 recorded from the official release ZIP; a source is accepted only when its archive SHA256 and the extracted bytes match.",
+ "url": "https://github.com/Apolinario-coder/SkyRecomp/releases/download/v2.0.2/SkyRecomp-v2.0.2-Windows.zip",
+ "archive_size": 1881203900,
+ "asset_digest": "sha256:5d8dd9158d44b005759a0c6d061febcc148ff29b820e6eb85a4ac5ead3898e0f",
+ "archives": {
+  "msys2-sdl3": {
+   "url": "https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-sdl3-3.4.18-1-any.pkg.tar.zst",
+   "sha256": "f9f8e2fe9858868e7653b24c973bcc8c19dea1096afc8c905bf1cd1a87960442",
+   "format": "tar.zst",
+   "size": 2497713
+  },
+  "msys2-shaderc": {
+   "url": "https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-shaderc-2026.4-1-any.pkg.tar.zst",
+   "sha256": "a4ad271f76acd2307ed67738770b30d6486bd3c7acff63ba83dd13e56ce9ab82",
+   "format": "tar.zst",
+   "size": 3794027
+  },
+  "msys2-libiconv": {
+   "url": "https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-libiconv-1.19-1-any.pkg.tar.zst",
+   "sha256": "9a500f38c2b91808741c62fae746b3e9110b33a1ecf5c30fa0c66dbedddf7e16",
+   "format": "tar.zst",
+   "size": 744750
+  },
+  "msys2-libgcc": {
+   "url": "https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-libgcc-16.2.0-4-any.pkg.tar.zst",
+   "sha256": "de65b4adae899d9278427402e29d03860bacba481794460f3a1d078610cbb783",
+   "format": "tar.zst",
+   "size": 77220
+  },
+  "msys2-libstdcxx": {
+   "url": "https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-libstdc%2B%2B-16.2.0-4-any.pkg.tar.zst",
+   "sha256": "2211dbbf1220287e49f5d66bb6cb09ee5a157901a485197553c9a940cc902d5b",
+   "format": "tar.zst",
+   "size": 795771
+  },
+  "msys2-libwinpthread": {
+   "url": "https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-libwinpthread-14.0.0.r426.g4564ee4b5-1-any.pkg.tar.zst",
+   "sha256": "f8de8153bbc0e47ba244a423c12c426fa1d9f56395117ecaa34c6ad6ebed6ca3",
+   "format": "tar.zst",
+   "size": 30667
+  },
+  "python-3.13.7-embed": {
+   "url": "https://www.python.org/ftp/python/3.13.7/python-3.13.7-embed-amd64.zip",
+   "sha256": "f6cca216a359be84797cabb54149ce5e062afb16cc7567eb7fc51cacb2d86b65",
+   "format": "zip",
+   "size": 10922561
+  },
+  "pypi-unicorn": {
+   "url": "https://files.pythonhosted.org/packages/70/3d/de7be9bd1addabe6d8a1369381f8a080400c349850e978689c5e18287957/unicorn-2.1.4-cp37-abi3-win_amd64.whl",
+   "sha256": "d7107500c64ce5c168fbff6bef9485b5db1350050036f4cea568650cf8bdbdf5",
+   "format": "zip",
+   "size": 15943079
+  },
+  "pypi-capstone": {
+   "url": "https://files.pythonhosted.org/packages/50/e6/6f06fdb6a9ed32b2f7cd9c036b92d5324112c3ef7080f2c71efc367d40dd/capstone-5.0.9-py3-none-win_amd64.whl",
+   "sha256": "732cedbbb56d42e723f14d7af6387f1454194a820b4b96b56d1e53f865ef85d0",
+   "format": "zip",
+   "size": 1273459
+  },
+  "pypi-lz4": {
+   "url": "https://files.pythonhosted.org/packages/18/e0/f06028aea741bbecb2a7e9648f4643235279a770c7ffaf70bd4860c73661/lz4-4.4.5-cp313-cp313-win_amd64.whl",
+   "sha256": "da68497f78953017deb20edff0dba95641cc86e7423dfadf7c0264e1ac60dc22",
+   "format": "zip",
+   "size": 99502
+  },
+  "nuget-windows-sdk-cpp": {
+   "url": "https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.cpp/10.0.26100.4654/microsoft.windows.sdk.cpp.10.0.26100.4654.nupkg",
+   "sha256": "39173d78ec05c7c123928fd45f5f3b84d2933c1a87cec015c90227b30bc950bd",
+   "format": "zip",
+   "size": 156526451
+  }
+ },
+ "entries": [
+  {
+   "archive_name": "avcodec-63.dll",
+   "method": 8,
+   "crc": 3369710325,
+   "compressed": 1477441,
+   "size": 4211200,
+   "offset": 0,
+   "name": "avcodec-63.dll",
+   "end": 1477532,
+   "sha256": "933d901d16f2cf46fd8277be243268e6d48e4d7aa49612d762a4bfc2c7bf1d63",
+   "source": {
+    "missing": "LGPL FFmpeg 9.0.2 built by upstream tools/build_deps_windows.sh in MSYS2; no public binary"
+   }
+  },
+  {
+   "archive_name": "avformat-63.dll",
+   "method": 8,
+   "crc": 3361189090,
+   "compressed": 267954,
+   "size": 536064,
+   "offset": 1477533,
+   "name": "avformat-63.dll",
+   "end": 1745579,
+   "sha256": "136b290d1455c108b3c9e53c4a7d79bb6b1e56bc28deaabdbd3ef66e333ea1a9",
+   "source": {
+    "missing": "LGPL FFmpeg 9.0.2 built by upstream tools/build_deps_windows.sh in MSYS2; no public binary"
+   }
+  },
+  {
+   "archive_name": "avutil-61.dll",
+   "method": 8,
+   "crc": 621076707,
+   "compressed": 363029,
+   "size": 881152,
+   "offset": 1745580,
+   "name": "avutil-61.dll",
+   "end": 2108699,
+   "sha256": "b100a5eecf453d0338d25f41b83a19f9d373bb899985572f31fe893c21bff720",
+   "source": {
+    "missing": "LGPL FFmpeg 9.0.2 built by upstream tools/build_deps_windows.sh in MSYS2; no public binary"
+   }
+  },
+  {
+   "archive_name": "Baloo2-OFL.txt",
+   "method": 8,
+   "crc": 2674418860,
+   "compressed": 1951,
+   "size": 4384,
+   "offset": 2108700,
+   "name": "Baloo2-OFL.txt",
+   "end": 2110742,
+   "sha256": "ad09b05dc8bc678c9daf7c4c5f7ef1f55e5726127f4330b2e98e40b9dffcb860",
+   "source": {
+    "engine_blob": "72adb492d4f0ede2a9dbdefed607f33ad3a6fc68",
+    "path": "fonts/Baloo2-OFL.txt",
+    "crlf": false
+   }
+  },
+  {
+   "archive_name": "Baloo2-SemiBold.ttf",
+   "method": 8,
+   "crc": 3791026811,
+   "compressed": 263901,
+   "size": 665788,
+   "offset": 2110743,
+   "name": "Baloo2-SemiBold.ttf",
+   "end": 2374740,
+   "sha256": "d12984e4dddf94b94cd39167d79a49cb9a0e19a207666c752562cb482e6c55a3",
+   "source": {
+    "engine_blob": "517d498cc91fe917168b1456f97560168f07952f",
+    "path": "fonts/Baloo2-SemiBold.ttf",
+    "crlf": false
+   }
+  },
+  {
+   "archive_name": "icon.png",
+   "method": 8,
+   "crc": 3277371036,
+   "compressed": 146478,
+   "size": 148894,
+   "offset": 2391152,
+   "name": "icon.png",
+   "end": 2537715,
+   "sha256": "d98ad7e2ba3f1cce69450bb272f239a62eccc0bab211c1ba23b71d0dbf1c5460",
+   "source": {
+    "engine_blob": "35b875dc9f01168b012c09d406c03f2542df6447",
+    "path": "docs/icon/icon_1024.png",
+    "crlf": false
+   }
+  },
+  {
+   "archive_name": "libgcc_s_seh-1.dll",
+   "method": 8,
+   "crc": 2669313612,
+   "compressed": 66518,
+   "size": 150537,
+   "offset": 2537716,
+   "name": "libgcc_s_seh-1.dll",
+   "end": 2604329,
+   "sha256": "68ca4574b331402879dec403ba4f14491c9b8fc4aa3f4a41432008714b9bc5df",
+   "source": {
+    "archive": "msys2-libgcc",
+    "member": "ucrt64/bin/libgcc_s_seh-1.dll"
+   }
+  },
+  {
+   "archive_name": "libiconv-2.dll",
+   "method": 8,
+   "crc": 1714356487,
+   "compressed": 763133,
+   "size": 1141951,
+   "offset": 2604330,
+   "name": "libiconv-2.dll",
+   "end": 3367554,
+   "sha256": "94ec68fb8d342b6c91b6b48a8d95092819cdcd006a7166e0b68062f946afd08a",
+   "source": {
+    "archive": "msys2-libiconv",
+    "member": "ucrt64/bin/libiconv-2.dll"
+   }
+  },
+  {
+   "archive_name": "libshaderc_shared.dll",
+   "method": 8,
+   "crc": 1506901810,
+   "compressed": 4081395,
+   "size": 10657197,
+   "offset": 3367555,
+   "name": "libshaderc_shared.dll",
+   "end": 7449048,
+   "sha256": "331df8a45983735b823c893a9b872c3414af6eadca9fa189d0b6dfe97960b3cf",
+   "source": {
+    "archive": "msys2-shaderc",
+    "member": "ucrt64/bin/libshaderc_shared.dll"
+   }
+  },
+  {
+   "archive_name": "libstdc++-6.dll",
+   "method": 8,
+   "crc": 1789623028,
+   "compressed": 931464,
+   "size": 2659194,
+   "offset": 7449049,
+   "name": "libstdc++-6.dll",
+   "end": 8380605,
+   "sha256": "b30dbd914d903992acb28b38455947153886656beafbd91c465c31aa258f9c45",
+   "source": {
+    "archive": "msys2-libstdcxx",
+    "member": "ucrt64/bin/libstdc++-6.dll"
+   }
+  },
+  {
+   "archive_name": "libwinpthread-1.dll",
+   "method": 8,
+   "crc": 1189976638,
+   "compressed": 28047,
+   "size": 64574,
+   "offset": 8380606,
+   "name": "libwinpthread-1.dll",
+   "end": 8408749,
+   "sha256": "76cc52adfcdb8c800813b2ae8da42a908934eb1ee54ce8e9744fc8d703c76ee1",
+   "source": {
+    "archive": "msys2-libwinpthread",
+    "member": "ucrt64/bin/libwinpthread-1.dll"
+   }
+  },
+  {
+   "archive_name": "LICENSE",
+   "method": 8,
+   "crc": 3221330231,
+   "compressed": 816,
+   "size": 1391,
+   "offset": 8408750,
+   "name": "LICENSE",
+   "end": 8409650,
+   "sha256": "82366d6b052c2608d7458b81a869249abed63932bd88fa03ca8f7a136f8602e3",
+   "source": {
+    "engine_blob": "332a9f76ae51d0af63ced083d69cdfd749368d26",
+    "path": "LICENSE",
+    "crlf": false
+   }
+  },
+  {
+   "archive_name": "LICENSE-LASRecomp",
+   "method": 8,
+   "crc": 3515424777,
+   "compressed": 690,
+   "size": 1193,
+   "offset": 8409651,
+   "name": "LICENSE-LASRecomp",
+   "end": 8410435,
+   "sha256": "5817fb6b90c01ffaa20cac276d64bb3424c32c8d7bcb1d21e188adfb30cb8042",
+   "source": {
+    "engine_blob": "e459dca461a8a1f76eeda85aad906118948d6daf",
+    "path": "LICENSE-LASRecomp",
+    "crlf": false
+   }
+  },
+  {
+   "archive_name": "LICENSE-ReShade.txt",
+   "method": 8,
+   "crc": 1327319668,
+   "compressed": 756,
+   "size": 1479,
+   "offset": 8410436,
+   "name": "LICENSE-ReShade.txt",
+   "end": 8411288,
+   "sha256": "b6e00c2a7a4c7627a874b3423b500db7769ce682142d386daad840c9e591588f",
+   "source": {
+    "engine_blob": "e6b1c87f194f2a0c79f9192dab0deae2ed528324",
+    "path": "third_party/reshade/LICENSE",
+    "crlf": false
+   }
+  },
+  {
+   "archive_name": "LICENSE-xxHash",
+   "method": 8,
+   "crc": 3103954990,
+   "compressed": 738,
+   "size": 1389,
+   "offset": 8411289,
+   "name": "LICENSE-xxHash",
+   "end": 8412118,
+   "sha256": "6ffedbc0f7878612d2b23589f1ff2ab15633e1df7963a5d9fc750ec5500c7e7a",
+   "source": {
+    "engine_blob": "e4c5da7234eca7baad9a46f0b144e49ccad2e500",
+    "path": "third_party/xxhash/LICENSE",
+    "crlf": false
+   }
+  },
+  {
+   "archive_name": "SDL3.dll",
+   "method": 8,
+   "crc": 2989816621,
+   "compressed": 1674539,
+   "size": 4033450,
+   "offset": 8417747,
+   "name": "SDL3.dll",
+   "end": 10092371,
+   "sha256": "7c856cc78c474d4b6463502ecfcfdf2b5f331c6aab14309fcca374a73009305a",
+   "source": {
+    "archive": "msys2-sdl3",
+    "member": "ucrt64/bin/SDL3.dll"
+   }
+  },
+  {
+   "archive_name": "swscale-10.dll",
+   "method": 8,
+   "crc": 3533160726,
+   "compressed": 560928,
+   "size": 1751040,
+   "offset": 14352747,
+   "name": "swscale-10.dll",
+   "end": 14913766,
+   "sha256": "f13d384a96819a92866b81bac11f2b7b6e1d05df72a9657f207f2f907edbf1f2",
+   "source": {
+    "missing": "LGPL FFmpeg 9.0.2 built by upstream tools/build_deps_windows.sh in MSYS2; no public binary"
+   }
+  },
+  {
+   "archive_name": "skygen/lasgen.exe",
+   "method": 8,
+   "crc": 2477716482,
+   "compressed": 2037311,
+   "size": 2220519,
+   "offset": 77898325,
+   "name": "skygen/lasgen.exe",
+   "end": 79935730,
+   "sha256": "6317d2cb00006f75b825d8bbfb8880b97bd9e8a4c19d459ce783648236b8e665",
+   "source": {
+    "missing": "identical copy of skygen/skygen.exe in the release; no public binary"
+   }
+  },
+  {
+   "archive_name": "skygen/skygen.exe",
+   "method": 8,
+   "crc": 2477716482,
+   "compressed": 2037311,
+   "size": 2220519,
+   "offset": 79935731,
+   "name": "skygen/skygen.exe",
+   "end": 81973136,
+   "sha256": "6317d2cb00006f75b825d8bbfb8880b97bd9e8a4c19d459ce783648236b8e665",
+   "source": {
+    "missing": "PyInstaller 6.22.3 output of upstream tools/skygen.spec at the base commit; no public binary"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-core-console-l1-1-0.dll",
+   "method": 8,
+   "crc": 3106404098,
+   "compressed": 8703,
+   "size": 22872,
+   "offset": 81973216,
+   "name": "skygen/_internal/api-ms-win-core-console-l1-1-0.dll",
+   "end": 81982047,
+   "sha256": "015bd08815c7b934a8952c3a7578e9ce59f21136e8a880d42bbd414bec2c6058",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-core-console-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-core-datetime-l1-1-0.dll",
+   "method": 8,
+   "crc": 1020665357,
+   "compressed": 8544,
+   "size": 22896,
+   "offset": 81982048,
+   "name": "skygen/_internal/api-ms-win-core-datetime-l1-1-0.dll",
+   "end": 81990721,
+   "sha256": "5534812cdbdae94ba45cb216e5eb9af686b853948df54365103555abbbaf9d9a",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-core-datetime-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-core-debug-l1-1-0.dll",
+   "method": 8,
+   "crc": 1766032839,
+   "compressed": 8538,
+   "size": 22872,
+   "offset": 81990722,
+   "name": "skygen/_internal/api-ms-win-core-debug-l1-1-0.dll",
+   "end": 81999386,
+   "sha256": "837d2b1b2cd03e03fc6ccb050698b6b5763af17c201304872342a5eae9e0a2d2",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-core-debug-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-core-errorhandling-l1-1-0.dll",
+   "method": 8,
+   "crc": 2903598627,
+   "compressed": 8596,
+   "size": 22872,
+   "offset": 81999387,
+   "name": "skygen/_internal/api-ms-win-core-errorhandling-l1-1-0.dll",
+   "end": 82008117,
+   "sha256": "de43b165f568c276c00e95acd454e3092f352a18e95874595f4f4658c06d2ec7",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-core-errorhandling-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-core-fibers-l1-1-0.dll",
+   "method": 8,
+   "crc": 128449107,
+   "compressed": 8532,
+   "size": 22872,
+   "offset": 82008118,
+   "name": "skygen/_internal/api-ms-win-core-fibers-l1-1-0.dll",
+   "end": 82016777,
+   "sha256": "3cebc45bf479ad74cfabf2c6bfd4994d7ad639ed1221025981d19cedf9ce0416",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-core-fibers-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-core-fibers-l1-1-1.dll",
+   "method": 8,
+   "crc": 3648070298,
+   "compressed": 8480,
+   "size": 22872,
+   "offset": 82016778,
+   "name": "skygen/_internal/api-ms-win-core-fibers-l1-1-1.dll",
+   "end": 82025385,
+   "sha256": "5ef70308bcca628ce6b0e2856b15b1c7ae340c3f9bbbc4c1071d8c191a34a5c3",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-core-fibers-l1-1-1.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-core-file-l1-1-0.dll",
+   "method": 8,
+   "crc": 4286620191,
+   "compressed": 9721,
+   "size": 27008,
+   "offset": 82025386,
+   "name": "skygen/_internal/api-ms-win-core-file-l1-1-0.dll",
+   "end": 82035232,
+   "sha256": "250ac829f2617bcac1c6e5b8c4f630462e20765863ba573526a3e11bbfb94a9a",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-core-file-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-core-file-l1-2-0.dll",
+   "method": 8,
+   "crc": 990644363,
+   "compressed": 8584,
+   "size": 22888,
+   "offset": 82035233,
+   "name": "skygen/_internal/api-ms-win-core-file-l1-2-0.dll",
+   "end": 82043942,
+   "sha256": "ae14079a114733f60ce87b92cba42acd8083c2cd67594e53bc37dc0b97a4b465",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-core-file-l1-2-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-core-file-l2-1-0.dll",
+   "method": 8,
+   "crc": 1606603687,
+   "compressed": 8716,
+   "size": 22912,
+   "offset": 82043943,
+   "name": "skygen/_internal/api-ms-win-core-file-l2-1-0.dll",
+   "end": 82052784,
+   "sha256": "914bf26a298713119477ea0a8e7bd43171b91344ebe24fb47ad77c49686e3d87",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-core-file-l2-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-core-handle-l1-1-0.dll",
+   "method": 8,
+   "crc": 184343108,
+   "compressed": 8577,
+   "size": 22896,
+   "offset": 82052785,
+   "name": "skygen/_internal/api-ms-win-core-handle-l1-1-0.dll",
+   "end": 82061489,
+   "sha256": "ab5489955e371b15f77906c08ec3c7affe2c7a46a08c514ca628768b4478974b",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-core-handle-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-core-heap-l1-1-0.dll",
+   "method": 8,
+   "crc": 130389079,
+   "compressed": 8742,
+   "size": 22872,
+   "offset": 82061490,
+   "name": "skygen/_internal/api-ms-win-core-heap-l1-1-0.dll",
+   "end": 82070357,
+   "sha256": "c70f9644d8377fa39c5b71f2e9734c1400d7598904fdeb772e8502099982dcb7",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-core-heap-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-core-interlocked-l1-1-0.dll",
+   "method": 8,
+   "crc": 599634132,
+   "compressed": 8606,
+   "size": 22888,
+   "offset": 82070358,
+   "name": "skygen/_internal/api-ms-win-core-interlocked-l1-1-0.dll",
+   "end": 82079096,
+   "sha256": "f8129710188e407bb0e6f46d30aeba277d67b947ece5fe09e883fde2323f3ae6",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-core-interlocked-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-core-kernel32-legacy-l1-1-1.dll",
+   "method": 8,
+   "crc": 2880405951,
+   "compressed": 8841,
+   "size": 22888,
+   "offset": 82079097,
+   "name": "skygen/_internal/api-ms-win-core-kernel32-legacy-l1-1-1.dll",
+   "end": 82088074,
+   "sha256": "5200b16cb2ddc61cfc07373a9a84aa85a3ab50806ca96c879c883275832944c1",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-core-kernel32-legacy-l1-1-1.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-core-libraryloader-l1-1-0.dll",
+   "method": 8,
+   "crc": 3624930362,
+   "compressed": 8904,
+   "size": 22872,
+   "offset": 82088075,
+   "name": "skygen/_internal/api-ms-win-core-libraryloader-l1-1-0.dll",
+   "end": 82097113,
+   "sha256": "48786fb88b001dcd1f63acea903d3ca9cc0b3060d5a325e3f2f3cbc3bfd53166",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-core-libraryloader-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-core-localization-l1-2-0.dll",
+   "method": 8,
+   "crc": 2396120171,
+   "compressed": 9441,
+   "size": 22872,
+   "offset": 82097114,
+   "name": "skygen/_internal/api-ms-win-core-localization-l1-2-0.dll",
+   "end": 82106688,
+   "sha256": "9ec3898f7eba91faa28b51616c211a2689e3a13aeef8de6e13cb674e49d689eb",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-core-localization-l1-2-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-core-memory-l1-1-0.dll",
+   "method": 8,
+   "crc": 3679720087,
+   "compressed": 8746,
+   "size": 22896,
+   "offset": 82106689,
+   "name": "skygen/_internal/api-ms-win-core-memory-l1-1-0.dll",
+   "end": 82115562,
+   "sha256": "3a6cbc524c99e1cd80d5368f5601402a37ad602528b1ab628093573ef638eb3b",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-core-memory-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-core-namedpipe-l1-1-0.dll",
+   "method": 8,
+   "crc": 888124237,
+   "compressed": 8689,
+   "size": 22888,
+   "offset": 82115563,
+   "name": "skygen/_internal/api-ms-win-core-namedpipe-l1-1-0.dll",
+   "end": 82124382,
+   "sha256": "97145ef89c44949fcf0f04ac834a8bc7d687ef49ee73ae9fc32f3c11136b7201",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-core-namedpipe-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-core-processenvironment-l1-1-0.dll",
+   "method": 8,
+   "crc": 2035797985,
+   "compressed": 8814,
+   "size": 22872,
+   "offset": 82124383,
+   "name": "skygen/_internal/api-ms-win-core-processenvironment-l1-1-0.dll",
+   "end": 82133336,
+   "sha256": "8bc7c10b1851aea644e9c9f381cdb935e091fee6b0be3d3aedc6fffaac96adb7",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-core-processenvironment-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-core-processthreads-l1-1-0.dll",
+   "method": 8,
+   "crc": 2907494070,
+   "compressed": 9340,
+   "size": 22912,
+   "offset": 82133337,
+   "name": "skygen/_internal/api-ms-win-core-processthreads-l1-1-0.dll",
+   "end": 82142812,
+   "sha256": "d8030b777617c71f0f94564607699dbf7561487d779db9756aed378c5675213f",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-core-processthreads-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-core-processthreads-l1-1-1.dll",
+   "method": 8,
+   "crc": 324047872,
+   "compressed": 8772,
+   "size": 22872,
+   "offset": 82142813,
+   "name": "skygen/_internal/api-ms-win-core-processthreads-l1-1-1.dll",
+   "end": 82151720,
+   "sha256": "f5e676713340f73a03a3d41a6ec9883b431da7d16c7f07bd0a920fb80e6c0753",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-core-processthreads-l1-1-1.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-core-profile-l1-1-0.dll",
+   "method": 8,
+   "crc": 2893932217,
+   "compressed": 8520,
+   "size": 22872,
+   "offset": 82151721,
+   "name": "skygen/_internal/api-ms-win-core-profile-l1-1-0.dll",
+   "end": 82160369,
+   "sha256": "f023d47e44d3eea6b0743580f57e8c6ba81e79d5ebfa7da26250076c647b980e",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-core-profile-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-core-rtlsupport-l1-1-0.dll",
+   "method": 8,
+   "crc": 3870129972,
+   "compressed": 8787,
+   "size": 22888,
+   "offset": 82160370,
+   "name": "skygen/_internal/api-ms-win-core-rtlsupport-l1-1-0.dll",
+   "end": 82169288,
+   "sha256": "9746d8930704153578a628c010638a5f818ffe5a927e25591b108e256dc6afca",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-core-rtlsupport-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-core-string-l1-1-0.dll",
+   "method": 8,
+   "crc": 490660221,
+   "compressed": 8631,
+   "size": 22896,
+   "offset": 82169289,
+   "name": "skygen/_internal/api-ms-win-core-string-l1-1-0.dll",
+   "end": 82178047,
+   "sha256": "7c53ae24c982d16ffd1bf7f918d115b11b7f30e57bc7feaa18cb9781e4abb926",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-core-string-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-core-synch-l1-1-0.dll",
+   "method": 8,
+   "crc": 3416594508,
+   "compressed": 9162,
+   "size": 22896,
+   "offset": 82178048,
+   "name": "skygen/_internal/api-ms-win-core-synch-l1-1-0.dll",
+   "end": 82187336,
+   "sha256": "56d9d62ca5dba79a6581b8d574a7d8b2a64a5ecb71e47dcf06ed0285708b1859",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-core-synch-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-core-synch-l1-2-0.dll",
+   "method": 8,
+   "crc": 3173170167,
+   "compressed": 8820,
+   "size": 22888,
+   "offset": 82187337,
+   "name": "skygen/_internal/api-ms-win-core-synch-l1-2-0.dll",
+   "end": 82196283,
+   "sha256": "f6482bbec5612c39ecb4822787a333f2b7570f7a5f922a4059be41ba957bb372",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-core-synch-l1-2-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-core-sysinfo-l1-1-0.dll",
+   "method": 8,
+   "crc": 1081697840,
+   "compressed": 8873,
+   "size": 22896,
+   "offset": 82196284,
+   "name": "skygen/_internal/api-ms-win-core-sysinfo-l1-1-0.dll",
+   "end": 82205285,
+   "sha256": "272d02765fdd3582618236c2d309abba069642f9bc1062ede069d0c144e17007",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-core-sysinfo-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-core-sysinfo-l1-2-0.dll",
+   "method": 8,
+   "crc": 1439702623,
+   "compressed": 8702,
+   "size": 22912,
+   "offset": 82205286,
+   "name": "skygen/_internal/api-ms-win-core-sysinfo-l1-2-0.dll",
+   "end": 82214116,
+   "sha256": "8a0900788859d0eb51c2f48f50cc6ed376a120b518100fa20e11d7702ccde260",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-core-sysinfo-l1-2-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-core-timezone-l1-1-0.dll",
+   "method": 8,
+   "crc": 2878914415,
+   "compressed": 8737,
+   "size": 22896,
+   "offset": 82214117,
+   "name": "skygen/_internal/api-ms-win-core-timezone-l1-1-0.dll",
+   "end": 82222983,
+   "sha256": "ff35de6c03812b332e140f17dade25c5dd4775156da9eeb1eaae3fddd27236ec",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-core-timezone-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-core-util-l1-1-0.dll",
+   "method": 8,
+   "crc": 2581350870,
+   "compressed": 8560,
+   "size": 22896,
+   "offset": 82222984,
+   "name": "skygen/_internal/api-ms-win-core-util-l1-1-0.dll",
+   "end": 82231669,
+   "sha256": "191ef3e98641a57296f19d572d8eb62489470ff1ef6030d136af170c2f835173",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-core-util-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-crt-conio-l1-1-0.dll",
+   "method": 8,
+   "crc": 579540422,
+   "compressed": 8886,
+   "size": 22872,
+   "offset": 82231670,
+   "name": "skygen/_internal/api-ms-win-crt-conio-l1-1-0.dll",
+   "end": 82240681,
+   "sha256": "54ee5ec719a051496ff60aa00dbeaa94b9a7d2cdac27fe9b7317f1a666b6a2aa",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-crt-conio-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-crt-convert-l1-1-0.dll",
+   "method": 8,
+   "crc": 913510401,
+   "compressed": 9997,
+   "size": 26992,
+   "offset": 82240682,
+   "name": "skygen/_internal/api-ms-win-crt-convert-l1-1-0.dll",
+   "end": 82250806,
+   "sha256": "8b94662429171019fcd63c70bbf2095a075170599704a5e7dcdbe3da13f3a429",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-crt-convert-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-crt-environment-l1-1-0.dll",
+   "method": 8,
+   "crc": 4024647909,
+   "compressed": 8735,
+   "size": 22912,
+   "offset": 82250807,
+   "name": "skygen/_internal/api-ms-win-crt-environment-l1-1-0.dll",
+   "end": 82259673,
+   "sha256": "39e5929593709e8af3bc9e0a75ec1155778d6f4a247f4cdfc58928ad6db88434",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-crt-environment-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-crt-filesystem-l1-1-0.dll",
+   "method": 8,
+   "crc": 1024527911,
+   "compressed": 9345,
+   "size": 22872,
+   "offset": 82259674,
+   "name": "skygen/_internal/api-ms-win-crt-filesystem-l1-1-0.dll",
+   "end": 82269149,
+   "sha256": "5a8ecebac32edf4e1f3c5c6c1c8ea1a1add6cda4f9c9cb26f752fb295bea6865",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-crt-filesystem-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-crt-heap-l1-1-0.dll",
+   "method": 8,
+   "crc": 1615037666,
+   "compressed": 8871,
+   "size": 22872,
+   "offset": 82269150,
+   "name": "skygen/_internal/api-ms-win-crt-heap-l1-1-0.dll",
+   "end": 82278145,
+   "sha256": "c71080cbcb43bf1f8f3e391deb12a582eb0abefc80946f340675a2c616e4feb4",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-crt-heap-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-crt-locale-l1-1-0.dll",
+   "method": 8,
+   "crc": 2714415742,
+   "compressed": 8842,
+   "size": 22896,
+   "offset": 82278146,
+   "name": "skygen/_internal/api-ms-win-crt-locale-l1-1-0.dll",
+   "end": 82287114,
+   "sha256": "6c68648e524187e03c4ad9aaa4a99113c6ee9f29fb39cc0ed93f951975138e63",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-crt-locale-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-crt-math-l1-1-0.dll",
+   "method": 8,
+   "crc": 3851278881,
+   "compressed": 11880,
+   "size": 31064,
+   "offset": 82287115,
+   "name": "skygen/_internal/api-ms-win-crt-math-l1-1-0.dll",
+   "end": 82299119,
+   "sha256": "d4fbcccbe29371cbce431e43b2eb4f7ba9a6f04a3d740a071f02457a505e9dc8",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-crt-math-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-crt-process-l1-1-0.dll",
+   "method": 8,
+   "crc": 2585428361,
+   "compressed": 8935,
+   "size": 22896,
+   "offset": 82299120,
+   "name": "skygen/_internal/api-ms-win-crt-process-l1-1-0.dll",
+   "end": 82308182,
+   "sha256": "47c1935942e3ac0812e4dcf18c0e265e565f0194a3349111c299712f5565f7ac",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-crt-process-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-crt-runtime-l1-1-0.dll",
+   "method": 8,
+   "crc": 1233539525,
+   "compressed": 10162,
+   "size": 26968,
+   "offset": 82308183,
+   "name": "skygen/_internal/api-ms-win-crt-runtime-l1-1-0.dll",
+   "end": 82318472,
+   "sha256": "72adc1b3677e0814d9c4ebf0964000e84bb2acf67336c8963061665e44f78029",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-crt-runtime-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-crt-stdio-l1-1-0.dll",
+   "method": 8,
+   "crc": 706250472,
+   "compressed": 10592,
+   "size": 26968,
+   "offset": 82318473,
+   "name": "skygen/_internal/api-ms-win-crt-stdio-l1-1-0.dll",
+   "end": 82329190,
+   "sha256": "900afc3989673c9bb1a687ed38c192f46db9e6ba6d11a668898a539e7fc23798",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-crt-stdio-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-crt-string-l1-1-0.dll",
+   "method": 8,
+   "crc": 2899654051,
+   "compressed": 10750,
+   "size": 26968,
+   "offset": 82329191,
+   "name": "skygen/_internal/api-ms-win-crt-string-l1-1-0.dll",
+   "end": 82340067,
+   "sha256": "fcf12466cc12fd3b73611fc0763a5a1f9d44e90349513c34a0c83b0f36421793",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-crt-string-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-crt-time-l1-1-0.dll",
+   "method": 8,
+   "crc": 1338113490,
+   "compressed": 9443,
+   "size": 22912,
+   "offset": 82340068,
+   "name": "skygen/_internal/api-ms-win-crt-time-l1-1-0.dll",
+   "end": 82349635,
+   "sha256": "886e57c4a6adb299b38f02945369f590a67da4e79a798359fc60aaa067212d7c",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-crt-time-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/api-ms-win-crt-utility-l1-1-0.dll",
+   "method": 8,
+   "crc": 1588195636,
+   "compressed": 8889,
+   "size": 22912,
+   "offset": 82349636,
+   "name": "skygen/_internal/api-ms-win-crt-utility-l1-1-0.dll",
+   "end": 82358652,
+   "sha256": "5f8f26b216ade615b67a41f6fbbb910972fc6153315a65bb8f09912be50215b1",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/api-ms-win-crt-utility-l1-1-0.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/base_library.zip",
+   "method": 8,
+   "crc": 1469213399,
+   "compressed": 426775,
+   "size": 1402463,
+   "offset": 82358653,
+   "name": "skygen/_internal/base_library.zip",
+   "end": 82785538,
+   "sha256": "964665e9b07a5d0319716d428a12443d6b086cdf4f28298fc77f720993682e01",
+   "source": {
+    "missing": "PyInstaller 6.22.3 output (Python 3.13.7 stdlib bytecode); no public binary"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/libffi-8.dll",
+   "method": 8,
+   "crc": 2229512817,
+   "compressed": 23210,
+   "size": 39696,
+   "offset": 82785627,
+   "name": "skygen/_internal/libffi-8.dll",
+   "end": 82808943,
+   "sha256": "eff52743773eb550fcc6ce3efc37c85724502233b6b002a35496d828bd7b280a",
+   "source": {
+    "archive": "python-3.13.7-embed",
+    "member": "libffi-8.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/python313.dll",
+   "method": 8,
+   "crc": 2584142540,
+   "compressed": 2508458,
+   "size": 6123864,
+   "offset": 82809126,
+   "name": "skygen/_internal/python313.dll",
+   "end": 85317691,
+   "sha256": "41ec4fc4e5bc8b207258590238f7f050b13fdfee84c4a7b1ecff6e945d031a10",
+   "source": {
+    "archive": "python-3.13.7-embed",
+    "member": "python313.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/select.pyd",
+   "method": 8,
+   "crc": 2167382424,
+   "compressed": 18779,
+   "size": 33112,
+   "offset": 85317777,
+   "name": "skygen/_internal/select.pyd",
+   "end": 85336660,
+   "sha256": "9cc1ef0264060099503592db57ee7d7c1f8d6bea689b2ed125919c7a30b7ab7f",
+   "source": {
+    "archive": "python-3.13.7-embed",
+    "member": "select.pyd"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/ucrtbase.dll",
+   "method": 8,
+   "crc": 3656766279,
+   "compressed": 652538,
+   "size": 1362264,
+   "offset": 85336661,
+   "name": "skygen/_internal/ucrtbase.dll",
+   "end": 85989305,
+   "sha256": "3239227d27667ba20d10a880751924e5719de0078f9fce232d149d383f7681f6",
+   "source": {
+    "archive": "nuget-windows-sdk-cpp",
+    "member": "c/Redist/10.0.26100.0/ucrt/DLLs/x64/ucrtbase.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/unicodedata.pyd",
+   "method": 8,
+   "crc": 2511262524,
+   "compressed": 321000,
+   "size": 712024,
+   "offset": 85989306,
+   "name": "skygen/_internal/unicodedata.pyd",
+   "end": 86310415,
+   "sha256": "1989628f16052f9123c5cf603e96490a75fde6228315457556f96a838bf9e904",
+   "source": {
+    "archive": "python-3.13.7-embed",
+    "member": "unicodedata.pyd"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/VCRUNTIME140.dll",
+   "method": 8,
+   "crc": 2417555178,
+   "compressed": 59764,
+   "size": 120400,
+   "offset": 86310503,
+   "name": "skygen/_internal/VCRUNTIME140.dll",
+   "end": 86370377,
+   "sha256": "052ad6a20d375957e82aa6a3c441ea548d89be0981516ca7eb306e063d5027f4",
+   "source": {
+    "archive": "python-3.13.7-embed",
+    "member": "vcruntime140.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/VCRUNTIME140_1.dll",
+   "method": 8,
+   "crc": 89780493,
+   "compressed": 26421,
+   "size": 49776,
+   "offset": 86370378,
+   "name": "skygen/_internal/VCRUNTIME140_1.dll",
+   "end": 86396911,
+   "sha256": "6a99bc0128e0c7d6cbbf615fcc26909565e17d4ca3451b97f8987f9c6acbc6c8",
+   "source": {
+    "archive": "python-3.13.7-embed",
+    "member": "vcruntime140_1.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/_bz2.pyd",
+   "method": 8,
+   "crc": 1420057805,
+   "compressed": 46575,
+   "size": 86872,
+   "offset": 86396912,
+   "name": "skygen/_internal/_bz2.pyd",
+   "end": 86443589,
+   "sha256": "b3dd7cea6d03342252834cebcc814af37d850b86d0627fa22b7f6990882f2f8b",
+   "source": {
+    "archive": "python-3.13.7-embed",
+    "member": "_bz2.pyd"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/_ctypes.pyd",
+   "method": 8,
+   "crc": 545032235,
+   "compressed": 64175,
+   "size": 133464,
+   "offset": 86443590,
+   "name": "skygen/_internal/_ctypes.pyd",
+   "end": 86507870,
+   "sha256": "dfa65498c77e71f038883337d2b5ffd92508489e79e6ee5e96ddec4ecf2a7fa1",
+   "source": {
+    "archive": "python-3.13.7-embed",
+    "member": "_ctypes.pyd"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/_lzma.pyd",
+   "method": 8,
+   "crc": 1094822797,
+   "compressed": 89027,
+   "size": 159576,
+   "offset": 86507871,
+   "name": "skygen/_internal/_lzma.pyd",
+   "end": 86597001,
+   "sha256": "f20be6a9fee8fb5d53170c4bc24a39b48d3c0ccbe8e2000e60ff7d65b77c6ea1",
+   "source": {
+    "archive": "python-3.13.7-embed",
+    "member": "_lzma.pyd"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/_socket.pyd",
+   "method": 8,
+   "crc": 745511940,
+   "compressed": 41587,
+   "size": 86360,
+   "offset": 86597002,
+   "name": "skygen/_internal/_socket.pyd",
+   "end": 86638694,
+   "sha256": "127a39d2198f17dd9b573904fe7e4040c7c8718753e6c4edee2ff6c35f487fac",
+   "source": {
+    "archive": "python-3.13.7-embed",
+    "member": "_socket.pyd"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/_wmi.pyd",
+   "method": 8,
+   "crc": 990459531,
+   "compressed": 21988,
+   "size": 39768,
+   "offset": 86638695,
+   "name": "skygen/_internal/_wmi.pyd",
+   "end": 86660785,
+   "sha256": "3be5e14e9a9dc49f099209dee98b9cb5e31ade3b0deab52277026bb14df5bdb6",
+   "source": {
+    "archive": "python-3.13.7-embed",
+    "member": "_wmi.pyd"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/unicorn/lib/unicorn.dll",
+   "method": 8,
+   "crc": 694465062,
+   "compressed": 3255711,
+   "size": 9598976,
+   "offset": 86660877,
+   "name": "skygen/_internal/unicorn/lib/unicorn.dll",
+   "end": 89916705,
+   "sha256": "010d85dce84b8f6ffaec3d5420f1b5f7768f859eb831be574c7da23e656ee8f1",
+   "source": {
+    "archive": "pypi-unicorn",
+    "member": "unicorn/lib/unicorn.dll"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/rando/patch_variants.json",
+   "method": 8,
+   "crc": 3408891536,
+   "compressed": 399,
+   "size": 1927,
+   "offset": 89916706,
+   "name": "skygen/_internal/rando/patch_variants.json",
+   "end": 89917224,
+   "sha256": "56defb02b9a1d2efc6a380e2494c5d963c3dc0b469a91f105f1e9f0dc3a0344e",
+   "source": {
+    "engine_blob": "61449ce5d869e03cf418f7474218e2169b988b40",
+    "path": "tools/rando/patch_variants.json",
+    "crlf": true
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/lz4-4.4.5.dist-info/INSTALLER",
+   "method": 8,
+   "crc": 3264683975,
+   "compressed": 6,
+   "size": 4,
+   "offset": 89917225,
+   "name": "skygen/_internal/lz4-4.4.5.dist-info/INSTALLER",
+   "end": 89917354,
+   "sha256": "ceebae7b8927a3227e5303cf5e0f1f7b34bb542ad7250ac03fbcde36ec2f1508",
+   "source": {
+    "text": "pip\n"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/lz4-4.4.5.dist-info/METADATA",
+   "method": 8,
+   "crc": 2250866341,
+   "compressed": 1410,
+   "size": 3946,
+   "offset": 89917463,
+   "name": "skygen/_internal/lz4-4.4.5.dist-info/METADATA",
+   "end": 89918995,
+   "sha256": "0c6d6d875da6b6c5141180b7ebfafab6e0ef76bef53a006b7530260f4414f579",
+   "source": {
+    "archive": "pypi-lz4",
+    "member": "lz4-4.4.5.dist-info/METADATA"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/lz4-4.4.5.dist-info/RECORD",
+   "method": 8,
+   "crc": 3932161846,
+   "compressed": 680,
+   "size": 1233,
+   "offset": 89918996,
+   "name": "skygen/_internal/lz4-4.4.5.dist-info/RECORD",
+   "end": 89919796,
+   "sha256": "87c3f0cc7074c90bf9d0584089e396e10c413452a7d259fad449a920aa4b09ff",
+   "source": {
+    "text": "lz4-4.4.5.dist-info/INSTALLER,sha256=zuuue4knoyJ-UwPPXg8fezS7VCrXJQrAP7zeNuwvFQg,4\r\nlz4-4.4.5.dist-info/METADATA,sha256=DG1th12mtsUUEYC36_r6tuDvdr71OgBrdTAmD0QU9Xk,3946\r\nlz4-4.4.5.dist-info/RECORD,,\r\nlz4-4.4.5.dist-info/WHEEL,sha256=qV0EIPljj1XC_vuSatRWjn02nZIz3N1t8jsZz7HBr2U,101\r\nlz4-4.4.5.dist-info/licenses/LICENSE,sha256=p9ZdHdTcyG3KXRfUaqShx3ZpybcvVfKY6eIhLykFwM8,1523\r\nlz4-4.4.5.dist-info/top_level.txt,sha256=cX6_gxFUdNSo40TfxrGpTCgu7epGm3yW3m2k7irTDzI,4\r\nlz4/__init__.py,sha256=e_8j-K4TJx38qcPNjoZP_pNDo8IpE4D2ZWl4p50iV_8,646\r\nlz4/__pycache__/__init__.cpython-313.pyc,,\r\nlz4/__pycache__/version.cpython-313.pyc,,\r\nlz4/_version.cp313-win_amd64.pyd,sha256=vy9isovQJJGaXvTwulIHSKkqmUvWzl0n0_agex9aqAI,11264\r\nlz4/block/__init__.py,sha256=DSUbS7zMlKKeLs8JO9riOBO5Q_lVoSB-nwgjfhBeXt0,71\r\nlz4/block/__pycache__/__init__.cpython-313.pyc,,\r\nlz4/block/_block.cp313-win_amd64.pyd,sha256=jryl3-wSOly2_IT175B7i4_elejpxz1Auz7vNnrLCUU,76288\r\nlz4/frame/__init__.py,sha256=ZL_fEfs44MnjXFrZ7PEXOT9qaPq4nSX0lGhcfWnC08s,32059\r\nlz4/frame/__pycache__/__init__.cpython-313.pyc,,\r\nlz4/frame/_frame.cp313-win_amd64.pyd,sha256=TAfshBmOrHkQFn8HaQqxPTz7KDBiyH_lAUs1A1iIAn8,115712\r\nlz4/version.py,sha256=N5HZbWPZciksrVd1mzxu_ZGn6ws3eZ-7-szB1b39Udc,746\r\n"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/lz4-4.4.5.dist-info/top_level.txt",
+   "method": 8,
+   "crc": 1378705608,
+   "compressed": 6,
+   "size": 4,
+   "offset": 89919797,
+   "name": "skygen/_internal/lz4-4.4.5.dist-info/top_level.txt",
+   "end": 89919930,
+   "sha256": "717ebf83115474d4a8e344dfc6b1a94c282eedea469b7c96de6da4ee2ad30f32",
+   "source": {
+    "archive": "pypi-lz4",
+    "member": "lz4-4.4.5.dist-info/top_level.txt"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/lz4-4.4.5.dist-info/WHEEL",
+   "method": 8,
+   "crc": 911584228,
+   "compressed": 98,
+   "size": 101,
+   "offset": 89919931,
+   "name": "skygen/_internal/lz4-4.4.5.dist-info/WHEEL",
+   "end": 89920148,
+   "sha256": "a95d0420f9638f55c2fefb926ad4568e7d369d9233dcdd6df23b19cfb1c1af65",
+   "source": {
+    "archive": "pypi-lz4",
+    "member": "lz4-4.4.5.dist-info/WHEEL"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/lz4-4.4.5.dist-info/licenses/LICENSE",
+   "method": 8,
+   "crc": 1302879691,
+   "compressed": 792,
+   "size": 1523,
+   "offset": 89920149,
+   "name": "skygen/_internal/lz4-4.4.5.dist-info/licenses/LICENSE",
+   "end": 89921071,
+   "sha256": "a7d65d1dd4dcc86dca5d17d46aa4a1c77669c9b72f55f298e9e2212f2905c0cf",
+   "source": {
+    "archive": "pypi-lz4",
+    "member": "lz4-4.4.5.dist-info/licenses/LICENSE"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/lz4/_version.cp313-win_amd64.pyd",
+   "method": 8,
+   "crc": 3679133743,
+   "compressed": 4972,
+   "size": 11264,
+   "offset": 89921161,
+   "name": "skygen/_internal/lz4/_version.cp313-win_amd64.pyd",
+   "end": 89926259,
+   "sha256": "bf2f62b28bd024919a5ef4f0ba520748a92a994bd6ce5d27d3f6a07b1f5aa802",
+   "source": {
+    "archive": "pypi-lz4",
+    "member": "lz4/_version.cp313-win_amd64.pyd"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/lz4/block/_block.cp313-win_amd64.pyd",
+   "method": 8,
+   "crc": 513924228,
+   "compressed": 33146,
+   "size": 76288,
+   "offset": 89926260,
+   "name": "skygen/_internal/lz4/block/_block.cp313-win_amd64.pyd",
+   "end": 89959536,
+   "sha256": "8ebca5dfec123a5cb6fc84f5ef907b8b8fde95e8e9c73d40bb3eef367acb0945",
+   "source": {
+    "archive": "pypi-lz4",
+    "member": "lz4/block/_block.cp313-win_amd64.pyd"
+   }
+  },
+  {
+   "archive_name": "skygen/_internal/capstone/lib/capstone.dll",
+   "method": 8,
+   "crc": 1487706366,
+   "compressed": 1075161,
+   "size": 7576576,
+   "offset": 89959629,
+   "name": "skygen/_internal/capstone/lib/capstone.dll",
+   "end": 91034909,
+   "sha256": "76958e18380023a68fd1714fa2e01c594cc6db1955a07ad6937b66e66dc5d6c3",
+   "source": {
+    "archive": "pypi-capstone",
+    "member": "capstone/lib/capstone.dll"
+   }
+  }
+ ]
+}
