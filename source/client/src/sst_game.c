@@ -49,7 +49,8 @@ const SstGameLayout SST_LAYOUT_SSHD_100 = {
 };
 
 SstSettings g_sst = {.server = "127.0.0.1:7623", .auto_reconnect = true, .use_udp = true, .show_names = true, .show_avatars = true,
-    .sync_progress = true, .sync_enemies = true, .sync_enemy_motion = true, .host_port = 7623, .sync_props = true, .sync_pickups = true};
+    .sync_progress = true, .sync_enemies = true, .sync_enemy_motion = true, .host_port = 7623, .sync_props = true, .sync_pickups = true,
+    .show_notices = true};
 
 #define RD(T, a) (*(const T *)(uintptr_t)(a))
 
@@ -554,6 +555,7 @@ bool sst_settings_load(const char *key, const char *val) {
     else if (!strcmp(key, "sync_enemy_motion")) g_sst.sync_enemy_motion = atoi(val) != 0;
     else if (!strcmp(key, "sync_props")) g_sst.sync_props = atoi(val) != 0;
     else if (!strcmp(key, "sync_pickups")) g_sst.sync_pickups = atoi(val) != 0;
+    else if (!strcmp(key, "show_notices")) g_sst.show_notices = atoi(val) != 0;
     else if (!strcmp(key, "host_port")) {
         long port = strtol(val, NULL, 10);
         if (port > 0 && port <= 65535) g_sst.host_port = (uint16_t)port;
@@ -572,4 +574,5 @@ void sst_settings_save(FILE *f) {
     fprintf(f, "sst_sync_enemy_motion = %d\n", g_sst.sync_enemy_motion);
     fprintf(f, "sst_sync_props = %d\n", g_sst.sync_props);
     fprintf(f, "sst_sync_pickups = %d\n", g_sst.sync_pickups);
+    fprintf(f, "sst_show_notices = %d\n", g_sst.show_notices);
 }

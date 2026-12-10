@@ -1,0 +1,150 @@
+From c94a4042129c51d0d133904ac60b28e11d0ded3f Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Thu, 10 Dec 2026 17:39:40 -0500
+Subject: [PATCH] In-game co-op notices: link lost, reconnecting, restored,
+ teammate joined/left
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/ui/menu.mm            |  7 +++-
+ runtime/ui/multiplayer_tab.mm | 75 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 81 insertions(+), 1 deletion(-)
+
+diff --git a/runtime/ui/menu.mm b/runtime/ui/menu.mm
+index 1d4eb83..2e8baad 100644
+--- a/runtime/ui/menu.mm
++++ b/runtime/ui/menu.mm
+@@ -781,6 +781,8 @@ extern "C" int menu_keyboard_run(const char *initial, int max_len, char *out, in
+ 
+ extern void tab_mods(float scale);
+ extern void tab_multiplayer(float scale);
++extern bool sst_notice_frame(bool menu_closed);  // multiplayer_tab.mm: on-screen co-op notices
++extern void sst_notice_draw(ImVec2 display, float scale);
+ extern void tab_developer(float scale);
+ 
+ // The tab bar and its pages, into the current window: the in-game menu, and the start screen's Settings (in_game
+@@ -916,7 +918,9 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
+     bool chaos = !open && chaos_overlay_wanted();
+     bool kbd = g_kbd.load() == 1;
+     bool multiplayer = g_is_skyward && g_sst.show_names && sst_net_status(NULL, 0) == SST_ONLINE;
+-    if (!open && !kbd && !g_settings.show_fps && !inv && !trk && !chaos && !g_settings.free_cam && !multiplayer) {
++    bool notices = g_is_skyward && sst_notice_frame(!open && !kbd);  // every frame: tracks link changes
++    if (!open && !kbd && !g_settings.show_fps && !inv && !trk && !chaos && !g_settings.free_cam && !multiplayer &&
++        !notices) {
+         if (g_inited) { pthread_mutex_lock(&q_lock); q_events.clear(); pthread_mutex_unlock(&q_lock); }
+         return;
+     }
+@@ -966,6 +970,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
+         if (sst_game_read_camera(&SST_LAYOUT_SSHD_100, (float)tw, (float)th, &camera))
+             sst_overlay_draw(&camera);
+     }
++    if (notices && !open && !kbd) sst_notice_draw(io.DisplaySize, scale);
+ 
+     if (g_settings.show_fps) {
+         ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 16 * scale, 16 * scale), 0, ImVec2(1, 0));
+diff --git a/runtime/ui/multiplayer_tab.mm b/runtime/ui/multiplayer_tab.mm
+index a0f2dce..d19ef02 100644
+--- a/runtime/ui/multiplayer_tab.mm
++++ b/runtime/ui/multiplayer_tab.mm
+@@ -1,5 +1,6 @@
+ // Multiplayer tab (Skyward Sword Together): connection settings, status and the player list.
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
+ 
+ #include "imgui.h"
+@@ -12,6 +13,7 @@ extern "C" {
+ #include "../sst/sst_host.h"
+ #include "../sst/sst_world.h"
+ #include "../sst/sst_dev_tools.h"
++#include "../sst/sst_notice.h"
+ #include "menu.h"
+ 
+ 
+@@ -93,6 +95,8 @@ void tab_multiplayer(float scale) {
+     else ImGui::TextWrapped("Host a four-player game, or enter your friend's address and join.");
+     if (ImGui::Checkbox("Show player names", &g_sst.show_names)) settings_save();
+     if (ImGui::Checkbox("Show remote characters", &g_sst.show_avatars)) settings_save();
++    if (ImGui::Checkbox("Show connection notices", &g_sst.show_notices)) settings_save();
++    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Brief on-screen messages when the co-op link drops or returns and when teammates join or leave.");
+     if (ImGui::Checkbox("Share carried pots and barrels", &g_sst.sync_props)) settings_save();
+     if (ImGui::Checkbox("Sync collected pickups", &g_sst.sync_pickups)) settings_save();
+     ImGui::TextWrapped("Supported fixed pickups go to the collector and disappear for teammates. Dropped items and specialized collection sources are still being added.");
+@@ -206,3 +210,74 @@ extern "C" void sst_draw_text(float x, float y, unsigned col, const char *text)
+ extern "C" void sst_draw_rect_filled(float x, float y, float w, float h, unsigned col) {
+     ImGui::GetForegroundDrawList()->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), col);
+ }
++
++// On-screen co-op notices (sst_notice.c). Render thread only: menu_render calls sst_notice_frame
++// once per frame, before its early return, and sst_notice_draw after ImGui::NewFrame. The state is
++// touched by no other thread; its inputs are sst_net's locked/atomic snapshots.
++extern "C" int g_start_screen;  // runtime/hle/warp.c: the start screen is up (no game loaded)
++static SstNoticeState g_notice;
++
++static bool notices_enabled(void) {
++    static const char *off = getenv("SST_NO_NOTICES");
++    return g_sst.show_notices && !(off && off[0] && strcmp(off, "0"));
++}
++
++// Samples the link; returns true while a notice is on screen (the overlay pass must run).
++bool sst_notice_frame(bool menu_closed) {
++    SstNoticeSample in = {};
++    SstNetDiag diag = sst_net_diag();  // status, failure and reason under one lock
++    in.status = diag.status;
++    in.failure = diag.failure;
++    snprintf(in.why, sizeof in.why, "%s", diag.last_error);
++    in.generation = sst_net_generation();
++    in.roster_valid = true;
++    if (in.status == SST_ONLINE) {
++        SstPlayer ps[SST_MAX_PLAYERS];
++        int n = sst_net_players(ps, SST_MAX_PLAYERS);
++        for (int i = 0; i < n; i++) {
++            in.peers[in.peer_count].id = ps[i].id;
++            snprintf(in.peers[in.peer_count].name, sizeof in.peers[0].name, "%s", ps[i].name);
++            in.peer_count++;
++        }
++        in.roster_valid = sst_net_generation() == in.generation;  // no handshake mid-sample
++    }
++    bool enabled = notices_enabled();
++    SstLocal local = g_start_screen ? SstLocal{} : sst_game_local();
++    in.drawable = enabled && menu_closed && local.valid && local.pose.max_health;
++    uint64_t now = sst_now_ms();
++    sst_notice_observe(&g_notice, &in, now);
++    SstNotice shown[SST_NOTICE_MAX];
++    return enabled && sst_notice_visible(&g_notice, now, shown, SST_NOTICE_MAX) > 0;
++}
++
++// Small stacked toasts, top centre, below where the game draws nothing important; no input.
++void sst_notice_draw(ImVec2 display, float scale) {
++    uint64_t now = sst_now_ms();
++    SstNotice v[SST_NOTICE_MAX];
++    int n = sst_notice_visible(&g_notice, now, v, SST_NOTICE_MAX);
++    if (!n) return;
++    ImDrawList *dl = ImGui::GetForegroundDrawList();
++    ImFont *font = ImGui::GetFont();
++    float size = ImGui::GetFontSize() * 0.62f;
++    float pad_x = 14 * scale, pad_y = 6 * scale, gap = 6 * scale;
++    float y = 24 * scale;
++    for (int i = 0; i < n; i++) {
++        float a = sst_notice_alpha(&v[i], now);
++        if (a <= 0) continue;
++        ImVec2 ts = font->CalcTextSizeA(size, display.x * 0.6f, display.x * 0.6f, v[i].text);
++        float w = ts.x + 2 * pad_x, h = ts.y + 2 * pad_y;
++        float x = (display.x - w) * 0.5f;
++        ImU32 accent;
++        switch (v[i].kind) {
++        case SST_NOTICE_LINK_LOST: accent = IM_COL32(242, 102, 89, (int)(255 * a)); break;
++        case SST_NOTICE_RECONNECTING: accent = IM_COL32(237, 194, 84, (int)(255 * a)); break;
++        case SST_NOTICE_RECONNECTED: accent = IM_COL32(115, 217, 115, (int)(255 * a)); break;
++        default: accent = IM_COL32(200, 200, 200, (int)(255 * a)); break;
++        }
++        dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), IM_COL32(0, 0, 0, (int)(150 * a)), 6 * scale);
++        dl->AddRectFilled(ImVec2(x, y), ImVec2(x + 4 * scale, y + h), accent, 6 * scale, ImDrawFlags_RoundCornersLeft);
++        dl->AddText(font, size, ImVec2(x + pad_x, y + pad_y), IM_COL32(240, 235, 220, (int)(255 * a)), v[i].text,
++                    NULL, display.x * 0.6f);
++        y += h + gap;
++    }
++}
+-- 
+2.43.0
+

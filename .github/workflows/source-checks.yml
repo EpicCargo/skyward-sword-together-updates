@@ -47,7 +47,7 @@ jobs:
             build/prop_lifecycle_test build/prop_contention_test build/prop_event_host_test build/prop_event_net_test \
             build/net_regress_test build/host_id_wrap_test build/host_slow_reader_test build/skel_host_test build/lifecycle_soak_test \
             build/probe_tracks_test build/pose_probe_test build/animation_test \
-            build/render_local_test build/geometry_only_test build/phase_admission_test \
+            build/render_local_test build/geometry_only_test build/phase_admission_test build/notice_test \
             build/sst-session-host build/host_fixture \
             build/scene_reload_test build/motion_test build/udp_fixture
       - name: Check same-area reload, sticky motion owner and UDP movement forwarding
@@ -85,7 +85,7 @@ jobs:
           done
           ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
             python3 -c 'import subprocess,tempfile; d=tempfile.TemporaryDirectory(prefix="sst-probe-"); subprocess.run(["client/build/pose_probe_test",d.name],check=True); d.cleanup()'
-          for check in resource_world_test probe_tracks_test animation_test render_local_test geometry_only_test phase_admission_test; do
+          for check in resource_world_test probe_tracks_test animation_test render_local_test geometry_only_test phase_admission_test notice_test; do
             ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 "client/build/$check"
           done
           python3 client/tests/session_host_test.py client/build/sst-session-host
