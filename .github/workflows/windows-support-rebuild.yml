@@ -4,7 +4,8 @@ name: Rebuild unsourced Windows support files
 # (see source/docs/windows-support-cache.md): the LGPL FFmpeg 9.0.2 DLLs from
 # tools/build_deps_windows.sh and the PyInstaller skygen helper, both from the
 # PRISTINE engine base tree (engine-patches/base.txt), never the patched engine.
-# Everything is fetched from pinned public sources and checked by SHA256 first.
+# Sources, toolchain packages and wheels are pinned by SHA256 and checked first.
+# Not pinned: the runner image, MSYS2 base packages and pacman's transitive deps.
 # The outputs are compared with the official v2.0.2 pins and the run fails on any
 # mismatch. All 7 reproduce byte-for-byte (first verified 2026-12-10). The build
 # times and the base_library.zip member order are taken from the official files;
@@ -254,9 +255,10 @@ jobs:
           C:\py3137\python.exe -VV
       - name: Create the venv with hash-pinned wheels
         # Versions as resolved for pyinstaller==6.12.0 between 2025-11-21 and 2026-04-12
-        # (altgraph 0.17.5 present, zipp 3.23.1 absent). altgraph 0.17.5 no longer imports
-        # pkg_resources; with 0.17.4 that import pulls importlib.resources into the build
-        # process, which changes one interned-string flag in the frozen stdlib code.
+        # (altgraph 0.17.5 present, zipp 3.23.1 absent). This set reproduces the official
+        # bytes. An earlier set (altgraph 0.17.4, hooks-contrib 2025.5, setuptools 80.9.0,
+        # packaging 26.3) changed one interned-string flag in frozen stdlib code; likely
+        # cause: altgraph 0.17.4 imports pkg_resources, which loads importlib.resources.
         shell: pwsh
         working-directory: ${{ env.BUILD_ROOT }}
         run: |
