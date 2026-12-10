@@ -34,7 +34,7 @@
     "full game relaunch reconnect (only in-game drop/rejoin tested)",
     "button-only throw gesture writer (throws in tests are forced through a private test game library)",
     "two physical PCs over the internet (approximated by the impaired WSL relay test)",
-    "big pots: same carry gate as barrels, but the harness cannot reach one (hall pots behind a wall; Academy room 6 warp 3516 arrives in layer 1 while the BigTubo are in layer 0)"
+    "big pots: same carry gate as barrels, but the harness cannot reach one (hall pots behind a wall; Academy room 6 warp 3516 arrives in layer 1 while the BigTubo are in layer 0; Lumpy Pumpkin warp 3782 arrives on the fenced landing platform and dev place stops at the fence)"
   ],
   "notes": "31 carry denials coincide with parked=31 (pause/transition parking); judged not a presentation failure but kept visible here. The diagnostic SST_ENEMY_PROBE=1 drops the game to ~0.2 fps (45 log lines per frame); it caused the earlier 6 s pose ages and split enemy ownership and must not be enabled for gameplay or sync tests. Under SST_TRACE each unbuffered stderr write to the D: log costs tens to hundreds of ms in the harness (PowerShell-redirected), so per-actor or per-frame trace lines collapse the frame rate; traces must stay batched (one line per second). Patch 0073 buffers stderr (64 KiB, flushed once a second and before faults/exit); before it, each log line cost tens to hundreds of ms in the harness. Harness LEAD raised to 120 frames: with buffered stderr the clients' frame counters reach the harness up to a second late.",
   "raw_logs_and_screenshots": "private, not in this repository",
