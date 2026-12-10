@@ -281,8 +281,16 @@ Each item names the evidence it still needs. None of them is assumed known.
 
 Harness scenario `throwsweep` lifted the hall pot and tried, 90 frames apart: right-stick flicks (2 and 8
 frames up, 2 frames down/left/right), B, X, Y, R, ZR, L, ZL plus a flick and running plus a flick. No throw
-(action 65) happened. The swing-check control mode byte (main+0x193235c) read 0 throughout, so the check
-tests `player+0x6395 & 0xf`, which stayed 0. While carrying, flicks set direction bits 0x01-0x10 in
+(action 65) happened. (The 0084 trace read the control mode byte from a wrong address, 0x710193235c;
+patch 0086 reads main+0x193235c = 0x700193235c, so its 'mode=0' is void.) `player+0x6395` stayed 0. The mode
+byte is latched from the controller object's style byte (+0x84) only when it is 6, 8 or 9; otherwise the swing
+check takes the motion path. While carrying, flicks set direction bits 0x01-0x10 in
 `player+0x63f1` (never bit 7). One button around R/ZR put the pot down (action 66). The real button-mode throw
 input still needs a human playtest; the trace lines `[sst-throw] ... b6395= mode=` will show what it sets.
+
+Patch 0086 rerun (2026-12-10, `throwsweep2`: held/diagonal/reversed right-stick gestures, ZL+flick, ZR+flick):
+the control mode byte is **8** (button controls), so the swing check returns bit 7 of `player+0x63f1`. No
+gesture set bit 7 (only direction bits 0x01-0x10), so no throw. ZR while carrying puts the object down
+(action 66). The button-mode throw exists but its trigger is still unknown; a human throw with
+`SST_THROW_TRACE=1` (on in the harness launcher) will show it.
 
