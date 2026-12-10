@@ -1,5 +1,5 @@
 diff --git a/sst_net.c b/sst_net.c
-index de27398..4f523be 100644
+index de27398..bf673c6 100644
 --- a/sst_net.c
 +++ b/sst_net.c
 @@ -2,11 +2,13 @@
@@ -202,11 +202,15 @@ index de27398..4f523be 100644
              sst_debug_log(SST_DBG_PLAYER,"player %u left",p->id);sst_debug_enemies_clear(); }
          break;
      }
-@@ -484,8 +537,12 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
+@@ -484,8 +537,16 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
          char reason[sizeof last_error]={0};getstr(&r,reason,sizeof reason);
          if(r.bad || r.o!=n)break;
          memcpy(last_error,reason,sizeof last_error);
 -        status = SST_FAILED;
++        // Hosts before protocol 46 send a bare "protocol mismatch" that cannot say which side
++        // is older; add our own number so players can compare builds.
++        if (strstr(reason,"protocol mismatch") && !strstr(reason,"host ") && !strstr(reason,"relay "))
++            snprintf(last_error,sizeof last_error,"%.90s (this game: protocol %d; host differs). Everyone needs the same SST build.",reason,SST_PROTO);
          failure=SST_FAIL_REJECTED;sst_debug_log(SST_DBG_NET,"host rejected join");
 +        // A full session clears when a slot frees, including the host reaping a restarted
 +        // or crashed client's previous socket. Keep auto-reconnect retrying; other rejections
@@ -216,7 +220,7 @@ index de27398..4f523be 100644
          break;
      }
      case T_SCENE: {
-@@ -517,6 +574,12 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
+@@ -517,6 +578,12 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
          }
          break;
      }
@@ -229,7 +233,7 @@ index de27398..4f523be 100644
      case T_FLAG: {
          uint16_t from = get16(&r);
          Flag f = {.from = from};
-@@ -575,6 +638,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
+@@ -575,6 +642,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
          m.received_ms = sst_now_ms();
          if (r.bad || r.o != n || !sst_motion_valid(&m)) break;
          motion_rx_n++;motion_rx_at=m.received_ms;sst_debug_enemy_motion(&m);
@@ -237,7 +241,7 @@ index de27398..4f523be 100644
          int slot = motion_n;
          for (int i = 0; i < motion_n; i++)
              if (in_motion[i].from == m.from && in_motion[i].key == m.key &&
-@@ -589,6 +653,28 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
+@@ -589,6 +657,28 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
          }
          break;
      }
@@ -266,7 +270,7 @@ index de27398..4f523be 100644
      case T_PROP:
      case T_PROPS_ALL: {
          if (n < 2 || n > SST_PROP_WIRE_MAX + 2) break;
-@@ -612,6 +698,35 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
+@@ -612,6 +702,35 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
          }
          break;
      }
@@ -302,7 +306,7 @@ index de27398..4f523be 100644
      case T_PICKUP: {
          SstPickupCommit commit;
          if (!sst_pickup_commit_decode(body, n, &commit)) break;
-@@ -705,14 +820,14 @@ static void udp_read(void) {
+@@ -705,14 +824,14 @@ static void udp_read(void) {
                  if (getenv("SST_TRACE")) fprintf(stderr,"[sst] Movement transport: UDP\n");
              }
              Buf confirm={0}; put32(&confirm,nonce); queue_frame(SST_UDP_READY,&confirm); udp_received++;
@@ -323,7 +327,7 @@ index de27398..4f523be 100644
          }
          if (deliver) {
              // Reuse the bounded parsers with their normal source-ID prefix.
-@@ -744,6 +859,7 @@ static void run_connection(SstSocket fd) {
+@@ -744,6 +863,7 @@ static void run_connection(SstSocket fd) {
          }
      }
      ping_pending = have_rtt = false; packet_at = 0; round_trip_ms = 0;
@@ -331,7 +335,7 @@ index de27398..4f523be 100644
      recovery_needed = false; recovery_at = 0; queue_recoveries = 0;
      forget_props(0); prop_rate_at = 0; prop_carries = prop_places = 0;
      forget_pickups(0);
-@@ -797,7 +913,7 @@ static void run_connection(SstSocket fd) {
+@@ -797,7 +917,7 @@ static void run_connection(SstSocket fd) {
          }
          if ((pf.revents & POLLIN) && rlen < sizeof rbuf) {
              ptrdiff_t got = sst_socket_recv(fd, rbuf + rlen, sizeof rbuf - rlen);
@@ -340,7 +344,7 @@ index de27398..4f523be 100644
              if (got < 0) { if (errno == EAGAIN || errno == EINTR) continue; set_error(SST_FAIL_CLOSED,"recv: %s", strerror(errno)); break; }
              rlen += (size_t)got;
              last_rx = sst_now_ms();
-@@ -820,7 +936,7 @@ static void run_connection(SstSocket fd) {
+@@ -820,7 +940,7 @@ static void run_connection(SstSocket fd) {
              }
              memmove(rbuf, rbuf + off, rlen - off);
              rlen -= off;
@@ -349,7 +353,7 @@ index de27398..4f523be 100644
          }
      }
  out:
-@@ -828,8 +944,8 @@ out:
+@@ -828,8 +948,8 @@ out:
      sock = SST_INVALID_SOCKET;
      if (udp_sock!=SST_INVALID_SOCKET) sst_socket_close(udp_sock);
      udp_sock=SST_INVALID_SOCKET; udp_active=udp_offered=false; udp_clear_live();
@@ -360,7 +364,7 @@ index de27398..4f523be 100644
      forget_pickups(0);
      refresh_active = refresh_done = 0;
      memset(in_flag_slots, 0, sizeof in_flag_slots); recovery_needed = false;
-@@ -846,8 +962,12 @@ static void *net_main(void *arg) {
+@@ -846,8 +966,12 @@ static void *net_main(void *arg) {
          SstSocket fd = dial();
          if (fd != SST_INVALID_SOCKET) {
              uint64_t t0 = sst_now_ms();
@@ -374,7 +378,7 @@ index de27398..4f523be 100644
          }
          if(!running)break;
          pthread_mutex_lock(&mu);consecutive_failures++;pthread_mutex_unlock(&mu);
-@@ -899,11 +1019,11 @@ void sst_net_start(const SstConfig *c) {
+@@ -899,11 +1023,11 @@ void sst_net_start(const SstConfig *c) {
      out_n = in_n = 0;
      memset(out_flag_slots, 0, sizeof out_flag_slots); memset(in_flag_slots, 0, sizeof in_flag_slots);
      recovery_needed = false; recovery_at = 0; queue_recoveries = 0;
@@ -388,7 +392,7 @@ index de27398..4f523be 100644
      failure=SST_FAIL_NONE;attempts=consecutive_failures=handshakes=0;retry_at=handshake_at=0;
      connect_timeout_ms=env_ms("SST_CONNECT_TIMEOUT_MS",5000);
      handshake_timeout_ms=env_ms("SST_HANDSHAKE_TIMEOUT_MS",10000);
-@@ -1011,10 +1131,26 @@ void sst_net_send_pose(const SstPose *p) {
+@@ -1011,10 +1135,26 @@ void sst_net_send_pose(const SstPose *p) {
      if (sock != SST_INVALID_SOCKET && status == SST_ONLINE &&
          ((udp_active && udp_scene) || send_len < 64 * 1024)) {
          Buf b = {.n = 0}; put_pose(&b, p); queue_live(T_POSE, &b,0);
@@ -415,7 +419,7 @@ index de27398..4f523be 100644
  void sst_net_send_flag(uint8_t kind, uint16_t index, uint8_t value) {
      pthread_mutex_lock(&mu);
      if (sock != SST_INVALID_SOCKET && status == SST_ONLINE) {
-@@ -1107,6 +1243,7 @@ void sst_net_send_motion(const SstEnemyMotion *m) {
+@@ -1107,6 +1247,7 @@ void sst_net_send_motion(const SstEnemyMotion *m) {
          for (int i = 0; i < 3; i++) put16(&b, (uint16_t)m->rot[i]);
          for (int i = 0; i < 3; i++) putf(&b, m->velocity[i]);
          queue_live(T_MOTION, &b,m->key);
@@ -423,7 +427,7 @@ index de27398..4f523be 100644
      }
      pthread_mutex_unlock(&mu);
  }
-@@ -1117,6 +1254,23 @@ void sst_net_poll_motion(SstMotionFn fn, void *user) {
+@@ -1117,6 +1258,23 @@ void sst_net_poll_motion(SstMotionFn fn, void *user) {
      pthread_mutex_unlock(&mu);
      if (fn) for (int i = 0; i < n; i++) fn(&batch[i], user);
  }
@@ -447,7 +451,7 @@ index de27398..4f523be 100644
  void sst_net_send_prop(const SstProp *prop) {
      if (!sst_prop_valid(prop)) return;
      pthread_mutex_lock(&mu);
-@@ -1148,6 +1302,41 @@ void sst_net_poll_props(SstPropFn fn, void *user) {
+@@ -1148,6 +1306,41 @@ void sst_net_poll_props(SstPropFn fn, void *user) {
      pthread_mutex_unlock(&mu);
      if (fn) for (int i = 0; i < count; i++) fn(&batch[i], user);
  }
@@ -489,7 +493,7 @@ index de27398..4f523be 100644
  bool sst_net_send_pickup(const SstPickup *pickup) {
      if (!sst_pickup_valid(pickup)) return false;
      bool queued = false;
-@@ -1187,9 +1376,31 @@ void sst_net_poll_chests(SstChestFn fn, void *user) {
+@@ -1187,9 +1380,31 @@ void sst_net_poll_chests(SstChestFn fn, void *user) {
      if (fn) for (int i = 0; i < n; i++) fn(&batch[i], user);
  }
  uint16_t sst_net_motion_owner(const SstScene *scene, bool eligible) {

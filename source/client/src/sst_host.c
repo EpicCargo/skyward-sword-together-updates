@@ -340,7 +340,12 @@ static void hello(Host *h, Peer *p, const uint8_t *b, size_t n) {
     char room[SST_STR];
     size_t off = 2;
     if (n < 2 || rd16(b) != SST_PROTO) {
-        fail(p, "Update the mod: protocol mismatch");
+        // Fixed prefix kept for older clients/tests; numbers say which side is behind.
+        // str() caps reasons at SST_STR-1 (63) bytes; the longest form fits.
+        char why[128];
+        if (n < 2) snprintf(why, sizeof why, "Update the mod: protocol mismatch (no protocol sent, host %d)", SST_PROTO);
+        else snprintf(why, sizeof why, "Update the mod: protocol mismatch (you %u, host %d)", (unsigned)rd16(b), SST_PROTO);
+        fail(p, why);
         return;
     }
     if (!rdstr(b, n, &off, p->name) || !rdstr(b, n, &off, room) || !rdstr(b, n, &off, p->team) ||
@@ -502,9 +507,7 @@ static void receive_frame(Host *h, Peer *p, unsigned type, const uint8_t *b, siz
         memcpy(p->pose, b, n);
         p->has_pose = true;
         p->last_pose = sst_now_ms();
-        forward_reliable = true;  // a TCP pose stays on TCP (it is the reliable fallback copy)
         forward(h, p, type, b, n);
-        forward_reliable = false;
         break;
     case SKEL: // optional streamed skeleton segment; opaque to the host, area scoped like POSE
         if (n >= 7 && n <= 510 && p->has_pose) forward(h, p, type, b, n);
@@ -741,7 +744,11 @@ static void *serve(void *arg) {
                     }
                     if (p->rx_n < len + 4)
                         break;
+                    // Only a pose that arrived over TCP stays on TCP (the reliable 10 Hz copy); a UDP
+                    // pose (receive_udp -> receive_frame) is forwarded over UDP where available.
+                    forward_reliable = true;
                     receive_frame(h, p, p->rx[4], p->rx + 5, len - 1);
+                    forward_reliable = false;
                     p->rx_n -= 4 + len;
                     memmove(p->rx, p->rx + 4 + len, p->rx_n);
                 }

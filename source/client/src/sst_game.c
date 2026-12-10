@@ -333,7 +333,7 @@ static SstLocal g_local;
 static bool g_initialized;
 static uint64_t g_last_ms, g_last_trace;
 static _Atomic uint32_t g_tick;
-static SstScene g_last_scene;
+static SstSceneAnnounce g_last_scene;
 static uint64_t g_avatar_player;
 static uint32_t g_avatar_instance;
 static char g_session_code[7];
@@ -423,6 +423,17 @@ static bool connect_launcher_session(void) {
     return true;
 }
 
+bool sst_game_scene_announce(SstSceneAnnounce *last, const SstLocal *l) {
+    const SstScene *a = &last->scene, *b = &l->scene;
+    bool changed = strncmp(a->stage, b->stage, sizeof a->stage) || a->room != b->room ||
+                   a->layer != b->layer || a->entrance != b->entrance;
+    // Same area, new player instance: respawn/continue/reload without a readable gap.
+    if (l->valid && last->player_instance && l->player_instance != last->player_instance) changed = true;
+    last->scene = *b;
+    if (l->valid) last->player_instance = l->player_instance;
+    return changed;
+}
+
 void sst_game_reset(void) {
     sst_disconnect();
     sst_world_reset();
@@ -484,9 +495,7 @@ void sst_frame(uint64_t frame) {
                 l.pose.pos[0], l.pose.pos[1], l.pose.pos[2], l.pose.health, l.pose.max_health, l.pose.action);
     }
     if (!g_wanted || sst_net_status(NULL, 0) != SST_ONLINE) return;
-    if (strcmp(l.scene.stage, g_last_scene.stage) || l.scene.room != g_last_scene.room ||
-        l.scene.layer != g_last_scene.layer || l.scene.entrance != g_last_scene.entrance) {
-        g_last_scene = l.scene;
+    if (sst_game_scene_announce(&g_last_scene, &l)) {
         SstSceneLeaveFn leave = atomic_load(&g_scene_leave);
         if (leave) leave(&l.scene); // old-area events must precede SCENE on the reliable stream
         sst_net_send_scene(&l.scene);

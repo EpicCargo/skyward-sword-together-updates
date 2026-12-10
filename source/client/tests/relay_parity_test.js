@@ -395,6 +395,33 @@ async function relayOnly() {
   } finally { s.close(); await backend.stop(); }
 }
 
+// A HELLO from another build (or one too short to carry a version) gets one readable ERROR, then close.
+function rejectedHello(port, body) {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect(port, '127.0.0.1', () => sock.write(frame(HELLO, body)));
+    let buf = Buffer.alloc(0); const types = [];
+    sock.on('data', d => { buf = Buffer.concat([buf, d]); });
+    sock.on('close', () => {
+      while (buf.length >= 4 && buf.length >= 4 + buf.readUInt32LE(0)) {
+        const len = buf.readUInt32LE(0); types.push({ type: buf[4], body: buf.subarray(5, 4 + len) }); buf = buf.subarray(4 + len);
+      }
+      if (types.length !== 1 || types[0].type !== ERROR) return reject(new Error(`expected one ERROR, got ${JSON.stringify(types.map(f => f.type))}`));
+      resolve(types[0].body.subarray(1, 1 + types[0].body[0]).toString('utf8'));
+    });
+    sock.on('error', () => {});
+    setTimeout(() => { sock.destroy(); }, 3000);
+  });
+}
+async function versionGate(backend) {
+  const old = Buffer.alloc(2); old.writeUInt16LE(PROTO - 1);
+  const full = Buffer.concat([old, strBuf('old'), strBuf(ROOM), strBuf(TEAM), Buffer.alloc(16, 9)]);
+  for (const [body, sent] of [[full, `you ${PROTO - 1}`], [old, `you ${PROTO - 1}`], [Buffer.from([1]), 'no protocol sent']]) {
+    const why = await rejectedHello(backend.port, body);
+    assert.match(why, /^Update the mod: protocol mismatch \(/);
+    assert.ok(why.includes(sent) && why.includes(String(PROTO)), why);
+  }
+}
+
 (async () => {
   let failures = 0;
   for (const sc of scenarios) {
@@ -426,6 +453,11 @@ async function relayOnly() {
       const n = await backpressure(backend);
       console.log(`backpressure ok: ${backend.name} delivered ${n} SKEL, kept ANIM and the reliable marker`);
     } catch (e) { failures++; console.error(`BACKPRESSURE FAIL: ${e.message}`); } finally { await backend.stop(); }
+  }
+  for (const start of [startHost, startRelay]) {
+    const backend = await start();
+    try { await versionGate(backend); console.log(`version gate ok: ${backend.name} rejects other/missing protocol with a reason`); }
+    catch (e) { failures++; console.error(`VERSION GATE FAIL: ${backend.name}: ${e.message}`); } finally { await backend.stop(); }
   }
   try { await relayOnly(); console.log('relay-only ok: malformed 0x32/0x34 ignored without disconnect, team scoping'); }
   catch (e) { failures++; console.error(`RELAY-ONLY FAIL: ${e.message}`); }

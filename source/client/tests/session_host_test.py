@@ -5,6 +5,7 @@ SST_SESSION_HOST_COMMAND may instead supply a JSON command array (e.g. Wine).
 """
 import json
 import os
+import re
 from pathlib import Path
 import queue
 import socket
@@ -14,6 +15,8 @@ import sys
 import tempfile
 import threading
 import unittest
+
+PROTO = int(re.search(r'^#define SST_PROTO (\d+)$', (Path(__file__).resolve().parents[1] / 'src/sst_net.h').read_text(), re.M)[1])
 
 HELPER = sys.argv.pop(1) if len(sys.argv) > 1 and not sys.argv[1].startswith('-') else None
 COMMAND = json.loads(os.environ['SST_SESSION_HOST_COMMAND']) if os.environ.get('SST_SESSION_HOST_COMMAND') else [
@@ -31,7 +34,7 @@ def readiness(process):
         process.kill()
         raise AssertionError('Session host did not publish readiness')
     result = json.loads(line)
-    assert set(result) == {'protocol', 'port'} and result['protocol'] == 45
+    assert set(result) == {'protocol', 'port'} and result['protocol'] == PROTO
     assert type(result['port']) is int and 0 < result['port'] <= 65535
     return result
 
@@ -69,7 +72,7 @@ class SessionHostTest(unittest.TestCase):
         with socket.create_connection(('127.0.0.1', ready['port']), timeout=2) as sock:
             sock.settimeout(2)
             string = lambda text: bytes([len(text.encode())]) + text.encode()
-            body = struct.pack('<H', 45) + string('Helper fixture') + string(SECRET) + string('team') + bytes(range(16))
+            body = struct.pack('<H', PROTO) + string('Helper fixture') + string(SECRET) + string('team') + bytes(range(16))
             sock.sendall(struct.pack('<I', len(body) + 1) + b'\x01' + body)
             length = struct.unpack('<I', exact(sock, 4))[0]
             response = exact(sock, length)

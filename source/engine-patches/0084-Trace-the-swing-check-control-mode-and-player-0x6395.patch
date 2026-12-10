@@ -1,0 +1,45 @@
+From 4a51e618ef3c7840c505b215e49b8ae6efb48637 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 9 Dec 2026 23:13:48 -0500
+Subject: [PATCH] Trace the swing-check control mode and player+0x6395
+ (SST_THROW_TRACE)
+
+The swing check at main+0xa6be84 reads 0x63f1 bit 7 only in control modes 8/9
+(or 6 with its flag); otherwise it tests player+0x6395 & 0xf. Log both so a
+human or harness throw shows which byte the button controls set.
+---
+ runtime/hle/sst_dev.c | 13 +++++++++----
+ 1 file changed, 9 insertions(+), 4 deletions(-)
+
+diff --git a/runtime/hle/sst_dev.c b/runtime/hle/sst_dev.c
+index 44c9dcd..7e5b853 100644
+--- a/runtime/hle/sst_dev.c
++++ b/runtime/hle/sst_dev.c
+@@ -186,15 +186,20 @@ static void dev_update(Cpu *c) {
+         else if(test_throw_ready && !--test_throw_ticks)armed=0;
+     } else test_throw_ready=false;
+     if(ready && ENV("SST_THROW_TRACE")) {  // test-only: swing gesture bytes around any nonzero change (sword or carry)
+-        static uint8_t last[16];const uint8_t *g=(const uint8_t *)(uintptr_t)(local.player_address+0x63f0);
+-        if(memcmp(last,g,16)){memcpy(last,g,16);
+-            LOG("[sst-gesture] action=%u 63f0:",(unsigned)local.pose.action);for(int i=0;i<16;i++)LOG(" %02x",g[i]);LOG("\n");}
++        static uint8_t last[16],last95;const uint8_t *g=(const uint8_t *)(uintptr_t)(local.player_address+0x63f0);
++        uint8_t b95=*(const uint8_t *)(uintptr_t)(local.player_address+0x6395);
++        if(memcmp(last,g,16)||b95!=last95){memcpy(last,g,16);last95=b95;
++            LOG("[sst-gesture] action=%u 6395=%02x 63f0:",(unsigned)local.pose.action,b95);for(int i=0;i<16;i++)LOG(" %02x",g[i]);LOG("\n");}
+     }
+     if(ready && ENV("SST_THROW_TRACE") && local.pose.action>=63 && local.pose.action<=67) {  // test-only throw gate trace
+         static unsigned tick;if(++tick%3==0){
+             float tilt,pv[3];uint8_t trig;uint16_t anim;const uint8_t *pl=(const uint8_t *)(uintptr_t)local.player_address;
+             memcpy(&tilt,pl+0x6534,4);memcpy(&trig,pl+0x63f1,1);memcpy(pv,pl+0x6600,12);memcpy(&anim,pl+0x1a44,2);
+-            LOG("[sst-throw] action=%u tilt=%.2f trig=0x%02x anim=0x%x pitchv=%.2f,%.2f,%.2f\n",(unsigned)local.pose.action,tilt,trig,anim,pv[0],pv[1],pv[2]);
++            // Swing check main+0xa6be84: control mode byte main+0x193235c (8/9, or 6 with flag main+0x1932358 == 1)
++            // selects 0x63f1 bit 7; otherwise it tests (player+0x6395 & 0xf).
++            uint8_t mode=*(const uint8_t *)(uintptr_t)0x710193235cull,flag=*(const uint8_t *)(uintptr_t)0x7101932358ull,b6395=pl[0x6395];
++            LOG("[sst-throw] action=%u tilt=%.2f trig=0x%02x b6395=0x%02x mode=%u flag=%u anim=0x%x pitchv=%.2f,%.2f,%.2f\n",
++                (unsigned)local.pose.action,tilt,trig,b6395,mode,flag,anim,pv[0],pv[1],pv[2]);
+         }
+     }
+     if(ready && test_place_pending) {  // LARECOMP_DEBUG_DATA test placement (x/z only, height kept)
+-- 
+2.43.0
+

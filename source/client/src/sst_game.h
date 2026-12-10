@@ -58,6 +58,13 @@ typedef struct {
     SstSwordUse sword_use; // host-only metadata, never serialized
 } SstLocal;
 
+// SCENE announce state. A same-area reload (death/continue, recovery reload) keeps
+// stage/room/layer/entrance but publishes a new player instance (+8, the engine's
+// load counter); peers and the host must still reset that player's area state.
+typedef struct { SstScene scene; uint32_t player_instance; } SstSceneAnnounce;
+// True when `l` must be (re)announced as SCENE; records it in `last`. An invalid
+// read compares the scene only and keeps the last known instance.
+bool sst_game_scene_announce(SstSceneAnnounce *last, const SstLocal *l);
 // Reads the local player through `layout`. valid=false when there is no player or the data looks wrong.
 SstLocal sst_game_read_local(const SstGameLayout *layout, uint32_t tick);
 // Fresh renderer metadata for the currently published actor/scene only. Never

@@ -824,21 +824,38 @@ static void local_skel(void) {
 // ---------------------------------------------------------------- invariants
 static unsigned long checked_owner, motion_from_owner;
 // Ground-truth owner when the outcome is not racing a recent boundary; -1 when ambiguous.
+// Sticky ownership (sst_motion_pick_owner_sticky): the sender of the most recent relayed movement in
+// this area keeps ownership while eligible, within SST_MOTION_INCUMBENT_MS; otherwise the lowest ID.
+static uint16_t model_incumbent; static uint64_t model_incumbent_at; static int model_incumbent_area = -1;
 static int expected_owner(uint64_t now) {
     if (sst_net_status(NULL, 0) != SST_ONLINE || now - local_stable_at < 1500) return -1;
+    // The model learns the incumbent only when the consumer drains movement; during and just after a
+    // stall the client may already know a newer one.
+    if (now < stall_until + 300) return -1;
+    // Within one incumbency window of the boundary the client may still hold the older incumbent.
+    if (model_incumbent_at && now >= model_incumbent_at && now - model_incumbent_at > SST_MOTION_INCUMBENT_MS - 200 &&
+        now - model_incumbent_at < SST_MOTION_INCUMBENT_MS + 200) return -1;
     uint16_t owner = local_cutscene || local_dead ? 0 : sst_net_my_id();
+    bool incumbent_ok = false;
+    bool fresh = model_incumbent && model_incumbent_area == local_area && now >= model_incumbent_at &&
+        now - model_incumbent_at <= SST_MOTION_INCUMBENT_MS;
     for (int k = 0; k < PEERS; k++) {
         Peer *p = &peers[k];
         if (now - p->boundary_at < 1500 || now < p->idle_until + 1700 || now - p->offline_at < 1000 ||
             (p->online && p->tainted)) return -1;
-        if (p->online && p->area == local_area && !p->cutscene && !p->dead && (!owner || p->id < owner)) owner = p->id;
+        bool eligible = p->online && p->area == local_area && !p->cutscene && !p->dead;
+        if (eligible && fresh && p->id == model_incumbent) incumbent_ok = true;
+        if (eligible && (!owner || p->id < owner)) owner = p->id;
     }
-    return owner;
+    return incumbent_ok ? model_incumbent : owner;
 }
 static int owner_now = -1;
 static void motion_seen(const SstEnemyMotion *m, void *user) {
     (void)user;
     // Samples queued during a consumer stall predate this stable window; the bridge ages them out.
+    if (!model_incumbent_at || (int64_t)(m->received_ms - model_incumbent_at) >= 0) {
+        model_incumbent = m->from; model_incumbent_at = m->received_ms; model_incumbent_area = local_area;
+    }
     if (owner_now < 0 || sst_now_ms() - m->received_ms > 200) return;
     motion_from_owner++;
     EXPECT(m->from == owner_now, "client received enemy movement from %u while %d owns the area", m->from, owner_now);

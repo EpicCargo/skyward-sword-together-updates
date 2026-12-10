@@ -208,9 +208,12 @@ bool sst_remote_displayed(const SstScene *scene, uint16_t id, uint32_t presence,
     return found;
 }
 
+// Any native carry (small pot, big pot, barrel): streamed skeletons draw the carrier's own arms, so
+// the object only needs the carrier's displayed placement. Context 0 = nothing carried; big pots and
+// barrels report SST_POSE_CONTEXT_UNSUPPORTED (their lift clip is not the small-pot clip 431).
 static bool carrying(const SstPose *p) {
     return valid_pose(p) && p->health && p->max_health && !(p->equip_flags & 0xc0) &&
-        (p->equip_flags & SST_POSE_IDENTITY_MASK) == SST_POSE_CONTEXT_SMALL_CARRY;
+        !(p->equip_flags & 0x02) && (p->equip_flags & SST_POSE_CONTEXT_MASK) != 0;
 }
 static bool same_placement(const SstPose *a,const SstPose *b) {
     if(a->tick!=b->tick || a->health!=b->health || a->max_health!=b->max_health)return false;
@@ -236,6 +239,7 @@ void sst_remote_carry_drawn(const SstScene *scene,const SstRemote *source,const 
     int slot=-1;
     for(int i=0;i<SST_MAX_PLAYERS;i++)if(carry_draws[i].id==source->id){slot=i;break;}
     if(!rendered || !display.source_carry[match] || !carrying(&source->pose) || !carrying(rendered) ||
+       ((source->pose.equip_flags^rendered->equip_flags)&SST_POSE_CONTEXT_MASK) ||
        !same_placement(&source->pose,rendered) || now<display.source_at[match] ||
        now-display.source_at[match]>1000) {
         if(slot>=0)carry_draws[slot].valid=false;

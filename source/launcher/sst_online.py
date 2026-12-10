@@ -7,6 +7,8 @@ import stat
 import subprocess
 import threading
 
+SST_PROTO = 46  # must equal SST_PROTO in client/src/sst_net.h (session helper startup check)
+
 if __package__:
     from .sst_online_transport import HostTunnel, GuestTunnel, create_room, TransportError, _code
 else:
@@ -102,7 +104,7 @@ class OnlineSession:
             data = ready.get(timeout=5)
         except queue.Empty:
             raise TransportError("The private session host did not start") from None
-        if not isinstance(data, dict) or data.get("protocol") != 45 or type(data.get("port")) is not int or not 1 <= data["port"] <= 65535:
+        if not isinstance(data, dict) or data.get("protocol") != SST_PROTO or type(data.get("port")) is not int or not 1 <= data["port"] <= 65535:
             raise TransportError("The private session host returned invalid startup data")
         return data["port"]
 

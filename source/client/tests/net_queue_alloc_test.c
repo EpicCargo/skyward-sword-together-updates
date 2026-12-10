@@ -46,7 +46,7 @@ int main(void) {
     on_frame(T_WELCOME,malformed,sizeof malformed);
     assert(status==SST_FAILED && failure==SST_FAIL_REJECTED && pickup_n==1);
     // The live optional extensions remain known and are not reclassified as unknown.
-    assert(T_PICKUP==0x33 && T_PROPS_ALL==0x34 && T_PROP==0x32 && SST_PROTO==45);
+    assert(T_PICKUP==0x33 && T_PROPS_ALL==0x34 && T_PROP==0x32 && SST_PROTO==46);
     free(sendbuf);sendbuf=NULL;send_cap=send_len=0;
     puts("network allocation PASS: queued bytes survive OOM, failure classification and extension/welcome guards preserved");
     return 0;

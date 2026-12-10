@@ -135,7 +135,8 @@ static void protocol_mismatch_is_rejected(void) {
     CHECK(raw_hello(&old, SST_PROTO - 1, "old", "room", "", 1));
     uint8_t body[256] = {0}; size_t n = 0;
     CHECK(raw_expect(&old, 0x05, body, sizeof body - 1, &n, 2000) == 0x05);
-    CHECK(n > 1 && !memcmp(body + 1, "Update the mod: protocol mismatch", body[0]));
+    { static const char pre[] = "Update the mod: protocol mismatch (you ";
+      CHECK(n > sizeof pre - 1 && body[0] >= sizeof pre - 1 && !memcmp(body + 1, pre, sizeof pre - 1)); }
     raw_close(&old);
     sst_host_stop();
 

@@ -194,6 +194,12 @@ static void actual_carry_receipts(void) {
     assert(!sst_remote_carry_displayed(&scene,source.id,source.presence_generation,&out));
     sst_remote_carry_drawn(&scene,&source,&source.pose);
     assert(sst_remote_carry_displayed(&scene,source.id,source.presence_generation,&out));
+    // Big pots and barrels report the unsupported context: still displayed when source and drawn agree.
+    player.pose.equip_flags=SST_POSE_CONTEXT_UNSUPPORTED;now_ms++;observation(100);
+    sst_remote_frame(&scene,frame++);source=one();
+    sst_remote_carry_drawn(&scene,&source,&source.pose);
+    assert(sst_remote_carry_displayed(&scene,source.id,source.presence_generation,&out));
+    player.pose.equip_flags=SST_POSE_CONTEXT_SMALL_CARRY;
     now_ms+=1001;sst_remote_frame(&scene,frame++);
     assert(!sst_remote_carry_displayed(&scene,source.id,source.presence_generation,&out));
     status=SST_OFFLINE;

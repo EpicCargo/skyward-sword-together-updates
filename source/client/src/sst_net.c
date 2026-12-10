@@ -537,6 +537,10 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
         char reason[sizeof last_error]={0};getstr(&r,reason,sizeof reason);
         if(r.bad || r.o!=n)break;
         memcpy(last_error,reason,sizeof last_error);
+        // Hosts before protocol 46 send a bare "protocol mismatch" that cannot say which side
+        // is older; add our own number so players can compare builds.
+        if (strstr(reason,"protocol mismatch") && !strstr(reason,"host ") && !strstr(reason,"relay "))
+            snprintf(last_error,sizeof last_error,"%.90s (this game: protocol %d; host differs). Everyone needs the same SST build.",reason,SST_PROTO);
         failure=SST_FAIL_REJECTED;sst_debug_log(SST_DBG_NET,"host rejected join");
         // A full session clears when a slot frees, including the host reaping a restarted
         // or crashed client's previous socket. Keep auto-reconnect retrying; other rejections

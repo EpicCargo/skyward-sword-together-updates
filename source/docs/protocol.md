@@ -51,7 +51,7 @@ When the relay forwards a frame from a client it inserts the sender's `u16 playe
 Clients use the same resolved address and numeric port as their TCP connection. The built-in host
 binds IPv4 UDP alongside TCP (default 7623); failure to bind UDP leaves TCP hosting operational.
 `sst_use_udp = 1` enables the movement channel and is the default game setting. Zero forces TCP.
-All four players must use protocol 45; mixed UDP/TCP players are supported.
+All four players must use protocol 46; mixed UDP/TCP players are supported.
 
 Each datagram is at most 192 bytes, little endian:
 
@@ -369,7 +369,16 @@ samples is pending live verification.
 
 ## Rules
 
-- The relay rejects a HELLO with a different `proto` (ERROR, close).
+- The embedded host and the Node relay check `proto` before anything else in HELLO. A different
+  or missing value (body under 2 bytes) gets one ERROR, then close:
+  `Update the mod: protocol mismatch (you N, host M)` (at most 63 bytes; the relay
+  says `relay M`; a missing value says `no protocol sent`). The rejected peer is never announced.
+  Older hosts send the bare `Update the mod: protocol mismatch`; protocol 46+ clients append their
+  own number to it, so players can at least compare that against the host's build. The wire layout
+  of HELLO is unchanged (the embedded host rejects trailing bytes), so the build check is the
+  `proto` number itself:
+  bump `SST_PROTO` (client/src/sst_net.h) and `PROTO` (server/relay.js) together for any change
+  that makes mixed builds diverge, including shared rules such as owner election, not only layout.
 - A reconnect with the same `session` replaces the old connection and keeps the player id.
 - `Session full (4 players)` is transient: a restarted game can arrive before the host reaps its
   previous socket. Clients with auto-reconnect keep retrying with backoff; other ERRORs are final.
@@ -609,7 +618,7 @@ independent and can each deliver their shield once even if that type was acquire
 New shield grants and missing acquired-flag repair wait inside Bazaar F004r, retaining
 observed saved-only proof across native writeback. Exit to apply; map/events, full-pouch,
 temporary inventory and boss guards still apply. No recipe or currency transaction is
-replayed. All participants must use protocol 45; reliable rewards remain on TCP.
+replayed. All participants must use protocol 46; reliable rewards remain on TCP.
 
 
 ### First spare-ammo acquisitions (protocol 35)
@@ -628,7 +637,7 @@ containers retain independent opened receipts and can each deliver their bag onc
 All such delivery and missing-flag repair wait in Bazaar F004r until exit. Observed
 saved-only proof uses a 32-bit mask shared with shield repair. Map/events, locked/full
 pouch, temporary inventory and boss guards continue to apply. Everyone must use
-protocol 45. All rewards and recovery remain on reliable TCP.
+protocol 46. All rewards and recovery remain on reliable TCP.
 
 
 ### Checked sword progression (protocol36)
@@ -794,6 +803,15 @@ additional skinned cache misses through reload and selective rigid eviction.
 No new assets or pose fields are transmitted;8 MiB/2048-sample caps remain.
 Hand variants, independent equipment, other routes and full campaign/internet
 validation remain unfinished. Use matching protocol45; boss sync stays off.
+
+
+### Sticky enemy movement owner (protocol 46)
+
+Enemy MOTION ownership is sticky (see the MOTION section): host, relay and clients keep the
+incumbent driver of an area while it stays eligible. A protocol 45 build elects the lowest
+eligible ID instead, so a mixed room would disagree on who drives enemies and every follower
+would hard-snap. No wire layout changed; the number was bumped only so the HELLO check rejects
+mixed builds with a clear reason.
 
 
 ### Ordinary carried vases (props58, optional protocol45 extension)

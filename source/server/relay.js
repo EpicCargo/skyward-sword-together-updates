@@ -2,7 +2,7 @@
 'use strict';
 const net = require('node:net');
 
-const PROTO = 45;
+const PROTO = 46; // keep equal to SST_PROTO in client/src/sst_net.h
 const trialRewards = new Map([[206,68],[207,138],[208,20],[209,180]]);
 const walletGifts = new Map([[360,111]]);
 const batreauxRewards = new Map([[902,108],[903,94],[904,109],[905,33],[906,110],[907,33]]);
@@ -312,13 +312,16 @@ function createRelay({ log = () => {} } = {}) {
   }
 
   function onHello(sock, r) {
-    const proto = r.u16();
-    const name = r.str(), roomName = r.str(), team = r.str();
-    const session = r.bytes(16).toString('hex');
+    // Check the version before parsing the rest so any other build (or a body too short to
+    // carry one) gets a readable ERROR instead of a silent drop.
+    const proto = r.b.length >= 2 ? r.u16() : -1;
     if (proto !== PROTO) {
-      sock.end(frame(T.ERROR, strBuf(`protocol ${proto} != relay ${PROTO}; update the mod`)));
+      const sent = proto < 0 ? 'no protocol sent' : `you ${proto}`;
+      sock.end(frame(T.ERROR, strBuf(`Update the mod: protocol mismatch (${sent}, relay ${PROTO})`)));
       return null;
     }
+    const name = r.str(), roomName = r.str(), team = r.str();
+    const session = r.bytes(16).toString('hex');
     let p = sessions.get(session);
     if (p && p.room === roomName && p.team === team) {
       if (p.sock && p.sock !== sock) p.sock.destroy();  // reconnect replaces the old socket, keeps the id

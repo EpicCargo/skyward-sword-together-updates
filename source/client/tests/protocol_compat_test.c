@@ -64,7 +64,10 @@ static void hello_version_matrix(void) {
         NOTE("HELLO protocol %d", versions[i]);
         static RawPeer p; CHECK(raw_connect(&p, port));
         CHECK(raw_hello(&p, (uint16_t)versions[i], "old", "room", "", (uint8_t)(20 + i)));
-        CHECK(err_is(&p, "Update the mod: protocol mismatch"));
+        char want[160];
+        snprintf(want, sizeof want, "Update the mod: protocol mismatch (you %u, host %d)",
+                 (unsigned)(uint16_t)versions[i], SST_PROTO);
+        CHECK(err_is(&p, want));
         CHECK(any_frame(&p, 800) == -1);          // nothing else (no WELCOME / JOIN / OFFER); socket closes
         raw_close(&p);
     }
@@ -72,7 +75,9 @@ static void hello_version_matrix(void) {
     // A HELLO with fewer than 2 bytes cannot even carry a version: same message.
     static RawPeer p; CHECK(raw_connect(&p, port));
     uint8_t one = 45; CHECK(raw_send(&p, 0x01, &one, 1));
-    CHECK(err_is(&p, "Update the mod: protocol mismatch"));
+    char none[160];
+    snprintf(none, sizeof none, "Update the mod: protocol mismatch (no protocol sent, host %d)", SST_PROTO);
+    CHECK(err_is(&p, none));
     raw_close(&p);
     // The current version is welcomed (with the gate still intact afterwards).
     static RawPeer ok; CHECK(join(&ok, port, "new", 30) != 0);
@@ -99,6 +104,9 @@ static void client_stops_on_mismatch_error(void) {
     char text[160] = "";
     CHECK(WAIT_UNTIL(sst_net_status(text, sizeof text) == SST_FAILED, 3000));
     CHECK(strstr(text, "Update the mod") != NULL);
+    // A pre-46 host's bare reason is annotated with this client's protocol.
+    char mine[32]; snprintf(mine, sizeof mine, "protocol %d", SST_PROTO);
+    CHECK(strstr(text, mine) != NULL);
     CHECK(accept_within(l, 2500) == SST_INVALID_SOCKET);
     sst_net_stop(); raw_close(&host); sst_socket_close(l);
 }
