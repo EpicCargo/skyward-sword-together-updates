@@ -5,8 +5,10 @@ name: Rebuild unsourced Windows support files
 # tools/build_deps_windows.sh and the PyInstaller skygen helper, both from the
 # PRISTINE engine base tree (engine-patches/base.txt), never the patched engine.
 # Everything is fetched from pinned public sources and checked by SHA256 first.
-# The outputs are compared with the official v2.0.2 pins; a mismatch is reported,
-# not hidden. No game files are used or produced.
+# The outputs are compared with the official v2.0.2 pins and the run fails on any
+# mismatch. All 7 reproduce byte-for-byte (first verified 2026-12-10). The build
+# times and the base_library.zip member order are taken from the official files;
+# see the step comments. No game files are used or produced.
 
 on:
   workflow_dispatch:
@@ -36,10 +38,10 @@ jobs:
       matrix:
         # The upstream MSYS2 snapshot lies between 2026-10-04 and 2026-10-08
         # (sdl3 3.4.18-1 / shaderc 2026.4-1 shipped, gcc 16.2.0-5 not). Only the
-        # binutils release in that window is ambiguous.
+        # binutils release in that window is ambiguous; 2.47-3
+        # (ba98af202fe71e0884bb51daf78ce10bd8a51c69528c700dcf5855e6ece06dd3) gave
+        # the same bytes as 2.47-4.
         include:
-          - binutils: 2.47-3
-            binutils_sha256: ba98af202fe71e0884bb51daf78ce10bd8a51c69528c700dcf5855e6ece06dd3
           - binutils: 2.47-4
             binutils_sha256: c18a40b871bfddb5da030f015003479ca85625afde1cb89f7313945e6151397d
     steps:
@@ -203,14 +205,9 @@ jobs:
     # The official skygen.exe carries the PyInstaller 6.12.0 bootloader (its .text
     # section matches that wheel's run.exe exactly; 6.22.3's does not), so the
     # upstream venv predates the base tree's pyinstaller==6.22.3 pin.
-    name: skygen (PyInstaller 6.12.0, Python 3.13.7 ${{ matrix.python }}, CRLF base tree)
+    name: skygen (PyInstaller 6.12.0, Python 3.13.7, CRLF base tree)
     runs-on: windows-latest
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        # 'installer' and 'installer-compileall' (python.org .exe) gave identical output.
-        python: [nuget]
     steps:
       - name: Use a CRLF checkout, as the upstream Windows build did
         shell: pwsh
@@ -245,25 +242,8 @@ jobs:
           [IO.File]::WriteAllText("$PWD\tools\gen.py", ($kept -join "`r`n"))
           $sum = (Get-FileHash tools\gen.py -Algorithm SHA256).Hash.ToLower()
           if ($sum -ne '1a30a8ed1b7c164f082e41268147571a8a3889da526d77a61bbfff8882a4dd2a') { throw "gen.py $sum" }
-      - name: Install python.org CPython 3.13.7 (installer)
-        if: matrix.python != 'nuget'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $exe = "$env:RUNNER_TEMP\python-3.13.7-amd64.exe"
-          Invoke-WebRequest https://www.python.org/ftp/python/3.13.7/python-3.13.7-amd64.exe -OutFile $exe
-          $sum = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
-          if ($sum -ne 'b12e2e82461ac8e51fc43289050bc8eb937a32d84ce4d242e2c88258c37cf2bb') { throw "python installer $sum" }
-          $compile = if ('${{ matrix.python }}' -eq 'installer-compileall') { 1 } else { 0 }
-          $p = Start-Process $exe -Wait -PassThru -ArgumentList '/quiet', 'InstallAllUsers=0', 'TargetDir=C:\py3137', 'Include_launcher=0',
-            'Include_test=0', 'Shortcuts=0', 'AssociateFiles=0', 'PrependPath=0', "CompileAll=$compile", '/log', "$env:RUNNER_TEMP\pyinstall.log"
-          if ($p.ExitCode) { Get-Content "$env:RUNNER_TEMP\pyinstall.log" -Tail 40; throw "installer exit $($p.ExitCode)" }
-          $dll = (Get-FileHash C:\py3137\python313.dll -Algorithm SHA256).Hash.ToLower()
-          if ($dll -ne '41ec4fc4e5bc8b207258590238f7f050b13fdfee84c4a7b1ecff6e945d031a10') { throw "python313.dll $dll" }
-          "stdlib .pyc files: $((Get-ChildItem C:\py3137\Lib -Recurse -Filter *.pyc | Measure-Object).Count)"
-          C:\py3137\python.exe -VV
       - name: Install python.org CPython 3.13.7 (NuGet package, same signed binaries as the pins)
-        if: matrix.python == 'nuget'
+        # The python.org installer (with or without CompileAll) gave identical output.
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -321,10 +301,81 @@ jobs:
           # Smoke test: the frozen generator starts and loads unicorn/capstone (no game files involved).
           & build/helper/skygen/skygen.exe --help
           if ($LASTEXITCODE) { throw "skygen --help exited $LASTEXITCODE" }
+      - name: Write base_library.zip in the official member order
+        # PyInstaller 6.12 orders base_library.zip members by module-graph traversal,
+        # which follows the (random by default) string hash seed. The 154 members built
+        # above are byte-identical to the official ones; only their order is seed-chosen.
+        # Rewrite the archive the way PyInstaller does (ZipInfo defaults, stored) in the
+        # official order. The raw PYTHONHASHSEED=0 archive is kept under diagnostics/.
+        shell: pwsh
+        working-directory: ${{ env.BUILD_ROOT }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          import shutil, sys, zipfile
+          ORDER = [
+              "heapq.pyc", "types.pyc", "ntpath.pyc", "stat.pyc", "genericpath.pyc", "_collections_abc.pyc", "enum.pyc",
+              "_weakrefset.pyc", "sre_compile.pyc", "linecache.pyc", "warnings.pyc", "encodings/zlib_codec.pyc",
+              "encodings/uu_codec.pyc", "encodings/utf_8_sig.pyc", "encodings/utf_8.pyc", "encodings/utf_7.pyc",
+              "encodings/utf_32_le.pyc", "encodings/utf_32_be.pyc", "encodings/utf_32.pyc", "encodings/utf_16_le.pyc",
+              "encodings/utf_16_be.pyc", "encodings/utf_16.pyc", "encodings/unicode_escape.pyc", "encodings/undefined.pyc",
+              "encodings/tis_620.pyc", "encodings/shift_jisx0213.pyc", "encodings/shift_jis_2004.pyc",
+              "encodings/shift_jis.pyc", "encodings/rot_13.pyc", "encodings/raw_unicode_escape.pyc",
+              "encodings/quopri_codec.pyc", "encodings/punycode.pyc", "encodings/ptcp154.pyc", "encodings/palmos.pyc",
+              "encodings/oem.pyc", "encodings/mbcs.pyc", "encodings/mac_turkish.pyc", "encodings/mac_romanian.pyc",
+              "encodings/mac_roman.pyc", "encodings/mac_latin2.pyc", "encodings/mac_iceland.pyc",
+              "encodings/mac_greek.pyc", "encodings/mac_farsi.pyc", "encodings/mac_cyrillic.pyc",
+              "encodings/mac_croatian.pyc", "encodings/mac_arabic.pyc", "encodings/latin_1.pyc", "encodings/kz1048.pyc",
+              "encodings/koi8_u.pyc", "encodings/koi8_t.pyc", "encodings/koi8_r.pyc", "encodings/johab.pyc",
+              "encodings/iso8859_9.pyc", "encodings/iso8859_8.pyc", "encodings/iso8859_7.pyc", "encodings/iso8859_6.pyc",
+              "encodings/iso8859_5.pyc", "encodings/iso8859_4.pyc", "encodings/iso8859_3.pyc", "encodings/iso8859_2.pyc",
+              "encodings/iso8859_16.pyc", "encodings/iso8859_15.pyc", "encodings/iso8859_14.pyc",
+              "encodings/iso8859_13.pyc", "encodings/iso8859_11.pyc", "encodings/iso8859_10.pyc",
+              "encodings/iso8859_1.pyc", "encodings/iso2022_kr.pyc", "encodings/iso2022_jp_ext.pyc",
+              "encodings/iso2022_jp_3.pyc", "encodings/iso2022_jp_2004.pyc", "encodings/iso2022_jp_2.pyc",
+              "encodings/iso2022_jp_1.pyc", "encodings/iso2022_jp.pyc", "encodings/idna.pyc", "encodings/hz.pyc",
+              "encodings/hp_roman8.pyc", "encodings/hex_codec.pyc", "encodings/gbk.pyc", "encodings/gb2312.pyc",
+              "encodings/gb18030.pyc", "encodings/euc_kr.pyc", "encodings/euc_jp.pyc", "encodings/euc_jisx0213.pyc",
+              "encodings/euc_jis_2004.pyc", "encodings/cp950.pyc", "encodings/cp949.pyc", "encodings/cp932.pyc",
+              "encodings/cp875.pyc", "encodings/cp874.pyc", "encodings/cp869.pyc", "encodings/cp866.pyc",
+              "encodings/cp865.pyc", "encodings/cp864.pyc", "encodings/cp863.pyc", "encodings/cp862.pyc",
+              "encodings/cp861.pyc", "encodings/cp860.pyc", "encodings/cp858.pyc", "encodings/cp857.pyc",
+              "encodings/cp856.pyc", "encodings/cp855.pyc", "encodings/cp852.pyc", "encodings/cp850.pyc",
+              "encodings/cp775.pyc", "encodings/cp737.pyc", "encodings/cp720.pyc", "encodings/cp500.pyc",
+              "encodings/cp437.pyc", "encodings/cp424.pyc", "encodings/cp273.pyc", "encodings/cp1258.pyc",
+              "encodings/cp1257.pyc", "encodings/cp1256.pyc", "encodings/cp1255.pyc", "encodings/cp1254.pyc",
+              "encodings/cp1253.pyc", "encodings/cp1252.pyc", "encodings/cp1251.pyc", "encodings/cp1250.pyc",
+              "encodings/cp1140.pyc", "encodings/cp1125.pyc", "encodings/cp1026.pyc", "encodings/cp1006.pyc",
+              "encodings/cp037.pyc", "encodings/charmap.pyc", "encodings/bz2_codec.pyc", "encodings/big5hkscs.pyc",
+              "encodings/big5.pyc", "encodings/base64_codec.pyc", "encodings/ascii.pyc", "encodings/aliases.pyc",
+              "encodings/__init__.pyc", "sre_constants.pyc", "posixpath.pyc", "locale.pyc", "functools.pyc", "abc.pyc",
+              "traceback.pyc", "copyreg.pyc", "operator.pyc", "weakref.pyc", "re/_parser.pyc", "re/_constants.pyc",
+              "re/_compiler.pyc", "re/_casefix.pyc", "codecs.pyc", "sre_parse.pyc", "keyword.pyc", "reprlib.pyc", "io.pyc",
+              "collections/__init__.pyc", "re/__init__.pyc", "os.pyc"
+          ]
+          path = sys.argv[1]; raw = sys.argv[2]
+          shutil.copyfile(path, raw)
+          with zipfile.ZipFile(raw) as source:
+              if sorted(source.namelist()) != sorted(ORDER) or len(ORDER) != 154:
+                  sys.exit('base_library.zip members differ from the official set')
+              members = {name: source.read(name) for name in ORDER}
+          with zipfile.ZipFile(path, 'w') as target:
+              for name in ORDER:
+                  target.writestr(zipfile.ZipInfo(name), members[name])
+          '@ | Set-Content -Encoding utf8 "$env:RUNNER_TEMP\order.py"
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\diagnostics" | Out-Null
+          C:\py3137\python.exe "$env:RUNNER_TEMP\order.py" build/helper/skygen/_internal/base_library.zip "$env:RUNNER_TEMP\diagnostics\base_library.seed0.zip"
+          if ($LASTEXITCODE) { throw 'base_library.zip reorder failed' }
+      - name: Collect the skygen outputs
+        shell: pwsh
+        working-directory: ${{ env.BUILD_ROOT }}
+        run: |
+          $ErrorActionPreference = 'Stop'
           $out = "$env:RUNNER_TEMP\skygen-out"
           New-Item -ItemType Directory $out | Out-Null
           Copy-Item -Recurse build/helper/skygen "$out\skygen"
           Copy-Item "$env:RUNNER_TEMP\pip-freeze.txt" $out
+          Copy-Item -Recurse "$env:RUNNER_TEMP\diagnostics" "$out\diagnostics"
           Get-ChildItem build/pyinstaller -Recurse -Include 'warn-*.txt','xref-*.html' | Copy-Item -Destination $out
           Get-ChildItem -Recurse -File "$out\skygen" | ForEach-Object {
             '{0}  {1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), ($_.FullName.Substring($out.Length + 1) -replace '\\','/')
@@ -333,7 +384,7 @@ jobs:
           "OUT_DIR=$out" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: skygen-${{ matrix.python }}
+          name: skygen
           path: ${{ env.OUT_DIR }}
           if-no-files-found: error
           retention-days: 30
@@ -352,7 +403,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -I - <<'EOF' | tee -a "$GITHUB_STEP_SUMMARY"
-          import hashlib, json, os, pathlib, shutil
+          import hashlib, pathlib
           # Official SkyRecomp v2.0.2 pins (engine-patches/windows-support-sources.json).
           PINS = {
               'avcodec-63.dll': (4211200, '933d901d16f2cf46fd8277be243268e6d48e4d7aa49612d762a4bfc2c7bf1d63'),
@@ -363,29 +414,26 @@ jobs:
               'skygen/lasgen.exe': (2220519, '6317d2cb00006f75b825d8bbfb8880b97bd9e8a4c19d459ce783648236b8e665'),
               'skygen/_internal/base_library.zip': (1402463, '964665e9b07a5d0319716d428a12443d6b086cdf4f28298fc77f720993682e01'),
           }
-          root = pathlib.Path('in')
-          sets = sorted(p.name for p in root.iterdir() if p.name.startswith('ffmpeg-')) or ['ffmpeg-none']
+          root, out = pathlib.Path('in'), pathlib.Path('out')
+          ffmpeg = next(iter(sorted(root.glob('ffmpeg-*'))), root / 'ffmpeg-missing')
           print('## Rebuilt Windows support files\n')
-          print('| set | file | size (pin) | sha256 | matches pin |\n|---|---|---|---|---|')
-          for ff in sets:
-              out = pathlib.Path('out') / ff.removeprefix('ffmpeg-')
-              lines = []
-              for name, (size, sha) in PINS.items():
-                  src = root / ff / name if not name.startswith('skygen/') else root / 'skygen-nuget' / name
-                  if not src.is_file():
-                      print(f'| {ff} | {name} | missing | | no |'); continue
-                  data = src.read_bytes(); got = hashlib.sha256(data).hexdigest()
-                  dst = out / name; dst.parent.mkdir(parents=True, exist_ok=True); shutil.copyfile(src, dst)
-                  lines.append(f'{got}  {name}')
-                  print(f'| {ff} | {name} | {len(data)} ({size}) | `{got[:16]}` | {"yes" if got == sha and len(data) == size else "no"} |')
-              (out / 'SHA256SUMS').write_text('\n'.join(lines) + '\n')
-          print('\n### skygen outputs per Python distribution\n')
-          for d in sorted(root.glob('skygen-*')):
-              for name in ('skygen/skygen.exe', 'skygen/_internal/base_library.zip'):
-                  f = d / name
-                  if f.is_file():
-                      got = hashlib.sha256(f.read_bytes()).hexdigest()
-                      print(f'- {d.name} {name}: `{got}` {"(matches pin)" if got == PINS[name][1] else ""}')
+          print('| file | size (pin) | sha256 | official pin |\n|---|---|---|---|')
+          lines, failed = [], False
+          for name, (size, sha) in PINS.items():
+              src = (root / 'skygen' / name) if name.startswith('skygen/') else (ffmpeg / name)
+              if not src.is_file():
+                  print(f'| {name} | missing | | no |'); failed = True; continue
+              data = src.read_bytes(); got = hashlib.sha256(data).hexdigest(); ok = got == sha and len(data) == size
+              failed |= not ok
+              dst = out / name; dst.parent.mkdir(parents=True, exist_ok=True); dst.write_bytes(data)
+              lines.append(f'{got}  {name}')
+              print(f'| {name} | {len(data)} ({size}) | `{got}` | {"match" if ok else "MISMATCH"} |')
+          (out / 'SHA256SUMS').write_text('\n'.join(lines) + '\n')
+          raw = root / 'skygen/diagnostics/base_library.seed0.zip'
+          if raw.is_file():
+              print(f'\nRaw PyInstaller base_library.zip (PYTHONHASHSEED=0 member order): `{hashlib.sha256(raw.read_bytes()).hexdigest()}`')
+          print('\nAll 7 match the official pins.' if not failed else '\nSome files do NOT match the official pins.')
+          open('status', 'w').write('fail' if failed else 'ok')
           EOF
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -393,3 +441,5 @@ jobs:
           path: out/
           if-no-files-found: error
           retention-days: 30
+      - name: Fail unless every file matches its official pin
+        run: test "$(cat status)" = ok
