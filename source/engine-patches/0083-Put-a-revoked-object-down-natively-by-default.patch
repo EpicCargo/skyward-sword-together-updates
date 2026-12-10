@@ -1,0 +1,55 @@
+From 679b03173a4f73f1594875e4d809f0db1ad787f6 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 9 Dec 2026 19:53:39 -0500
+Subject: [PATCH] Put a revoked object down natively by default
+
+A live contested pickup through a 300 ms delayed relay showed the loser go
+carry 64 -> put-down 66 -> idle with one pot in every view.
+SST_PROP_REVOKE_PUTDOWN=0 restores the old keep-in-hand behaviour.
+---
+ runtime/hle/sst_prop_bridge.h | 13 +++++++------
+ 1 file changed, 7 insertions(+), 6 deletions(-)
+
+diff --git a/runtime/hle/sst_prop_bridge.h b/runtime/hle/sst_prop_bridge.h
+index 3ba29a1..28800c8 100644
+--- a/runtime/hle/sst_prop_bridge.h
++++ b/runtime/hle/sst_prop_bridge.h
+@@ -16,14 +16,15 @@ typedef struct {
+     uint8_t applied_phase;
+     SstPropKey key;
+     bool seen, local_held, local_placed, remote_held, restore_pending;
+-    bool revoke_putdown; // host REVOKE: make Link put this object down natively (SST_PROP_REVOKE_PUTDOWN=1)
++    bool revoke_putdown; // host REVOKE: make Link put this object down natively (off: SST_PROP_REVOKE_PUTDOWN=0)
+     SstPropRest rest;
+ } PropBinding;
+ #ifndef SST_PROP_BRIDGE_PUTDOWN
+ #define SST_PROP_BRIDGE_PUTDOWN(c, player) ((void)(c), (void)(player))
+ #endif
+-// Default OFF until a live contested pickup verifies the native put-down from an object callback.
+-static bool prop_revoke_putdown_enabled(void) { const char *e = getenv("SST_PROP_REVOKE_PUTDOWN"); return e && e[0] == '1' && !e[1]; }
++// Default ON since a live contested pickup (2026-12-09, 300 ms relay delay) showed the loser go
++// carry 64 -> put-down 66 -> idle with one pot in every view. SST_PROP_REVOKE_PUTDOWN=0 disables it.
++static bool prop_revoke_putdown_enabled(void) { const char *e = getenv("SST_PROP_REVOKE_PUTDOWN"); return !(e && e[0] == '0' && !e[1]); }
+ static struct {
+     pthread_mutex_t mu;
+     bool enabled, discovered, traced;
+@@ -272,13 +273,13 @@ static void prop_event(const SstProp *e, void *unused) {
+         sst_prop_lifecycle_stats.revoked++;
+         // Release the locally held object from Link's hands without throwing or breaking it: the
+         // next callback of this actor (prop_execute, a native context) runs the event put-down.
+-        // Off by default; then the loser keeps the object in hand locally while every other view
+-        // shows the winner.
++        // With SST_PROP_REVOKE_PUTDOWN=0 the loser keeps the object in hand locally while every
++        // other view shows the winner.
+         PropBinding *held = prop_key_binding(e);
+         bool putdown = held && prop_revoke_putdown_enabled();
+         if (putdown) held->revoke_putdown = true;
+         LOG("[sst-prop] revoke id=%u winner=%u: %s\n", e->key.placed_id, e->holder,
+-            putdown ? "native put-down queued" : "kept in hand locally (SST_PROP_REVOKE_PUTDOWN off)");
++            putdown ? "native put-down queued" : "kept in hand locally (SST_PROP_REVOKE_PUTDOWN=0)");
+         return;
+     }
+     if (!e->from) {
+-- 
+2.43.0
+

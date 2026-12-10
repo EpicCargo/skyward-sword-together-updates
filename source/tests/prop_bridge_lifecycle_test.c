@@ -48,15 +48,17 @@ static void remote_carry_presented(const SstPropNativeDescriptor *d) {
 
 // 1: a host REVOKE stops the loser's CARRY stream and its putdown PLACE; a fresh lift is new.
 static void revoke_stops_stream(const SstPropNativeDescriptor *d) {
+    setenv("SST_PROP_REVOKE_PUTDOWN", "0", 1); putdown_requests = 0;
     local_carry(d); uint32_t acquired = captured.sequence;
     revoke_captured(2, acquired); assert(sst_prop_lifecycle_stats.revoked == 1);
     now_ms = 1050; execute(); assert(sends == 1 && sst_prop_lifecycle_stats.denied == 1);
-    expect_position(10,101.5f,20); // SST_PROP_REVOKE_PUTDOWN off: local hands keep it
+    expect_position(10,101.5f,20); // SST_PROP_REVOKE_PUTDOWN=0: local hands keep it
     assert(putdown_requests == 0);
     putdown(); now_ms = 1090; execute();
     assert(sends == 1 && sst_prop_lifecycle_stats.denied == 2 && !prop_binding(actor)->local_placed);
     now_ms = 1700; execute(); now_ms = 2400; execute(); assert(sends == 1); // never re-announced
     hold(); now_ms = 2500; execute(); assert(sends == 2 && captured.phase == SST_PROP_CARRY);
+    unsetenv("SST_PROP_REVOKE_PUTDOWN");
     printf("profile%u: REVOKE stops CARRY and putdown PLACE; next lift streams PASS\n", d->profile);
 }
 // 2: REVOKE naming this client as winner, or an older acquisition, changes nothing.
@@ -149,10 +151,10 @@ static void break_before_departure(const SstPropNativeDescriptor *d) {
     printf("profile%u: BREAK queued before its sender departs is kept PASS\n", d->profile);
 }
 
-// 10: with SST_PROP_REVOKE_PUTDOWN=1 the loser's next callback (after its native execute) asks
+// 10: by default (SST_PROP_REVOKE_PUTDOWN unset or 1) the loser's next callback (after its native execute) asks
 // Link to put the object down exactly once; the put-down PLACE is still refused.
 static void revoke_puts_down(const SstPropNativeDescriptor *d) {
-    setenv("SST_PROP_REVOKE_PUTDOWN", "1", 1); putdown_requests = 0;
+    unsetenv("SST_PROP_REVOKE_PUTDOWN"); putdown_requests = 0;
     local_carry(d); uint32_t acquired = captured.sequence;
     revoke_captured(2, acquired); assert(sst_prop_lifecycle_stats.revoked == 1 && putdown_requests == 0);
     now_ms = 1050; execute();

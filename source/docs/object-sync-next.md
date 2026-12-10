@@ -106,12 +106,14 @@ All of it sits behind the existing props-sharing setting and the online check.
   present the holder's in-hand matrix. They reuse the rest restoration when
   this actor was showing a remote carry. Otherwise native simulation resumes.
   THROW is treated as absent, as in the legacy view.
-- REVOKE on the local holder: with `SST_PROP_REVOKE_PUTDOWN=1` (patch 0082, default
-  off, not yet live-tested) the loser's next object callback calls the event
-  put-down command at main+0xa15318. It runs `setActionPutDown` (main+0xa5ea68,
+- REVOKE on the local holder (patches 0082/0083, on by default,
+  `SST_PROP_REVOKE_PUTDOWN=0` disables it): the loser's next object callback calls
+  the event put-down command at main+0xa15318. Verified live on 2026-12-09 through
+  a 300 ms delayed relay: the loser went carry 64, put-down 66, then idle, and each
+  view showed one pot. It runs `setActionPutDown` (main+0xa5ea68,
   action 0x42), and the object enters its gentle Put state, never a throw or a
   break. The instant drop at main+0xa192e8 was found too but isn't used. With
-  the flag off, the loser still holds the object locally (log
+  it disabled, the loser still holds the object locally (log
   `[sst-prop] revoke ... kept in hand locally`). The ledger refuses the revoked loser's PLACE, DROP and BREAK,
   so its copy can't move or delete the winner's object on other clients.
 - BREAK is done (patches 0078/0079). The thrower sends BREAK when a released
