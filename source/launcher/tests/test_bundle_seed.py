@@ -29,7 +29,7 @@ class BundleSeedTests(unittest.TestCase):
                              platform='windows-x86_64', entrypoint='skyrecomp.exe',
                              files={name: dict(size=len(data), sha256=hashlib.sha256(data).hexdigest())
                                     for name, data in self.payload.items()})
-        self.feed = dict(release=dict(id='seed-test', sequence=1, protocol=45,
+        self.feed = dict(release=dict(id='seed-test', sequence=1, protocol=46,
                                      platforms={'windows-x86_64': dict(prefix=self.prefix)}))
 
     def write(self, entries=None):

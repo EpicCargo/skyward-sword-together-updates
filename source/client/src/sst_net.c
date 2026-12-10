@@ -106,6 +106,11 @@ static unsigned enemy_rx_n, motion_rx_n;
 // Sticky enemy-motion ownership: whoever's motion this client most recently sent or accepted
 // in its area (see SST_MOTION_INCUMBENT_MS). Guarded by mu.
 static uint16_t motion_incumbent; static uint64_t motion_incumbent_at; static SstScene motion_incumbent_scene;
+// A client that just became eligible in an area (arrival, respawn, end of a pause or cutscene) first
+// listens for SST_MOTION_JOIN_MS before electing itself, so it learns the current owner from the
+// relayed movement instead of claiming the enemies with stale positions. Alone, it owns at once.
+#define SST_MOTION_JOIN_MS 1200
+static uint64_t motion_eligible_since; static SstScene motion_eligible_scene;
 static void note_motion_incumbent(uint16_t id, const SstScene *scene, uint64_t now) {
     if (!id || !scene) return;
     motion_incumbent = id; motion_incumbent_at = now; motion_incumbent_scene = *scene;
@@ -1121,6 +1126,8 @@ SstConnectionStats sst_net_stats(void) {
 void sst_net_send_scene(const SstScene *s) {
     pthread_mutex_lock(&mu);
     forget_props(0); prop_rate_at = 0; prop_carries = prop_places = 0;
+    // A (same-area) SCENE ends this client's incumbency, exactly as the host and relay forget it.
+    motion_incumbent_at = 0; motion_eligible_since = 0;
     // Pickup commits and directed no-award ACKs survive ordinary area changes.
     my_scene = *s;
     have_scene = true;
@@ -1389,8 +1396,15 @@ uint16_t sst_net_motion_owner(const SstScene *scene, bool eligible) {
     uint16_t incumbent = scene && motion_incumbent_at && motion_incumbent_at <= now_ms + SST_MOTION_FUTURE_MS &&
         (motion_incumbent_at > now_ms || now_ms - motion_incumbent_at <= SST_MOTION_INCUMBENT_MS) &&
         sst_world_same_area(&motion_incumbent_scene, scene) ? motion_incumbent : 0;
+    if (!eligible || !scene) motion_eligible_since = 0;
+    else if (!motion_eligible_since || !sst_world_same_area(&motion_eligible_scene, scene)) {
+        motion_eligible_since = now_ms; motion_eligible_scene = *scene;
+    }
+    bool listening = eligible && incumbent != my_id && now_ms - motion_eligible_since < SST_MOTION_JOIN_MS;
     uint16_t owner = status == SST_ONLINE ?
-        sst_motion_owner_sticky(my_id, eligible, scene, cfg.team, players, SST_MAX_PLAYERS, now_ms, incumbent) : 0;
+        sst_motion_owner_sticky(my_id, eligible && !listening, scene, cfg.team, players, SST_MAX_PLAYERS, now_ms, incumbent) : 0;
+    if (status == SST_ONLINE && listening && !owner) // nobody else can own this area: take it now
+        owner = sst_motion_owner_sticky(my_id, true, scene, cfg.team, players, SST_MAX_PLAYERS, now_ms, incumbent);
     static uint64_t traced;
     if (getenv("SST_TRACE") && now_ms - traced >= 2000) {
         traced = now_ms;

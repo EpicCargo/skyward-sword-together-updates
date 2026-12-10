@@ -18,7 +18,7 @@ class LauncherTests(unittest.TestCase):
             for n,b in (unsafe_entries or files).items():
                 if patch is None or n in patch:z.writestr(n,b)
         entry={'url':zp.name,'sha256':m.digest(zp),'size':zp.stat().st_size,'manifest':mp.name,'manifest_sha256':m.digest(mp),'kind':'patch' if patch else 'full'}
-        m.atomic_json(self.releases/'feed.json',{'schema':1,'app':m.APP_ID,'release':{'id':rid,'sequence':sequence,'protocol':45,'platforms':{'linux-x86_64':entry}}})
+        m.atomic_json(self.releases/'feed.json',{'schema':1,'app':m.APP_ID,'release':{'id':rid,'sequence':sequence,'protocol':46,'platforms':{'linux-x86_64':entry}}})
         return files,manifest
     def test_full_install_preserves_private_data(self):
         self.release();self.app.run('update');self.assertEqual(self.app.state['active']['id'],'v1');self.assertEqual((self.data/'save.sav').read_bytes(),b'personal save');self.assertEqual((self.app.active_dir()/'compiler/header.h').read_bytes(),b'SDK')

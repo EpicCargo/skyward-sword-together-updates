@@ -4,7 +4,7 @@ from pathlib import Path
 import argparse,json,os,re,shutil,subprocess,sys,tempfile,zipfile,hashlib
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import sst_launcher as updater
-from publish import windows_release,linux_release
+from publish import windows_release,linux_release,source_protocol
 ROOT=Path(__file__).resolve().parents[1]
 RELEASE='2026.10.29-scenes48'
 SEQUENCE=202610290048
@@ -58,7 +58,7 @@ def zip_stage(stage,target):
         raise updater.UpdateError('Portable ZIP already exists; choose a new output path.') from None
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--out',type=Path,required=True);p.add_argument('--windows',type=Path,default=ROOT/'build/dist/SST-Windows-coop-protocol45-scenes48.zip');p.add_argument('--linux',type=Path,default=ROOT/'engine/build/skyrecomp');p.add_argument('--id',default=RELEASE);p.add_argument('--sequence',type=int,default=SEQUENCE);p.add_argument('--protocol',type=int,default=45);p.add_argument('--previous',type=Path);a=p.parse_args();out=a.out.absolute();out.mkdir(parents=True,exist_ok=True)
+    p=argparse.ArgumentParser();p.add_argument('--out',type=Path,required=True);p.add_argument('--windows',type=Path,default=ROOT/f'build/dist/SST-Windows-coop-protocol{source_protocol(ROOT)}.zip');p.add_argument('--linux',type=Path,default=ROOT/'engine/build/skyrecomp');p.add_argument('--id',default=RELEASE);p.add_argument('--sequence',type=int,default=SEQUENCE);p.add_argument('--protocol',type=int,default=source_protocol(ROOT));p.add_argument('--previous',type=Path);a=p.parse_args();out=a.out.absolute();out.mkdir(parents=True,exist_ok=True)
     windows=a.windows;runtime=ROOT/'.deps/sst-launcher/python-windows';assert (runtime/'pythonw.exe').is_file()
     # Preserve source release ZIPs; publish update-friendly names with a separate manifest.
     wentry,wm=windows_release(windows,out,a.id,previous=a.previous)

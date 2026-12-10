@@ -6,6 +6,13 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from sst_launcher import APP_ID,UpdateError,atomic_json,safe_name,digest,validate_manifest
 
+def source_protocol(root:Path=Path(__file__).resolve().parents[1])->int:
+    """Wire protocol from SST_PROTO in client/src/sst_net.h; launcher copy when sources are absent."""
+    try:return int(re.search(r'^#define SST_PROTO (\d+)$',(root/'client/src/sst_net.h').read_text(),re.M)[1])
+    except (OSError,TypeError):
+        from sst_online import SST_PROTO
+        return SST_PROTO
+
 def windows_release(source: Path,out:Path,rid:str,platform='windows-x86_64',previous:Path|None=None):
     out.mkdir(parents=True,exist_ok=True);prefix='Skyward Sword Together/'
     name=f'SST-runtime-{platform}-{rid}.zip';archive=out/name
@@ -73,7 +80,7 @@ def github_publish(gh:Path,repo:str,folder:Path,tag:str,title:str,notes:str|None
     subprocess.run([str(gh),'release','edit',tag,'--repo',repo,'--draft=false','--latest'],check=True)
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--windows',type=Path,required=True);p.add_argument('--linux',type=Path);p.add_argument('--out',type=Path,required=True);p.add_argument('--id',required=True);p.add_argument('--sequence',type=int,required=True);p.add_argument('--protocol',type=int,default=45);p.add_argument('--previous',type=Path);p.add_argument('--publish',action='store_true');p.add_argument('--repo',default='EpicCargo/skyward-sword-together-updates');p.add_argument('--gh',type=Path);a=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--windows',type=Path,required=True);p.add_argument('--linux',type=Path);p.add_argument('--out',type=Path,required=True);p.add_argument('--id',required=True);p.add_argument('--sequence',type=int,required=True);p.add_argument('--protocol',type=int,default=source_protocol());p.add_argument('--previous',type=Path);p.add_argument('--publish',action='store_true');p.add_argument('--repo',default='EpicCargo/skyward-sword-together-updates');p.add_argument('--gh',type=Path);a=p.parse_args()
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,95}',a.id):p.error('Invalid release ID')
     a.out.mkdir(parents=True,exist_ok=True)
     entry,manifest=windows_release(a.windows,a.out,a.id,previous=a.previous);platforms={'windows-x86_64':entry}

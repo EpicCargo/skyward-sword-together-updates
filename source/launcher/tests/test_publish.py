@@ -125,7 +125,7 @@ class PublishTests(unittest.TestCase):
 
  def test_provenance_failure_precedes_feed_build_or_publish_calls(self):
   evidence=self.root/'verification';evidence.mkdir()
-  (evidence/'finalized.json').write_text(json.dumps({'complete':True,'protocol':45}))
+  (evidence/'finalized.json').write_text(json.dumps({'complete':True,'protocol':46}))
   (evidence/'package.json').write_text(json.dumps({'privacy_checked':True,'path':str(self.windows),'sha256':sst_launcher.digest(self.windows)}))
   bad=dict(self.binaries);bad.pop('launcher/sst_launcher.py')
   (evidence/'tested-binaries.json').write_text(json.dumps(bad))
@@ -138,7 +138,7 @@ class PublishTests(unittest.TestCase):
 
  def test_legacy_main_still_prepares_with_only_legacy_evidence(self):
   self.write_windows(online=False);evidence=self.root/'verification';evidence.mkdir()
-  (evidence/'finalized.json').write_text(json.dumps({'complete':True,'protocol':45}))
+  (evidence/'finalized.json').write_text(json.dumps({'complete':True,'protocol':46}))
   (evidence/'package.json').write_text(json.dumps({'privacy_checked':True,'path':str(self.windows),'sha256':sst_launcher.digest(self.windows)}))
   (evidence/'tested-binaries.json').write_text(json.dumps({'engine/build/skyrecomp':self.binaries['engine/build/skyrecomp']}))
   previous=self.root/'previous.json';previous.write_text('{}')

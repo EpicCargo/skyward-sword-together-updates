@@ -1,4 +1,4 @@
-Skyward Sword Together - Windows test build, revision phase71, SkyRecomp2.0.2, protocol45
+Skyward Sword Together - Windows test build, revision phase71, SkyRecomp2.0.2, protocol46
 
 Phase71: reject animation source phases beyond their known native duration.
 
@@ -72,7 +72,7 @@ Verified rigid hand variants share their observed wrist poses. The displayed
 geometry, finger shape, outfit and equipment still follow local Link. Only locally
 observed supported poses are available. Verified hand offsets may survive removal of direct rigid snapshots when the
 matching body/context remains available; missing evidence still suppresses hands.
-Wire protocol 45 is unchanged. Use matching renderer revisions for visual testing.
+Wire protocol is 46 (sticky enemy movement owner). Use matching renderer revisions for visual testing.
 
 Previously admitted permanent scene changes can recover in later sessions through
 a small proof journal, filtered against current ownership. It does not copy old
@@ -92,7 +92,7 @@ present. A complete co-op campaign is still unverified.
 4. Press PLAY. Open ESC > Multiplayer.
 5. One player chooses Host game (TCP port 7623, plus optional UDP movement). Other players
    enter that player's reachable IPv4 address and port, then choose Join game.
-   Everyone must use protocol45. Blank Room and public match on updated built-in
+   Everyone must use protocol46. Blank Room and public match on updated built-in
    hosts; custom Room and Team values must match exactly.
 
 For internet play, put the PCs on the same configured Tailscale network and

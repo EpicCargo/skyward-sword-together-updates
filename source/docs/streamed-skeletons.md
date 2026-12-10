@@ -23,7 +23,7 @@ streams it. Viewers rebuild the remote palettes with their own copy of the same 
    weights and inverse binds. Model-only pieces (hand shapes, sword pieces) send their
    canonical model matrix.
 2. **Wire**. Two optional TCP frames per update at about 15 Hz, each at most 510 bytes so
-   every protocol-45 host accepts them: segment 0 is the body (497 bytes), segment 1 the
+   every protocol-45-or-newer host accepts them: segment 0 is the body (497 bytes), segment 1 the
    head/face/hands and up to 15 model-only parts. Quaternions and translations are int16
    (`1/32767`, `1/32` unit). Hosts and the Node relay forward SKEL like POSE (same
    stage/room/layer) and drop it under backpressure. Older relays ignore the unknown type,

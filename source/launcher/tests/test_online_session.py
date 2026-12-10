@@ -43,7 +43,7 @@ class Sessions(unittest.TestCase):
    app=launcher.Launcher(Path(temp),'linux-x86_64');session=mock.Mock();app.online=session;game=mock.Mock();app.game=game;app.online_action('leave');session.close.assert_called_once();game.terminate.assert_not_called();game.kill.assert_not_called()
  def test_runtime_companions_verified_before_import(self):
   with tempfile.TemporaryDirectory() as temp:
-   root=Path(temp);app=launcher.Launcher(root,'linux-x86_64');app.state={'active':{'id':'test','entrypoint':'skyrecomp','protocol':45,'sequence':1},'previous':None};folder=root/'versions/test/online';folder.mkdir(parents=True)
+   root=Path(temp);app=launcher.Launcher(root,'linux-x86_64');app.state={'active':{'id':'test','entrypoint':'skyrecomp','protocol':online.SST_PROTO,'sequence':1},'previous':None};folder=root/'versions/test/online';folder.mkdir(parents=True)
    for source,name in [('sst_online_init.py','__init__.py'),('sst_online.py','sst_online.py'),('sst_online_transport.py','sst_online_transport.py')]: (folder/name).write_bytes((ROOT/'launcher'/source).read_bytes())
    files={'online/'+p.name:{'sha256':launcher.digest(p),'size':p.stat().st_size} for p in folder.iterdir()};launcher.atomic_json(folder.parent/'installed-manifest.json',{'files':files});module=app.online_runtime();self.assertTrue(hasattr(module,'OnlineSession'));(folder/'sst_online.py').write_text('raise Exception("not imported")')
    with self.assertRaises(launcher.UpdateError):app.online_runtime()
