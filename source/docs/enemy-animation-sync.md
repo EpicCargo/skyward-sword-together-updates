@@ -334,7 +334,7 @@ and clip choice are untouched by this patch.
   (main+0x13d60, slot +0x30). It is off by default: run with `SST_ENEMY_ANIM=1 SST_ENEMY_RATE=1`,
   first with `SST_ENEMY_ANIM_DRYRUN=1`, and grep `[sst-enemy-rate]`. It writes only for matching
   looping clips, when the rates differ by more than 0.02, at most every 500 ms per actor, and backs
-  off for 2 s when native code changes the rate. Not live-tested yet. The 30 fps scale is assumed.
+  off for 2 s when native code changes the rate. Live (2026-12-10, Faron Woods): the native call is safe (19140 writes, none skipped or overridden), but the owner's `speed` is wall-clock playback, so a 25 fps owner drives followers to 0.83x (slow motion). Keep it off until the owner sends its native `GetUpdateRate` value.
 - Clip forcing: resolve the CHR0 name (or find the per-actor current-animation name pointer;
   Bokoblin keeps one at +0x1EF0 in Standby) and call slot +0x20.
 - States: identify the HD `sStateMgr_c::changeState` and decide which states are safe to force.
