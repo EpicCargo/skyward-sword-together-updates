@@ -51,7 +51,7 @@ When the relay forwards a frame from a client it inserts the sender's `u16 playe
 Clients use the same resolved address and numeric port as their TCP connection. The built-in host
 binds IPv4 UDP alongside TCP (default 7623); failure to bind UDP leaves TCP hosting operational.
 `sst_use_udp = 1` enables the movement channel and is the default game setting. Zero forces TCP.
-All four players must use protocol 46; mixed UDP/TCP players are supported.
+All four players must use protocol 47; mixed UDP/TCP players are supported.
 
 Each datagram is at most 192 bytes, little endian:
 
@@ -620,7 +620,7 @@ independent and can each deliver their shield once even if that type was acquire
 New shield grants and missing acquired-flag repair wait inside Bazaar F004r, retaining
 observed saved-only proof across native writeback. Exit to apply; map/events, full-pouch,
 temporary inventory and boss guards still apply. No recipe or currency transaction is
-replayed. All participants must use protocol 46; reliable rewards remain on TCP.
+replayed. All participants must use protocol 47; reliable rewards remain on TCP.
 
 
 ### First spare-ammo acquisitions (protocol 35)
@@ -639,7 +639,7 @@ containers retain independent opened receipts and can each deliver their bag onc
 All such delivery and missing-flag repair wait in Bazaar F004r until exit. Observed
 saved-only proof uses a 32-bit mask shared with shield repair. Map/events, locked/full
 pouch, temporary inventory and boss guards continue to apply. Everyone must use
-protocol 46. All rewards and recovery remain on reliable TCP.
+protocol 47. All rewards and recovery remain on reliable TCP.
 
 
 ### Checked sword progression (protocol36)
@@ -806,6 +806,11 @@ No new assets or pose fields are transmitted;8 MiB/2048-sample caps remain.
 Hand variants, independent equipment, other routes and full campaign/internet
 validation remain unfinished. Use matching protocol45; boss sync stays off.
 
+
+### Protocol 47
+
+ENEMY_ANIM 0x35 gained a trailing `f32 rate` (the owner's native AnmObj update rate, 0 = unknown); the
+suffix is 41 bytes. Protocol 46 builds drop these packets silently, so the version was bumped.
 
 ### Sticky enemy movement owner (protocol 46)
 

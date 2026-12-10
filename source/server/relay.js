@@ -2,7 +2,7 @@
 'use strict';
 const net = require('node:net');
 
-const PROTO = 46; // keep equal to SST_PROTO in client/src/sst_net.h
+const PROTO = 47; // keep equal to SST_PROTO in client/src/sst_net.h
 const trialRewards = new Map([[206,68],[207,138],[208,20],[209,180]]);
 const walletGifts = new Map([[360,111]]);
 const batreauxRewards = new Map([[902,108],[903,94],[904,109],[905,33],[906,110],[907,33]]);

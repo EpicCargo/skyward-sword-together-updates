@@ -276,3 +276,13 @@ Each item names the evidence it still needs. None of them is assumed known.
 - Patch 0084 (trace only): logs the swing-check control mode byte (main+0x193235c) and player+0x6395. The
   throw check reads bit 7 of player+0x63f1 only in control modes 8/9, or 6 plus a flag; otherwise it reads
   player+0x6395 & 0xf. That explains why button-mode carries never saw bit 7.
+
+## Throw input sweep (2026-12-10, patch 0084 trace)
+
+Harness scenario `throwsweep` lifted the hall pot and tried, 90 frames apart: right-stick flicks (2 and 8
+frames up, 2 frames down/left/right), B, X, Y, R, ZR, L, ZL plus a flick and running plus a flick. No throw
+(action 65) happened. The swing-check control mode byte (main+0x193235c) read 0 throughout, so the check
+tests `player+0x6395 & 0xf`, which stayed 0. While carrying, flicks set direction bits 0x01-0x10 in
+`player+0x63f1` (never bit 7). One button around R/ZR put the pot down (action 66). The real button-mode throw
+input still needs a human playtest; the trace lines `[sst-throw] ... b6395= mode=` will show what it sets.
+

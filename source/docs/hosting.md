@@ -41,7 +41,7 @@ saves from the same campaign. See [world-sync.md](world-sync.md) for coverage, b
 
 Enemy movement follows one player in each area and passes to another when that player leaves or
 enters a cutscene. **Share regular enemy movement** can be toggled separately in Multiplayer.
-All players need the updated protocol 46 build; earlier protocols are rejected during connection.
+All players need the updated protocol 47 build; earlier protocols are rejected during connection.
 The full Windows runtime test package now builds and opens its Vulkan multiplayer menu under Wine.
 Windows gameplay has been tested under Wine. Separate-PC internet play and an actual Windows PC
 remain unverified. See [Windows setup and internet testing](windows-testing.md) for the ZIP and checker.

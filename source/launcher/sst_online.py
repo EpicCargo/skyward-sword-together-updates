@@ -7,7 +7,7 @@ import stat
 import subprocess
 import threading
 
-SST_PROTO = 46  # must equal SST_PROTO in client/src/sst_net.h (session helper startup check)
+SST_PROTO = 47  # must equal SST_PROTO in client/src/sst_net.h (session helper startup check)
 
 if __package__:
     from .sst_online_transport import HostTunnel, GuestTunnel, create_room, TransportError, _code

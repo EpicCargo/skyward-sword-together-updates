@@ -954,7 +954,7 @@ out:
     if (udp_sock!=SST_INVALID_SOCKET) sst_socket_close(udp_sock);
     udp_sock=SST_INVALID_SOCKET; udp_active=udp_offered=false; udp_clear_live();
     memset(players, 0, sizeof players); sst_rig_remote_reset(); publish_players(); // no LEAVE follows for these players
-    in_n = enemy_n = motion_n = anim_n = chest_n = prop_n = prop_event_n = 0; motion_incumbent_at = 0; world_request = false;
+    in_n = enemy_n = motion_n = anim_n = chest_n = prop_n = prop_event_n = 0; motion_incumbent_at = 0; motion_eligible_since = 0; world_request = false;
     forget_pickups(0);
     refresh_active = refresh_done = 0;
     memset(in_flag_slots, 0, sizeof in_flag_slots); recovery_needed = false;
@@ -1028,7 +1028,7 @@ void sst_net_start(const SstConfig *c) {
     out_n = in_n = 0;
     memset(out_flag_slots, 0, sizeof out_flag_slots); memset(in_flag_slots, 0, sizeof in_flag_slots);
     recovery_needed = false; recovery_at = 0; queue_recoveries = 0;
-    enemy_n = motion_n = anim_n = chest_n = prop_n = prop_event_n = 0; motion_incumbent_at = 0; world_request = false;
+    enemy_n = motion_n = anim_n = chest_n = prop_n = prop_event_n = 0; motion_incumbent_at = 0; motion_eligible_since = 0; world_request = false;
     forget_pickups(0);
     prop_rate_at = 0; prop_carries = prop_places = 0;
     refresh_active = refresh_done = 0;

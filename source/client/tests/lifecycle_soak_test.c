@@ -848,18 +848,23 @@ static int expected_owner(uint64_t now) {
     return owner;
 }
 static int owner_now = -1;
+// The owner the client itself elected at its last check (any eligible player under sticky ownership).
+static uint16_t client_owner; static uint64_t client_owner_at;
 static void motion_seen(const SstEnemyMotion *m, void *user) {
     (void)user;
     // Samples queued during a consumer stall predate this stable window; the bridge ages them out.
-    if (owner_now < 0 || sst_now_ms() - m->received_ms > 200) return;
+    static uint64_t mismatch_since; static unsigned matches;
+    if (owner_now < 0 || sst_now_ms() - m->received_ms > 200) { mismatch_since = 0; matches = 0; return; }
     motion_from_owner++;
+    // Compare with the owner the client elected (sticky), falling back to the model's lowest-ID owner.
+    int expect = client_owner && model_eligible(client_owner) && sst_now_ms() - client_owner_at < 200 ?
+        client_owner : owner_now;
     // Sticky handoffs can briefly relay the previous owner's samples (the bridge ignores them); only a
-    // disagreement that persists for 1.5 s is a split brain.
-    static uint64_t mismatch_since;
-    if (m->from == owner_now) mismatch_since = 0;
-    else if (!mismatch_since) mismatch_since = sst_now_ms();
-    EXPECT(m->from == owner_now || sst_now_ms() - mismatch_since < 1500,
-           "client received enemy movement from %u while %d owns the area for 1.5 s", m->from, owner_now);
+    // disagreement that persists for 1.5 s (not cleared by a sustained run of matching samples) is a split brain.
+    if (m->from == expect) { if (++matches >= 5) mismatch_since = 0; }
+    else { matches = 0; if (!mismatch_since) mismatch_since = sst_now_ms(); }
+    EXPECT(m->from == expect || !mismatch_since || sst_now_ms() - mismatch_since < 1500,
+           "client received enemy movement from %u while %d owns the area for 1.5 s", m->from, expect);
 }
 typedef struct { bool seen; uint32_t generation; SstScene scene; uint32_t tick; } Seen;
 static Seen seen_players[65536];
@@ -985,7 +990,7 @@ static void check_client(uint64_t frame) {
         uint16_t owner = sst_net_motion_owner(&areas[local_area], !local_dead && !local_cutscene);
         EXPECT(owner == owner_now || (owner && model_eligible(owner)),
                "client elects movement owner %u, expected %d or another eligible player", owner, owner_now);
-        if (owner && model_eligible(owner)) owner_now = owner;
+        client_owner = owner; client_owner_at = now;
     }
     // Production render path.
     sst_remote_frame(&areas[local_area], frame);

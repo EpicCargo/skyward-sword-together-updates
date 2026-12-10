@@ -12,7 +12,7 @@ extern "C" {
 
 // Bump on ANY change that makes mixed builds diverge (wire layout or shared rules such as
 // owner election); host and relay reject a different HELLO proto. 46: sticky enemy owner.
-#define SST_PROTO 46
+#define SST_PROTO 47
 #define SST_MAX_PLAYERS 16
 #define SST_STR 64
 // Pose-context bits are independent of sword(0..1) and world/motion(5..7).

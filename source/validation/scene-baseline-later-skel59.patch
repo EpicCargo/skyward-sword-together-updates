@@ -1,5 +1,5 @@
 diff --git a/sst_net.c b/sst_net.c
-index de27398..9f28851 100644
+index de27398..1a2d0ed 100644
 --- a/sst_net.c
 +++ b/sst_net.c
 @@ -2,11 +2,13 @@
@@ -365,7 +365,7 @@ index de27398..9f28851 100644
 -    memset(players, 0, sizeof players);
 -    in_n = enemy_n = motion_n = chest_n = prop_n = 0; world_request = false;
 +    memset(players, 0, sizeof players); sst_rig_remote_reset(); publish_players(); // no LEAVE follows for these players
-+    in_n = enemy_n = motion_n = anim_n = chest_n = prop_n = prop_event_n = 0; motion_incumbent_at = 0; world_request = false;
++    in_n = enemy_n = motion_n = anim_n = chest_n = prop_n = prop_event_n = 0; motion_incumbent_at = 0; motion_eligible_since = 0; world_request = false;
      forget_pickups(0);
      refresh_active = refresh_done = 0;
      memset(in_flag_slots, 0, sizeof in_flag_slots); recovery_needed = false;
@@ -388,7 +388,7 @@ index de27398..9f28851 100644
      memset(out_flag_slots, 0, sizeof out_flag_slots); memset(in_flag_slots, 0, sizeof in_flag_slots);
      recovery_needed = false; recovery_at = 0; queue_recoveries = 0;
 -    enemy_n = motion_n = chest_n = prop_n = 0; world_request = false;
-+    enemy_n = motion_n = anim_n = chest_n = prop_n = prop_event_n = 0; motion_incumbent_at = 0; world_request = false;
++    enemy_n = motion_n = anim_n = chest_n = prop_n = prop_event_n = 0; motion_incumbent_at = 0; motion_eligible_since = 0; world_request = false;
      forget_pickups(0);
      prop_rate_at = 0; prop_carries = prop_places = 0;
      refresh_active = refresh_done = 0;

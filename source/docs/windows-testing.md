@@ -121,7 +121,7 @@ are selected from the official upstream v2.0.2 Windows release with byte ranges 
 CRC/length checks; the large texture pack and upstream precompiled game code are excluded.
 `--no-fetch` reuses cached support; `--package-only --no-fetch` repackages an existing build.
 Existing ZIPs are preserved. For another build of the same protocol, choose a fresh path,
-for example `--output build/dist/SST-Windows-coop-protocol46-candidate1.zip`.
+for example `--output build/dist/SST-Windows-coop-protocol47-candidate1.zip`.
 The builder rejects an existing output before fetching or compiling and publishes completed
 archives without replacing a delivery created by another build.
 The isolated full-runtime Wine smoke test uses `build/wine-runtime-test`, separate from normal

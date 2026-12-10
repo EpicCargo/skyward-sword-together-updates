@@ -1,4 +1,4 @@
-Skyward Sword Together - Windows test build, revision phase71, SkyRecomp2.0.2, protocol46
+Skyward Sword Together - Windows test build, revision phase71, SkyRecomp2.0.2, protocol47
 
 Phase71: reject animation source phases beyond their known native duration.
 
@@ -92,7 +92,7 @@ present. A complete co-op campaign is still unverified.
 4. Press PLAY. Open ESC > Multiplayer.
 5. One player chooses Host game (TCP port 7623, plus optional UDP movement). Other players
    enter that player's reachable IPv4 address and port, then choose Join game.
-   Everyone must use protocol46. Blank Room and public match on updated built-in
+   Everyone must use protocol47. Blank Room and public match on updated built-in
    hosts; custom Room and Team values must match exactly.
 
 For internet play, put the PCs on the same configured Tailscale network and
