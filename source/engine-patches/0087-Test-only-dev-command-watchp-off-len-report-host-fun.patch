@@ -1,0 +1,49 @@
+From 2bf1213ba7fa28aff7e045b4b42fa6303dc1fdb6 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Thu, 10 Dec 2026 03:20:05 -0500
+Subject: [PATCH] Test-only dev command 'watchp <off> <len>': report host
+ functions writing a player field
+
+---
+ runtime/hle/sst_dev.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/runtime/hle/sst_dev.c b/runtime/hle/sst_dev.c
+index 9dd4297..ffdc083 100644
+--- a/runtime/hle/sst_dev.c
++++ b/runtime/hle/sst_dev.c
+@@ -153,6 +153,7 @@ static void finish(bool ok,const char *text) {
+ static float test_place_x,test_place_z;static bool test_place_pending;static int test_place_yaw=-1;
+ static unsigned test_throw_ticks; // test-only: answer the carried-object swing check (tools/patches.py THROW_GESTURE_SITE)
+ static volatile bool test_throw_ready;
++static unsigned test_watch_off,test_watch_len; // test-only: 'watchp <hex off> <hex len>' arms the write watch on the player
+ int rt_throw_force(Cpu *c) { (void)c; if (!test_throw_ready) return 0; LOG("[sst-dev] throwpoke: swing check forced\n"); return 1; }
+ static void test_input(void) {
+     if(!ENV("LARECOMP_DEBUG_DATA"))return;
+@@ -172,6 +173,10 @@ static void test_input(void) {
+         SstDevControls v=sst_dev_controls();if(!strcmp(command,"moon"))v.moon_jump=number!=0;else v.noclip=number!=0;sst_dev_set_controls(v);
+     } else if(n>=3 && !strcmp(command,"speed")){SstDevControls v=sst_dev_controls();v.flight_speed=speed;sst_dev_set_controls(v);}
+     else if(n>=2 && !strcmp(command,"throwpoke") && number<=30){test_throw_ticks=number;LOG("[sst-dev] throwpoke %u ticks\n",number);}
++    else if(!strcmp(command,"watchp")) {
++        unsigned off=0,len=0;
++        if(sscanf(line,"watchp %x %x",&off,&len)==2 && off<0x10000 && len && len<=0x40){test_watch_off=off;test_watch_len=len;}
++    }
+     else if(n>=1 && !strcmp(command,"rejoin") && !sst_host_port()){LOG("[sst-dev] rejoin: dropping and reconnecting the co-op link\n");sst_connect();}  // test-only, joiners only
+ }
+ static void dev_update(Cpu *c) {
+@@ -179,6 +184,12 @@ static void dev_update(Cpu *c) {
+     in_dev=true;test_input();uint64_t now=sst_now_ms();SstLocal local={0};bool ready=bindings && ordinary_game(&local);
+     if(ready && tracked_actor && (local.player_address!=tracked_actor||local.player_instance!=tracked_instance||!same_scene(&local.scene,&tracked_scene)))clear_motion();
+     if(ready){tracked_actor=local.player_address;tracked_instance=local.player_instance;tracked_scene=local.scene;}
++    if(ready && test_watch_len) {  // test-only: report host functions writing player+[off, off+len) (dispatch.c watch)
++        extern uint64_t g_watch_lo,g_watch_hi;extern void watch_arm(void);
++        g_watch_lo=local.player_address+test_watch_off;g_watch_hi=g_watch_lo+test_watch_len;watch_arm();
++        LOG("[sst-dev] watchp armed player+%#x len %#x at %llx\n",test_watch_off,test_watch_len,(unsigned long long)g_watch_lo);
++        test_watch_len=0;
++    }
+     if(ready && test_throw_ticks) {  // test-only: arm the swing-check override (rt_throw_force) while carrying
+         static unsigned armed;float tilt;memcpy(&tilt,(const void *)(uintptr_t)(local.player_address+0x6534),4);
+         test_throw_ready=local.pose.action==67 && (tilt>0.75f||tilt<0.25f);
+-- 
+2.43.0
+
