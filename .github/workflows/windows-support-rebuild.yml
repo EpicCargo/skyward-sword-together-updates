@@ -209,9 +209,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Same python.org 3.13.7 binaries either way; the installer variants also
-        # provide the stdlib __pycache__ state a normal Windows install has.
-        python: [nuget, installer, installer-compileall]
+        # 'installer' and 'installer-compileall' (python.org .exe) gave identical output.
+        python: [nuget]
     steps:
       - name: Use a CRLF checkout, as the upstream Windows build did
         shell: pwsh
@@ -278,19 +277,23 @@ jobs:
           if ($dll -ne '41ec4fc4e5bc8b207258590238f7f050b13fdfee84c4a7b1ecff6e945d031a10') { throw "python313.dll $dll" }
           C:\py3137\python.exe -VV
       - name: Create the venv with hash-pinned wheels
+        # Versions as resolved for pyinstaller==6.12.0 between 2025-11-21 and 2026-04-12
+        # (altgraph 0.17.5 present, zipp 3.23.1 absent). altgraph 0.17.5 no longer imports
+        # pkg_resources; with 0.17.4 that import pulls importlib.resources into the build
+        # process, which changes one interned-string flag in the frozen stdlib code.
         shell: pwsh
         working-directory: ${{ env.BUILD_ROOT }}
         run: |
           $ErrorActionPreference = 'Stop'
           @'
           pyinstaller==6.12.0 --hash=sha256:0e62d3906309248409f215b386f33afec845214e69cc0f296b93222b26a88f43
-          pyinstaller-hooks-contrib==2025.5 --hash=sha256:ebfae1ba341cb0002fb2770fad0edf2b3e913c2728d92df7ad562260988ca373
-          altgraph==0.17.4 --hash=sha256:642743b4750de17e655e6711601b077bc6598dbfa3ba5fa2b2a35ce12b508dff
+          pyinstaller-hooks-contrib==2026.4 --hash=sha256:1de1a5e49a878122010b88c7e295502bc69776c157c4a4dc78741a4e6178b00f
+          altgraph==0.17.5 --hash=sha256:f3a22400bce1b0c701683820ac4f3b159cd301acab067c51c653e06961600597
           pefile==2023.2.7 --hash=sha256:da185cd2af68c08a6cd4481f7325ed600a88f6a813bad9dea07ab3ef73d8d8d6
           zipp==3.23.0 --hash=sha256:071652d6115ed432f5ce1d34c336c0adfd6a884660d1e9712a256d3d3bd4b14e
           importlib-resources==6.5.2 --hash=sha256:789cfdc3ed28c78b67a06acb8126751ced69a3d5f79c095a98298cd8a760ccec
-          packaging==26.3 --hash=sha256:d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c
-          setuptools==80.9.0 --hash=sha256:062d34222ad13e0cc312a4c02d73f059e86a4acbfbdea8f8f76b28c99f306922
+          packaging==26.0 --hash=sha256:b36f1fef9334a5588b4166f8bcd26a14e521f2b55e6b9de3aaa80d3ff7a37529
+          setuptools==82.0.1 --hash=sha256:a59e362652f08dcd477c78bb6e7bd9d80a7995bc73ce773050228a348ce2e5bb
           pywin32-ctypes==0.2.3 --hash=sha256:8a1513379d709975552d202d942d9837758905c8d01eb82b8bcc30918929e7b8
           capstone==5.0.9 --hash=sha256:732cedbbb56d42e723f14d7af6387f1454194a820b4b96b56d1e53f865ef85d0
           unicorn==2.1.4 --hash=sha256:d7107500c64ce5c168fbff6bef9485b5db1350050036f4cea568650cf8bdbdf5
