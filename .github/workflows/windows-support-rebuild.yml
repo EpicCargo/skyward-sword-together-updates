@@ -187,9 +187,10 @@ jobs:
               v = f(); print(f'{dll} loads: {fn}() = {v >> 16}.{(v >> 8) & 255}.{v & 255}')
           avcodec = ctypes.CDLL(str(out / 'avcodec-63.dll'))
           avcodec.avcodec_find_decoder_by_name.restype = ctypes.c_void_p
-          for name in (b'vp9', b'vp8', b'vorbis', b'opus', b'h264', b'aac'):
-              found = avcodec.avcodec_find_decoder_by_name(name)
-              print('decoder', name.decode(), 'present' if found else 'MISSING'); failed |= not found
+          # configure drops the opus decoder (it needs the disabled swresample), as in the official build.
+          for name, expected in ((b'vp9', True), (b'vp8', True), (b'vorbis', True), (b'opus', False), (b'h264', True), (b'aac', True)):
+              found = bool(avcodec.avcodec_find_decoder_by_name(name))
+              print('decoder', name.decode(), 'present' if found else 'absent'); failed |= found != expected
           sys.exit(1 if failed else 0)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -202,9 +203,14 @@ jobs:
     # The official skygen.exe carries the PyInstaller 6.12.0 bootloader (its .text
     # section matches that wheel's run.exe exactly; 6.22.3's does not), so the
     # upstream venv predates the base tree's pyinstaller==6.22.3 pin.
-    name: skygen (PyInstaller 6.12.0, Python 3.13.7, CRLF base tree)
+    name: skygen (PyInstaller 6.12.0, Python 3.13.7, CRLF base tree, hash seed ${{ matrix.hashseed }})
     runs-on: windows-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # 0 = deterministic; the two 'random' runs show whether output depends on the seed.
+        hashseed: ['0', 'random-a', 'random-b']
     steps:
       - name: Use a CRLF checkout, as the upstream Windows build did
         shell: pwsh
@@ -224,6 +230,21 @@ jobs:
           if ($sum -ne '56defb02b9a1d2efc6a380e2494c5d963c3dc0b469a91f105f1e9f0dc3a0344e') { throw "not a CRLF checkout: $sum" }
           New-Item -ItemType Directory -Force (Split-Path $env:BUILD_ROOT) | Out-Null
           Copy-Item -Recurse engine-base $env:BUILD_ROOT
+      - name: Use the gen.py revision the official skygen.exe was frozen from
+        # Decoding the official 'gen' entry shows main() without the early
+        # os.makedirs(args.outdir, exist_ok=True) (line 539 of the base tree); every
+        # other code object, constant and line number matches the base tree with
+        # that one line removed. The base tree's squashed history has no such revision.
+        shell: pwsh
+        working-directory: ${{ env.BUILD_ROOT }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $lines = [IO.File]::ReadAllText("$PWD\tools\gen.py") -split "`r`n"
+          if ($lines[538] -ne '    os.makedirs(args.outdir, exist_ok=True)' -or $lines[537] -ne '    args = ap.parse_args()') { throw 'unexpected gen.py line 539' }
+          $kept = $lines[0..537] + $lines[539..($lines.Length - 1)]
+          [IO.File]::WriteAllText("$PWD\tools\gen.py", ($kept -join "`r`n"))
+          $sum = (Get-FileHash tools\gen.py -Algorithm SHA256).Hash.ToLower()
+          if ($sum -ne '1a30a8ed1b7c164f082e41268147571a8a3889da526d77a61bbfff8882a4dd2a') { throw "gen.py $sum" }
       - name: Install python.org CPython 3.13.7 (NuGet package, same signed binaries as the pins)
         shell: pwsh
         run: |
@@ -237,47 +258,6 @@ jobs:
           $dll = (Get-FileHash C:\py3137\python313.dll -Algorithm SHA256).Hash.ToLower()
           if ($dll -ne '41ec4fc4e5bc8b207258590238f7f050b13fdfee84c4a7b1ecff6e945d031a10') { throw "python313.dll $dll" }
           C:\py3137\python.exe -VV
-      - name: Identify the zipp / importlib_resources versions in the official PYZ
-        # The official PYZ also holds zipp and importlib_resources (picked up from
-        # the upstream venv). Compile candidate releases the way PyInstaller does
-        # and compare with the decompressed official entries (sha256 below).
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          @'
-          import hashlib, json, marshal, pathlib, subprocess, sys, tempfile, zipfile
-          WANT = json.loads(r'''{"json": "a3c2ef63f0b3e0ae97aac9dd5e7125795627857b3a138148e6f7021b00de2569", "_ios_support": "d47a2d85e67affbc2e50e05fedd87f00f26a9859f5dddd34994ab3d8ce8b2a59", "importlib_resources": "25b35340112e07fbdb306a2b8e2dc4fd14dc9befcf7ca89b3b32021f818fc3e7", "importlib_resources._adapters": "a636018b943bdfc5100386cb58df3676cdfae690557298f8e51915f9701c4b14", "importlib_resources._common": "7ba994b98dc2b4d9d264a5c75289a6c3ef850780bc70433118d31057c51e40cd", "importlib_resources._functional": "dbd3b9c7fcac4560874649a0a5a50dca27bc3714296452ad9030909cdbc6883b", "importlib_resources._itertools": "89b2b1035daa31f21e240664afa61e5c6a77895d4836b6b8087062eee1c4949f", "importlib_resources.abc": "cb0ad997e546d296dd8b9843aa60019be3d077eb53732fd436be287eaf128e20", "importlib_resources.compat": "30b0e33c44075c57bf30e5cd5ba23902598ce0e9bcaedd803a40d9843465d33a", "importlib_resources.compat.py39": "b383693c8125db3382bb8ecede52964e5e08ad37c8d1993a8d534d8c4e52ffe4", "importlib_resources.future": "ddcccbc35b8f0cb7311e27623956a73a20f795fbf3d5d6e6486674e658e79ae8", "importlib_resources.future.adapters": "27058548c98749b0c71e647bacb7ec395d115b19f42ab143a9bb9705f792e656", "importlib_resources.readers": "b227d5bf7ec79f85e66679c386d13afd89958b2e3f00dba92f793af830050242", "zipp": "b1cf1d84ce297101609e58475d48195f7655a5732cff4884b677acb1a9826762", "zipp._functools": "e1df07ce471030bbf43cfb4e901fc72e20b3191744de10b2b3ec87954633451f", "zipp.compat": "c5142ba331edb8036640d5cfa7077b133d187fc4016ee61d49a864d83528417d", "zipp.compat.py310": "762092489b6cb6be6873e88f889a89b54866f20f4d4b43590fc5ef6e5547031f", "zipp.compat.py313": "8286815243dffa47ff046fec001e40a1dcf659c34b0c1a59c834d1bf42e5b679", "zipp.glob": "32b4589b528f0ec430204e9bb50878279aa4064f689c68685eb2cde6967d17e1"}''')
-          def strip(co, rel):
-              # PyInstaller 6.12 building/utils.py strip_paths_in_code
-              consts = tuple(strip(c, rel) if isinstance(c, type(co)) else c for c in co.co_consts)
-              return co.replace(co_consts=consts, co_filename=rel)
-          def code(src, rel):
-              # compile_pymodule: compile with the absolute path, strip it, write a .pyc;
-              # the PYZ writer then re-marshals the code object loaded from that .pyc.
-              co = strip(compile(src, 'C:\\site\\' + rel, 'exec', optimize=0), rel)
-              return hashlib.sha256(marshal.dumps(marshal.loads(marshal.dumps(co)))).hexdigest()
-          lib = pathlib.Path(sys.base_prefix, 'Lib')
-          for mod, rel in (('json', 'json\\__init__.py'), ('_ios_support', '_ios_support.py')):
-              path = lib / rel.replace('\\', '/')
-              print('convention check', mod, code(path.read_bytes(), rel) == WANT[mod])
-          CANDIDATES = {'zipp': ['3.23.0', '3.23.1', '4.1.0', '4.1.1', '4.1.2'],
-                        'importlib_resources': ['6.4.1', '6.4.2', '6.4.3', '6.4.4', '6.4.5', '6.5.0', '6.5.1', '6.5.2', '7.0.0', '7.1.0']}
-          for pkg, versions in CANDIDATES.items():
-              for v in versions:
-                  d = tempfile.mkdtemp()
-                  subprocess.run([sys.executable, '-m', 'pip', 'download', '-q', '--no-deps', '--only-binary', ':all:', '-d', d,
-                                  f'{pkg}=={v}'], check=True)
-                  z = zipfile.ZipFile(next(pathlib.Path(d).glob('*.whl')))
-                  hits = total = 0
-                  for mod, sha in WANT.items():
-                      if mod.split('.')[0] != pkg: continue
-                      total += 1
-                      for name in ('/'.join(mod.split('.')) + '.py', '/'.join(mod.split('.')) + '/__init__.py'):
-                          if name in z.namelist():
-                              hits += code(z.read(name), name.replace('/', '\\')) == sha
-                  print(f'{pkg} {v}: {hits}/{total} modules identical')
-          '@ | Set-Content -Encoding utf8 "$env:RUNNER_TEMP\identify.py"
-          C:\py3137\python.exe "$env:RUNNER_TEMP\identify.py"
       - name: Create the venv with hash-pinned wheels
         shell: pwsh
         working-directory: ${{ env.BUILD_ROOT }}
@@ -307,9 +287,10 @@ jobs:
         env:
           # PE timestamp recorded in the official skygen.exe; PyInstaller uses it when set.
           SOURCE_DATE_EPOCH: '1792631063'
-          PYTHONHASHSEED: '0'
+          HASHSEED: ${{ matrix.hashseed }}
         run: |
           $ErrorActionPreference = 'Stop'
+          if ($env:HASHSEED -eq '0') { $env:PYTHONHASHSEED = '0' }
           build\rando-venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --log-level WARN --distpath build/helper --workpath build/pyinstaller tools/skygen.spec
           if ($LASTEXITCODE) { throw 'PyInstaller failed' }
           build\rando-venv\Scripts\python.exe tools/pe_no_cfg.py build/helper/skygen/skygen.exe
@@ -330,7 +311,7 @@ jobs:
           "OUT_DIR=$out" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: skygen
+          name: skygen-seed-${{ matrix.hashseed }}
           path: ${{ env.OUT_DIR }}
           if-no-files-found: error
           retention-days: 30
@@ -368,7 +349,7 @@ jobs:
               out = pathlib.Path('out') / ff.removeprefix('ffmpeg-')
               lines = []
               for name, (size, sha) in PINS.items():
-                  src = root / ff / name if not name.startswith('skygen/') else root / 'skygen' / name
+                  src = root / ff / name if not name.startswith('skygen/') else root / 'skygen-seed-0' / name
                   if not src.is_file():
                       print(f'| {ff} | {name} | missing | | no |'); continue
                   data = src.read_bytes(); got = hashlib.sha256(data).hexdigest()
@@ -376,6 +357,13 @@ jobs:
                   lines.append(f'{got}  {name}')
                   print(f'| {ff} | {name} | {len(data)} ({size}) | `{got[:16]}` | {"yes" if got == sha and len(data) == size else "no"} |')
               (out / 'SHA256SUMS').write_text('\n'.join(lines) + '\n')
+          print('\n### skygen outputs per hash seed\n')
+          for d in sorted(root.glob('skygen-seed-*')):
+              for name in ('skygen/skygen.exe', 'skygen/_internal/base_library.zip'):
+                  f = d / name
+                  if f.is_file():
+                      got = hashlib.sha256(f.read_bytes()).hexdigest()
+                      print(f'- {d.name} {name}: `{got}` {"(matches pin)" if got == PINS[name][1] else ""}')
           EOF
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
