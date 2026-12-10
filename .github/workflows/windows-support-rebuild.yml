@@ -1,0 +1,336 @@
+name: Rebuild unsourced Windows support files
+
+# Rebuilds the 7 Windows support files that have no public binary origin
+# (see source/docs/windows-support-cache.md): the LGPL FFmpeg 9.0.2 DLLs from
+# tools/build_deps_windows.sh and the PyInstaller skygen helper, both from the
+# PRISTINE engine base tree (engine-patches/base.txt), never the patched engine.
+# Everything is fetched from pinned public sources and checked by SHA256 first.
+# The outputs are compared with the official v2.0.2 pins; a mismatch is reported,
+# not hidden. No game files are used or produced.
+
+on:
+  workflow_dispatch:
+  # TEMPORARY: workflow_dispatch only works once the file is on the default branch.
+  push:
+    branches: [wip/skel59-20261208]
+    paths: ['.github/workflows/windows-support-rebuild.yml']
+
+permissions:
+  contents: read
+
+env:
+  # Exact base tree of engine-patches/base.txt (validation/native-source.json base_tree).
+  ENGINE_BASE_REF: engine-base-506a9bc
+  ENGINE_BASE_TREE: 0d840b4a5c97021ee83fa11900be5213b563c1fe
+  # The official DLLs embed their configure line, which includes the absolute
+  # install prefix used upstream. Building from the same directory reproduces it.
+  BUILD_ROOT: C:\Users\derekharne\Developer\LARecomp
+
+jobs:
+  ffmpeg:
+    name: FFmpeg 9.0.2 (MSYS2 UCRT64, binutils ${{ matrix.binutils }})
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # The upstream MSYS2 snapshot lies between 2026-10-04 and 2026-10-08
+        # (sdl3 3.4.18-1 / shaderc 2026.4-1 shipped, gcc 16.2.0-5 not). Only the
+        # binutils release in that window is ambiguous.
+        include:
+          - binutils: 2.47-3
+            binutils_sha256: ba98af202fe71e0884bb51daf78ce10bd8a51c69528c700dcf5855e6ece06dd3
+          - binutils: 2.47-4
+            binutils_sha256: c18a40b871bfddb5da030f015003479ca85625afde1cb89f7313945e6151397d
+    steps:
+      - name: Use LF checkouts for the shell build
+        shell: pwsh
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repo
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.ENGINE_BASE_REF }}
+          path: engine-base
+          persist-credentials: false
+      - name: Verify the pristine base tree and place it at the upstream path
+        shell: pwsh
+        run: |
+          $tree = git -C engine-base rev-parse 'HEAD^{tree}'
+          if ($tree -ne $env:ENGINE_BASE_TREE) { throw "engine base tree $tree != $env:ENGINE_BASE_TREE" }
+          New-Item -ItemType Directory -Force (Split-Path $env:BUILD_ROOT) | Out-Null
+          Copy-Item -Recurse engine-base $env:BUILD_ROOT
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: false
+          install: make tar xz diffutils curl
+      - name: Install the pinned MSYS2 toolchain snapshot
+        shell: msys2 {0}
+        env:
+          BINUTILS: ${{ matrix.binutils }}
+          BINUTILS_SHA256: ${{ matrix.binutils_sha256 }}
+        run: |
+          set -euo pipefail
+          base=https://repo.msys2.org/mingw/ucrt64
+          mkdir -p /tmp/pkgs && cd /tmp/pkgs
+          cat > pins.txt <<EOF
+          e1ca84375717300f61d3261f4ec0db30416beaa87abdc30ab77fa7d88b2d1f01 clang-22.1.8-3
+          bbe5d9ec99e6c43e8764f4cef4edadb2acf6faa3d851de25e57c87b3e1f21a3b clang-libs-22.1.8-3
+          b22437a27246bf17447061d5c7faea5f0e457aa9a65b89dad692fe767afb1d6a llvm-libs-22.1.8-3
+          f40ee9df26140172291aa8c40854cb61733822d908f8a86eee4bbf66df9adb0d compiler-rt-22.1.8-3
+          dfde2ee85df123a4afc43ac7bf8d4c379ddb919010c4b79a17db0862e030b2d1 gcc-16.2.0-4
+          de65b4adae899d9278427402e29d03860bacba481794460f3a1d078610cbb783 libgcc-16.2.0-4
+          2211dbbf1220287e49f5d66bb6cb09ee5a157901a485197553c9a940cc902d5b libstdc++-16.2.0-4
+          ${BINUTILS_SHA256} binutils-${BINUTILS}
+          5d1c1f2c3859e690181d9ebcada1640a6744ab8dd5643b4bdbc7fe258af95037 crt-14.0.0.r426.g4564ee4b5-1
+          b81c19e278ba0fc9f6ad0326d4aef64aea93053a6272916fb4c07069ac0215d0 headers-14.0.0.r426.g4564ee4b5-1
+          c24b627938c592666c7c2f73cc83be29c552f935f6c6cc25b86b20959629bfee winpthreads-14.0.0.r426.g4564ee4b5-1
+          f8de8153bbc0e47ba244a423c12c426fa1d9f56395117ecaa34c6ad6ebed6ca3 libwinpthread-14.0.0.r426.g4564ee4b5-1
+          b39039f754a600cc0dec49df7d675a59a3cb2b63691d91b4ae60735ee7075eca windows-default-manifest-20260815-1
+          e60cf678bedee3d6c9a9264f8dec5897520e5ff7e3ae80c2b90b2628c5f51d58 nasm-3.02-1
+          841401182976d2f9e17e5c0ebaac51f2a8014140ea53d67625e91c8fb3c85ea0 zlib-1.3.2-2
+          dbdb8427280046a2b41697780aa4c52983b708082b0da4755951dc3bea96ca89 zstd-1.5.7-2
+          ea6b8e7ee24d8674e719f1f0a1b3747a72158ab786dfc5392ccb9f8edd09582a libxml2-2.15.4-1
+          99ad12f4ecfa00a889ef9c5c0188592368a5bac109d0c508ce4e04f29ea95a76 libffi-3.8.0-1
+          EOF
+          files=()
+          while read -r sum name; do
+            file="mingw-w64-ucrt-x86_64-${name}-any.pkg.tar.zst"
+            curl -fsSL --retry 3 -o "$file" "$base/${file//+/%2B}"
+            echo "$sum  $file" | sha256sum -c --quiet
+            files+=("$PWD/$file")
+          done < pins.txt
+          pacman -Sy --noconfirm
+          pacman -U --noconfirm --overwrite '*' "${files[@]}"
+          pacman -Q | tee /tmp/pacman-Q.txt
+          clang --version; ld --version | head -1; strip --version | head -1; nasm -v
+      - name: Build FFmpeg with the unmodified base-tree script
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          cd "$(cygpath -u "$BUILD_ROOT")"
+          tools/build_deps_windows.sh
+      - name: Relink and strip with the recorded build times
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          # FFmpeg links each DLL with ld (export-directory timestamp) and strips it
+          # at install (PE header timestamp). These are the times recorded in the
+          # official DLLs; binutils honours SOURCE_DATE_EPOCH for both.
+          root="$(cygpath -u "$BUILD_ROOT")"
+          src="$root/build/deps-win/src/ffmpeg"
+          out="$root/build/rebuild-out"; mkdir -p "$out/unstripped"
+          cd "$src"
+          while read -r dir dll link_time strip_time; do
+            rm -f "$dir/$dll"
+            SOURCE_DATE_EPOCH=$link_time make "$dir/$dll"
+            cp "$dir/$dll" "$out/unstripped/$dll"
+            cp "$dir/$dll" "$out/$dll"
+            SOURCE_DATE_EPOCH=$strip_time strip "$out/$dll"
+          done <<EOF
+          libavutil avutil-61.dll 1791604744 1791604751
+          libswscale swscale-10.dll 1791604745 1791604751
+          libavcodec avcodec-63.dll 1791604746 1791604750
+          libavformat avformat-63.dll 1791604747 1791604750
+          EOF
+          mkdir -p "$out/plain"
+          cp "$root"/build/deps-win/bin/*.dll "$out/plain/"
+          cp ffbuild/config.mak config.h "$out/"
+          cp /tmp/pacman-Q.txt "$out/"
+          (cd "$out" && sha256sum *.dll plain/*.dll unstripped/*.dll | tee SHA256SUMS)
+          echo "OUT_DIR=$(cygpath -w "$out")" >> "$(cygpath -u "$GITHUB_ENV")"
+          echo "UCRT_BIN=$(cygpath -w /ucrt64/bin)" >> "$(cygpath -u "$GITHUB_ENV")"
+      - name: Check exports against the runtime import definitions and load the DLLs
+        shell: python
+        run: |
+          import ctypes, os, pathlib, struct, sys
+          out = pathlib.Path(os.environ['OUT_DIR'])
+          defs = pathlib.Path('repo/source/third_party/windows-build-headers-v202/definitions')
+
+          def exports(path):
+              d = path.read_bytes(); pe = struct.unpack_from('<I', d, 60)[0]
+              opt = pe + 24; nsec = struct.unpack_from('<H', d, pe + 6)[0]
+              sec = opt + struct.unpack_from('<H', d, pe + 20)[0]
+              rva = struct.unpack_from('<I', d, opt + 112)[0]
+              def off(r):
+                  for i in range(nsec):
+                      vs, va, rs, rp = struct.unpack_from('<IIII', d, sec + 40 * i + 8)
+                      if va <= r < va + max(vs, rs): return r - va + rp
+                  raise ValueError(hex(r))
+              e = off(rva)
+              n, names = struct.unpack_from('<II', d, e + 24)[0], struct.unpack_from('<I', d, e + 32)[0]
+              table = off(names); result = set()
+              for i in range(n):
+                  s = off(struct.unpack_from('<I', d, table + 4 * i)[0])
+                  result.add(d[s:d.index(b'\0', s)].decode())
+              return result
+
+          failed = False
+          for lib, dll in (('avutil', 'avutil-61.dll'), ('swscale', 'swscale-10.dll'),
+                           ('avcodec', 'avcodec-63.dll'), ('avformat', 'avformat-63.dll')):
+              lines = (defs / f'{lib}.def').read_text().split()
+              assert lines[:3] == ['LIBRARY', dll, 'EXPORTS'], lines[:3]
+              want, have = set(lines[3:]), exports(out / dll)
+              print(f'{dll}: {len(have)} exports, .def {len(want)}, missing {sorted(want - have)}, extra {sorted(have - want)}')
+              failed |= bool(want - have)
+          os.add_dll_directory(str(out)); os.add_dll_directory(os.environ['UCRT_BIN'])
+          for dll, fn in (('avutil-61.dll', 'avutil_version'), ('swscale-10.dll', 'swscale_version'),
+                          ('avcodec-63.dll', 'avcodec_version'), ('avformat-63.dll', 'avformat_version')):
+              lib = ctypes.CDLL(str(out / dll)); f = getattr(lib, fn); f.restype = ctypes.c_uint
+              v = f(); print(f'{dll} loads: {fn}() = {v >> 16}.{(v >> 8) & 255}.{v & 255}')
+          avcodec = ctypes.CDLL(str(out / 'avcodec-63.dll'))
+          avcodec.avcodec_find_decoder_by_name.restype = ctypes.c_void_p
+          for name in (b'vp9', b'vp8', b'vorbis', b'opus', b'h264', b'aac'):
+              found = avcodec.avcodec_find_decoder_by_name(name)
+              print('decoder', name.decode(), 'present' if found else 'MISSING'); failed |= not found
+          sys.exit(1 if failed else 0)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ffmpeg-binutils-${{ matrix.binutils }}
+          path: ${{ env.OUT_DIR }}
+          if-no-files-found: error
+          retention-days: 30
+
+  skygen:
+    name: skygen (PyInstaller 6.22.3, Python 3.13.7, CRLF base tree)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Use a CRLF checkout, as the upstream Windows build did
+        shell: pwsh
+        run: git config --global core.autocrlf true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.ENGINE_BASE_REF }}
+          path: engine-base
+          persist-credentials: false
+      - name: Verify the pristine CRLF base tree and place it at the upstream path
+        shell: pwsh
+        run: |
+          $tree = git -C engine-base rev-parse 'HEAD^{tree}'
+          if ($tree -ne $env:ENGINE_BASE_TREE) { throw "engine base tree $tree != $env:ENGINE_BASE_TREE" }
+          # The release's skygen/_internal/rando/patch_variants.json is the CRLF checkout of this file.
+          $sum = (Get-FileHash engine-base/tools/rando/patch_variants.json -Algorithm SHA256).Hash.ToLower()
+          if ($sum -ne '56defb02b9a1d2efc6a380e2494c5d963c3dc0b469a91f105f1e9f0dc3a0344e') { throw "not a CRLF checkout: $sum" }
+          New-Item -ItemType Directory -Force (Split-Path $env:BUILD_ROOT) | Out-Null
+          Copy-Item -Recurse engine-base $env:BUILD_ROOT
+      - name: Install python.org CPython 3.13.7 (NuGet package, same signed binaries as the pins)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pkg = "$env:RUNNER_TEMP\python.3.13.7.zip"
+          Invoke-WebRequest https://api.nuget.org/v3-flatcontainer/python/3.13.7/python.3.13.7.nupkg -OutFile $pkg
+          $sum = (Get-FileHash $pkg -Algorithm SHA256).Hash.ToLower()
+          if ($sum -ne 'e74272a824e23702dfb5f3e11c3660ceabac7487e3366d4551391db5cd762853') { throw "python package $sum" }
+          Expand-Archive $pkg "$env:RUNNER_TEMP\pynuget"
+          Move-Item "$env:RUNNER_TEMP\pynuget\tools" C:\py3137
+          $dll = (Get-FileHash C:\py3137\python313.dll -Algorithm SHA256).Hash.ToLower()
+          if ($dll -ne '41ec4fc4e5bc8b207258590238f7f050b13fdfee84c4a7b1ecff6e945d031a10') { throw "python313.dll $dll" }
+          C:\py3137\python.exe -VV
+      - name: Create the venv with hash-pinned wheels
+        shell: pwsh
+        working-directory: ${{ env.BUILD_ROOT }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          pyinstaller==6.22.3 --hash=sha256:500bd58c7bf7e584a8435adccbd763a0b918d5c12b08d74ff50fd79b2915458b
+          pyinstaller-hooks-contrib==2026.9 --hash=sha256:fb3e67dd64122561724c48ad0366ac9e8c16e638b63bf7d85de03bf3fdbf06c3
+          altgraph==0.17.5 --hash=sha256:f3a22400bce1b0c701683820ac4f3b159cd301acab067c51c653e06961600597
+          pefile==2024.8.26 --hash=sha256:76f8b485dcd3b1bb8166f1128d395fa3d87af26360c2358fb75b80019b957c6f
+          packaging==26.3 --hash=sha256:d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c
+          setuptools==84.2.1 --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2
+          pywin32-ctypes==0.2.3 --hash=sha256:8a1513379d709975552d202d942d9837758905c8d01eb82b8bcc30918929e7b8
+          capstone==5.0.9 --hash=sha256:732cedbbb56d42e723f14d7af6387f1454194a820b4b96b56d1e53f865ef85d0
+          unicorn==2.1.4 --hash=sha256:d7107500c64ce5c168fbff6bef9485b5db1350050036f4cea568650cf8bdbdf5
+          lz4==4.4.5 --hash=sha256:da68497f78953017deb20edff0dba95641cc86e7423dfadf7c0264e1ac60dc22
+          '@ | Set-Content -Encoding ascii "$env:RUNNER_TEMP\requirements.txt"
+          C:\py3137\python.exe -m venv build\rando-venv
+          build\rando-venv\Scripts\python.exe -m pip install --disable-pip-version-check --no-deps --only-binary :all: --require-hashes -r "$env:RUNNER_TEMP\requirements.txt"
+          if ($LASTEXITCODE) { throw 'pip install failed' }
+          build\rando-venv\Scripts\python.exe -m pip freeze --all | Tee-Object "$env:RUNNER_TEMP\pip-freeze.txt"
+      - name: Build skygen exactly as `make gen-helper` does
+        shell: pwsh
+        working-directory: ${{ env.BUILD_ROOT }}
+        env:
+          # PE timestamp recorded in the official skygen.exe; PyInstaller uses it when set.
+          SOURCE_DATE_EPOCH: '1792631063'
+          PYTHONHASHSEED: '0'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          build\rando-venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --log-level WARN --distpath build/helper --workpath build/pyinstaller tools/skygen.spec
+          if ($LASTEXITCODE) { throw 'PyInstaller failed' }
+          build\rando-venv\Scripts\python.exe tools/pe_no_cfg.py build/helper/skygen/skygen.exe
+          if ($LASTEXITCODE) { throw 'pe_no_cfg failed' }
+          Copy-Item build/helper/skygen/skygen.exe build/helper/skygen/lasgen.exe
+          # Smoke test: the frozen generator starts and loads unicorn/capstone (no game files involved).
+          & build/helper/skygen/skygen.exe --help
+          if ($LASTEXITCODE) { throw "skygen --help exited $LASTEXITCODE" }
+          $out = "$env:RUNNER_TEMP\skygen-out"
+          New-Item -ItemType Directory $out | Out-Null
+          Copy-Item -Recurse build/helper/skygen "$out\skygen"
+          Copy-Item "$env:RUNNER_TEMP\pip-freeze.txt" $out
+          Get-ChildItem build/pyinstaller -Recurse -Include 'warn-*.txt','xref-*.html' | Copy-Item -Destination $out
+          Get-ChildItem -Recurse -File "$out\skygen" | ForEach-Object {
+            '{0}  {1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), ($_.FullName.Substring($out.Length + 1) -replace '\\','/')
+          } | Sort-Object { $_.Substring(66) } | Set-Content -Encoding ascii "$out\SHA256SUMS"
+          Get-Content "$out\SHA256SUMS"
+          "OUT_DIR=$out" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: skygen
+          path: ${{ env.OUT_DIR }}
+          if-no-files-found: error
+          retention-days: 30
+
+  compare:
+    name: Collect the 7 files and compare with the official pins
+    needs: [ffmpeg, skygen]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: in
+      - name: Compare
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I - <<'EOF' | tee -a "$GITHUB_STEP_SUMMARY"
+          import hashlib, json, os, pathlib, shutil
+          # Official SkyRecomp v2.0.2 pins (engine-patches/windows-support-sources.json).
+          PINS = {
+              'avcodec-63.dll': (4211200, '933d901d16f2cf46fd8277be243268e6d48e4d7aa49612d762a4bfc2c7bf1d63'),
+              'avformat-63.dll': (536064, '136b290d1455c108b3c9e53c4a7d79bb6b1e56bc28deaabdbd3ef66e333ea1a9'),
+              'avutil-61.dll': (881152, 'b100a5eecf453d0338d25f41b83a19f9d373bb899985572f31fe893c21bff720'),
+              'swscale-10.dll': (1751040, 'f13d384a96819a92866b81bac11f2b7b6e1d05df72a9657f207f2f907edbf1f2'),
+              'skygen/skygen.exe': (2220519, '6317d2cb00006f75b825d8bbfb8880b97bd9e8a4c19d459ce783648236b8e665'),
+              'skygen/lasgen.exe': (2220519, '6317d2cb00006f75b825d8bbfb8880b97bd9e8a4c19d459ce783648236b8e665'),
+              'skygen/_internal/base_library.zip': (1402463, '964665e9b07a5d0319716d428a12443d6b086cdf4f28298fc77f720993682e01'),
+          }
+          root = pathlib.Path('in')
+          sets = sorted(p.name for p in root.iterdir() if p.name.startswith('ffmpeg-'))
+          print('## Rebuilt Windows support files\n')
+          print('| set | file | size (pin) | sha256 | matches pin |\n|---|---|---|---|---|')
+          for ff in sets:
+              out = pathlib.Path('out') / ff.removeprefix('ffmpeg-')
+              lines = []
+              for name, (size, sha) in PINS.items():
+                  src = root / ff / name if not name.startswith('skygen/') else root / 'skygen' / name
+                  if not src.is_file():
+                      print(f'| {ff} | {name} | missing | | no |'); continue
+                  data = src.read_bytes(); got = hashlib.sha256(data).hexdigest()
+                  dst = out / name; dst.parent.mkdir(parents=True, exist_ok=True); shutil.copyfile(src, dst)
+                  lines.append(f'{got}  {name}')
+                  print(f'| {ff} | {name} | {len(data)} ({size}) | `{got[:16]}` | {"yes" if got == sha and len(data) == size else "no"} |')
+              (out / 'SHA256SUMS').write_text('\n'.join(lines) + '\n')
+          EOF
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-support-rebuilt-7
+          path: out/
+          if-no-files-found: error
+          retention-days: 30
