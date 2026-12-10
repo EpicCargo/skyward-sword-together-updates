@@ -301,3 +301,8 @@ The swing check main+0xa6be84 needs that 0x80 trigger while the right-stick tilt
 trace: tilt=1.00, buttons 0x20, trig=0x80, then action 65 on the next tick. R3 alone (no tilt) or L3 does not throw.
 The `throwl3` harness scenario reproduces it.
 
+**Carry display under lag (2026-12-10).** Through an 80 +- 20 ms relay the receiver shows the pot in the carrier's hands
+0.1-0.2 s after the lift starts (8-12 refused samples). This is deliberate: `sst_remote_carry_displayed` only authorizes
+the in-hand pose once the carrier's avatar is drawn in a carry context, so the pot never floats in front of an avatar
+whose arms are still down. Until then the pot keeps its native floor pose.
+
