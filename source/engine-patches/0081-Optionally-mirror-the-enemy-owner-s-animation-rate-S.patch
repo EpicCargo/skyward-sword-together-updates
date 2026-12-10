@@ -1,0 +1,118 @@
+From af230de5fd2fad6b2217e62506b9be3936bc0284 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 9 Dec 2026 19:11:30 -0500
+Subject: [PATCH 81/82] Optionally mirror the enemy owner's animation rate
+ (SST_ENEMY_RATE=1)
+
+Followers of a looping clip set AnmMdlWrapper::setRate (main+0x13d60) to the
+owner's measured rate when it differs by more than 0.02, at most every 500 ms,
+and back off for 2 s when native code changes the rate itself. Default off.
+---
+ runtime/hle/sst_world.c | 42 ++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 41 insertions(+), 1 deletion(-)
+
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index f2d653d..0e7a018 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -2260,6 +2260,11 @@ static void follow_frame_body(uint64_t now) {
+ #define ANIM_WRAPPER2_VT 0x700155f1c0ull
+ #define ANIM_SETFRAME 0x7000013a8cull
+ #define ANIM_SETFRAME_WORD 0xfc1d0fe8u      // str d8, [sp, #-48]!
++// Slot +0x30 setRate(f32) = AnmMdlWrapper::setRate: mAnm.mpAnmObj->SetUpdateRate(s0) (AnmObj slot
++// +0x48), then mpSoundSource (+0xB0) slot +0x210 with the same rate. dAcEbc_c Standby init does
++// exactly this inline (this+0x4D0 / this+0x520) with its random rate.
++#define ANIM_SETRATE 0x7000013d60ull
++#define ANIM_SETRATE_WORD 0xfc1e0fe8u       // str d8, [sp, #-32]!
+ #define ANIM_ANMCHR_VT 0x7001688590ull      // m3d::anmChr_c (getType 0 = CHR, play = fanm_c::play)
+ #define ANIM_CHRRES_VT 0x7001698138ull      // nw4r::g3d::AnmObjChrRes
+ #define ANIM_LOG_BURST 8                    // detail lines per second
+@@ -2269,6 +2274,7 @@ static struct {
+     uint64_t last_log;
+     unsigned sent, received, reads, read_fail, keep, writes, dry_frames, dry_clips, dry_states, burst;
+     unsigned fail_wrapper, fail_record, fail_obj, fail_state;
++    unsigned rate_writes, dry_rates, rate_skipped;
+ } anim_stats;
+ static bool anim_layout_logged;
+ static void anim_clear(void) {
+@@ -2282,6 +2288,8 @@ static void anim_clear(void) {
+ // writes instead of making them.
+ static bool anim_env_enabled(void) { const char *e = ENV("SST_ENEMY_ANIM"); return e && e[0] == '1' && !e[1]; }
+ static bool anim_env_dryrun(void) { const char *e = ENV("SST_ENEMY_ANIM_DRYRUN"); return e && e[0] == '1' && !e[1]; }
++// Default OFF: exactly SST_ENEMY_RATE=1 also mirrors the owner's playback rate (follower only).
++static bool anim_env_rate(void) { const char *e = ENV("SST_ENEMY_RATE"); return e && e[0] == '1' && !e[1]; }
+ static SstAnimPolicy anim_env_policy(void) {
+     SstAnimPolicy p = SST_ANIM_POLICY_FRAMES;
+     const char *e = ENV("SST_ENEMY_ANIM_POLICY");
+@@ -2295,7 +2303,7 @@ static SstAnimPolicy anim_env_policy(void) {
+ static float anim_f32(uint64_t a) { uint32_t v = r32(a); float f; memcpy(&f, &v, 4); return f; }
+ // A validated native view of one enemy's body animation and AI state. Every field is re-read and
+ // re-validated on each call; nothing is cached across ticks.
+-typedef struct { uint64_t wrapper; SstAnimNative n; char state_name[96]; } AnimRead;
++typedef struct { uint64_t wrapper; SstAnimNative n; float rate; char state_name[96]; } AnimRead;
+ // Reads only (r8/r32/r64). Returns false when the actor's profile has no layout or the wrapper /
+ // record / AnmObj identity checks fail; a missing state alone leaves n.state = 0.
+ static bool anim_read(const Actor *a, AnimRead *out) {
+@@ -2330,6 +2338,7 @@ static bool anim_read(const Actor *a, AnimRead *out) {
+     uint64_t obj = r64(rec + SST_ANIM_REC_OBJ);
+     if ((obj & 7) || !probe_region(act, obj, 0x50) || r64(obj) != ANIM_CHRRES_VT) { anim_stats.fail_obj++; return false; }
+     out->wrapper = w;
++    out->rate = anim_f32(obj + SST_ANIM_OBJ_RATE); // GetUpdateRate (AnmObj slot +0x50) reads this
+     uint64_t chr0 = r64(obj + SST_ANIM_OBJ_RES);
+     float end = anim_f32(rec + SST_ANIM_REC_END), frame = anim_f32(obj + SST_ANIM_OBJ_FRAME);
+     uint8_t mode = r8(rec + SST_ANIM_REC_MODE);
+@@ -2349,6 +2358,13 @@ static void anim_set_frame(Cpu *c, uint64_t wrapper, float frame) {
+     c->x[0] = wrapper; c->v[0] = bits;
+     guest_call(c, ANIM_SETFRAME); *c = saved;
+ }
++// Native AnmMdlWrapper::setRate(f32): same calling convention as setFrame (x0 = wrapper, s0 = rate).
++static void anim_set_rate(Cpu *c, uint64_t wrapper, float rate) {
++    uint32_t bits; memcpy(&bits, &rate, 4);
++    Cpu saved = *c;
++    c->x[0] = wrapper; c->v[0] = bits;
++    guest_call(c, ANIM_SETRATE); *c = saved;
++}
+ static void incoming_anim(const SstEnemyAnim *m, void *u) {
+     (void)u;
+     if (sst_anim_receive(&anim_rx, m, sst_now_ms())) anim_stats.received++;
+@@ -2398,6 +2414,27 @@ static void anim_follow_actor(Cpu *c, const Actor *a, const SstScene *scene, boo
+                 (unsigned long long)a->key, r.n.clip, cmd.clip, cmd.mode, cmd.frame, cmd.blend);
+         return;
+     }
++    if (anim_env_rate()) {
++        float rate;
++        if (sst_anim_rate_to_write(&anim_rx, a->key, a->instance, &cmd, &r.n, r.rate, now, &rate)) {
++            AnimRead again;
++            if (dry) {
++                anim_stats.dry_rates++;
++                sst_anim_rate_unapply(&anim_rx, a->key, a->instance, now);
++                if (anim_stats.burst < ANIM_LOG_BURST && ++anim_stats.burst)
++                    LOG("[sst-enemy-rate] dry-run setRate key=%llx %.3f->%.3f owner_fps=%.2f\n",
++                        (unsigned long long)a->key, r.rate, rate, cmd.speed);
++            } else if (motion_actor_live(a, scene->room) && anim_read(a, &again) && again.wrapper == r.wrapper &&
++                       again.n.clip == r.n.clip && again.n.mode == r.n.mode && anim_world_quiet() &&
++                       r64(r64(r.wrapper) + 0x30) == ANIM_SETRATE && r32(ANIM_SETRATE) == ANIM_SETRATE_WORD) {
++                anim_set_rate(c, r.wrapper, rate);
++                anim_stats.rate_writes++;
++                if (anim_stats.burst < ANIM_LOG_BURST && ++anim_stats.burst)
++                    LOG("[sst-enemy-rate] setRate key=%llx %.3f->%.3f owner_fps=%.2f\n",
++                        (unsigned long long)a->key, r.rate, rate, cmd.speed);
++            } else { anim_stats.rate_skipped++; sst_anim_rate_unapply(&anim_rx, a->key, a->instance, now); }
++        }
++    }
+     float f;
+     if (!sst_anim_frame_to_write(&cmd, &r.n, &f)) { anim_stats.keep++; return; }
+     if (dry) {
+@@ -2459,6 +2496,9 @@ static void enemy_anim(Cpu *c, const SstLocal *l, uint32_t load, uint64_t now) {
+                 anim_rx.accepted, anim_rx.rejected, anim_stats.reads, anim_stats.read_fail, anim_stats.fail_wrapper,
+                 anim_stats.fail_record, anim_stats.fail_obj, anim_stats.fail_state, anim_stats.keep, anim_stats.writes,
+                 anim_stats.dry_frames, anim_stats.dry_clips, anim_stats.dry_states);
++        if (anim_env_rate() && anim_stats.reads)
++            LOG("[sst-enemy-rate] writes=%u dry=%u skipped=%u total_writes=%u overrides=%u\n", anim_stats.rate_writes,
++                anim_stats.dry_rates, anim_stats.rate_skipped, anim_rx.rate_writes, anim_rx.rate_overrides);
+         uint64_t keep_last = now;
+         memset(&anim_stats, 0, sizeof anim_stats); anim_stats.last_log = keep_last;
+     }
+-- 
+2.43.0
+

@@ -340,3 +340,46 @@ bool sst_anim_frame_to_write(const SstAnimCommand *c, const SstAnimNative *n, fl
     *out = f;
     return true;
 }
+bool sst_anim_rate_to_write(SstAnimState *s, uint64_t key, uint32_t instance, const SstAnimCommand *c,
+                            const SstAnimNative *n, float native_rate, uint64_t now, float *out) {
+    if (!s || !c || !n || !out || !s->owner || !sst_anim_native_valid(n) || !n->clip ||
+        (c->action != SST_ANIM_KEEP && c->action != SST_ANIM_NUDGE && c->action != SST_ANIM_SET_FRAME) ||
+        c->clip != n->clip || c->mode != n->mode || !looping(n->mode) || !isfinite(native_rate) ||
+        !(native_rate > 0)) return false;
+    for (unsigned i = 0; i < SST_ENEMIES; i++) {
+        SstAnimTrack *a = &s->actors[i];
+        if (!a->used || a->key != key || a->instance != instance || !a->has_target ||
+            !live(a->target.received_ms, now) || a->target.clip != n->clip) continue;
+        const SstEnemyAnim *t = &a->target;
+        if (a->rate_clip != t->clip || a->rate_clip_serial != t->clip_serial) { // new owner clip instance
+            a->rate_clip = t->clip; a->rate_clip_serial = t->clip_serial;
+            a->has_applied_rate = false; a->rate_hold_until_ms = now + SST_ANIM_RATE_SETTLE_MS;
+        }
+        if (a->has_applied_rate && fabsf(native_rate - a->applied_rate) > 1e-4f) {
+            // Native AI set its own rate (state entry, setAnm): do not fight it every tick.
+            a->has_applied_rate = false; a->rate_hold_until_ms = now + SST_ANIM_RATE_HOLD_MS;
+            s->rate_overrides++;
+            return false;
+        }
+        if (now < a->rate_hold_until_ms) return false;
+        float want = t->speed / SST_ANIM_RATE_FPS;
+        if (!isfinite(want) || want < SST_ANIM_RATE_MIN || want > SST_ANIM_RATE_MAX) return false;
+        if (fabsf(want - native_rate) <= SST_ANIM_RATE_DEADBAND) return false;
+        if (a->has_applied_rate && now - a->applied_rate_ms < SST_ANIM_RATE_COOLDOWN_MS) return false;
+        a->has_applied_rate = true; a->applied_rate = want; a->applied_rate_ms = now;
+        s->rate_writes++;
+        *out = want;
+        return true;
+    }
+    return false;
+}
+void sst_anim_rate_unapply(SstAnimState *s, uint64_t key, uint32_t instance, uint64_t now) {
+    if (!s) return;
+    for (unsigned i = 0; i < SST_ENEMIES; i++) {
+        SstAnimTrack *a = &s->actors[i];
+        if (!a->used || a->key != key || a->instance != instance || !a->has_applied_rate) continue;
+        a->has_applied_rate = false; a->rate_hold_until_ms = now + SST_ANIM_RATE_HOLD_MS;
+        if (s->rate_writes) s->rate_writes--;
+        return;
+    }
+}

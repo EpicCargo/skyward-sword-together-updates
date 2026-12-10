@@ -172,7 +172,7 @@ jobs:
             -Wl,--gc-sections -I engine/runtime tests/prop_bridge_lifecycle_test.c \
             client/src/sst_props.c client/src/sst_world.c -lpthread -lm \
             -o build/source-checks/prop-lifecycle
-          for mode in {1..9}; do build/source-checks/prop-lifecycle "$mode"; done
+          for mode in {1..10}; do build/source-checks/prop-lifecycle "$mode"; done
           clang "${flags[@]}" -I client/src validation/prop_capacity_test.c \
             client/src/sst_props.c -lm -o build/source-checks/prop-capacity
           for mode in 1 2 3; do build/source-checks/prop-capacity "$mode"; done

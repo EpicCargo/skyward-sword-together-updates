@@ -80,6 +80,12 @@ typedef struct {
     uint64_t applied_clip_ms, applied_state_ms;
     uint8_t applied_clip_serial, applied_state_serial;
     uint32_t applied_clip, applied_state;
+    // Rate mirroring (sst_anim_rate_to_write): what we last wrote for which owner clip instance.
+    bool has_applied_rate;
+    uint8_t rate_clip_serial;
+    uint32_t rate_clip;
+    float applied_rate;
+    uint64_t applied_rate_ms, rate_hold_until_ms;
 } SstAnimTrack;
 // How far the follower may override its local AI (engine capability, see the design note).
 typedef enum {
@@ -95,6 +101,7 @@ typedef struct {
     uint16_t owner, previous_owner;
     uint64_t owner_since_ms;
     unsigned accepted, rejected, clip_switches, frame_snaps, state_changes; // diagnostics
+    unsigned rate_writes, rate_overrides;                                    // diagnostics
     SstAnimTrack actors[SST_ENEMIES];
 } SstAnimState;
 // Same lifetime rules as SstMotionState: a new load/area wipes tracks, an owner change keeps them.
@@ -159,6 +166,25 @@ bool sst_anim_policy_parse(const char *text, SstAnimPolicy *out);
 // written: another action, a different clip/mode/length than native, or a non-finite result.
 // Loops wrap into [0,length), one-shots clamp to [0,length-1] like fanm_c::play.
 bool sst_anim_frame_to_write(const SstAnimCommand *c, const SstAnimNative *native, float *out);
+// Rate mirroring (engine: AnmMdlWrapper::setRate, opt-in SST_ENEMY_RATE=1). The wire speed is
+// frames per second; the native AnmObj rate (+0x2C) is frames per game frame at 30 Hz.
+#define SST_ANIM_RATE_FPS 30.0f          // native rate 1.0 == this many frames per second
+#define SST_ANIM_RATE_DEADBAND 0.02f     // |owner rate - native rate| below this: leave it
+#define SST_ANIM_RATE_MIN 0.25f
+#define SST_ANIM_RATE_MAX 4.0f
+#define SST_ANIM_RATE_COOLDOWN_MS 500    // at most one setRate per actor per this
+#define SST_ANIM_RATE_SETTLE_MS 500      // new owner clip: let the owner's speed EMA settle first
+#define SST_ANIM_RATE_HOLD_MS 2000       // native AI changed the rate under us: back off this long
+// Rate for setRate after a KEEP/NUDGE/SET_FRAME command of the same looping clip and mode as native.
+// False when nothing should be written: other action/clip/mode, owner speed <= 0 or out of range,
+// within the dead band, settling, cooldown, or backing off because native AI rewrote the rate since our
+// last write (that write is then forgotten, so native AI wins for SST_ANIM_RATE_HOLD_MS).
+// Records the write in the track; call setRate only when it returns true.
+bool sst_anim_rate_to_write(SstAnimState *s, uint64_t key, uint32_t instance, const SstAnimCommand *c,
+                            const SstAnimNative *native, float native_rate, uint64_t now, float *out);
+// The bridge did not make the write (dry run, failed re-validation): forget it without counting a
+// native override, and wait SST_ANIM_RATE_HOLD_MS before proposing it again.
+void sst_anim_rate_unapply(SstAnimState *s, uint64_t key, uint32_t instance, uint64_t now);
 #ifdef __cplusplus
 }
 #endif

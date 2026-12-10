@@ -326,10 +326,15 @@ and clip choice are untouched by this patch.
   Faron Woods at 57–60 fps; buffered stderr (0073) fixed the earlier slowdowns. Receipt:
   `validation/windows-skel59-live-20261209.json`. Probe 0060 is diagnostic only and drops the game
   to 0.2 fps, so leave it off in play. Not yet run on two separate PCs.
-- Boss/miniboss sync stays off.
+- Boss/miniboss sync stays off. Each player fights their own boss, and boss completion flags are
+  not shared (`docs/story-sync-policy.tsv`). That avoids setting a completion flag on a save whose
+  boss is still alive.
 - Bokoblins randomize their idle rate per actor, so a follower drifts against the owner and
-  receives periodic `NUDGE`s. Mirroring the owner's rate through `setRate` (slot +0x30) is a
-  possible next step.
+  receives periodic `NUDGE`s. Patch 0081 mirrors the owner's rate through `AnmMdlWrapper::setRate`
+  (main+0x13d60, slot +0x30). It is off by default: run with `SST_ENEMY_ANIM=1 SST_ENEMY_RATE=1`,
+  first with `SST_ENEMY_ANIM_DRYRUN=1`, and grep `[sst-enemy-rate]`. It writes only for matching
+  looping clips, when the rates differ by more than 0.02, at most every 500 ms per actor, and backs
+  off for 2 s when native code changes the rate. Not live-tested yet. The 30 fps scale is assumed.
 - Clip forcing: resolve the CHR0 name (or find the per-actor current-animation name pointer;
   Bokoblin keeps one at +0x1EF0 in Standby) and call slot +0x20.
 - States: identify the HD `sStateMgr_c::changeState` and decide which states are safe to force.

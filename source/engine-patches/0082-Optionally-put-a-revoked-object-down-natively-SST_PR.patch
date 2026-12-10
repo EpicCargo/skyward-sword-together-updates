@@ -1,0 +1,120 @@
+From bd9248fe943e7d7e1ac9f39b11772eb4167803e7 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 9 Dec 2026 19:11:30 -0500
+Subject: [PATCH 82/82] Optionally put a revoked object down natively
+ (SST_PROP_REVOKE_PUTDOWN=1)
+
+When the host awards a contested pickup to another player, the loser's next
+object callback calls the event put-down command (main+0xa15318), which plays
+setActionPutDown so the object enters its gentle Put state. Default off until
+a live contested pickup verifies it.
+---
+ runtime/hle/sst_prop_bridge.h | 41 +++++++++++++++++++++++++----------
+ runtime/hle/sst_world.c       |  5 +++++
+ 2 files changed, 34 insertions(+), 12 deletions(-)
+
+diff --git a/runtime/hle/sst_prop_bridge.h b/runtime/hle/sst_prop_bridge.h
+index 2619ef2..3ba29a1 100644
+--- a/runtime/hle/sst_prop_bridge.h
++++ b/runtime/hle/sst_prop_bridge.h
+@@ -16,8 +16,14 @@ typedef struct {
+     uint8_t applied_phase;
+     SstPropKey key;
+     bool seen, local_held, local_placed, remote_held, restore_pending;
++    bool revoke_putdown; // host REVOKE: make Link put this object down natively (SST_PROP_REVOKE_PUTDOWN=1)
+     SstPropRest rest;
+ } PropBinding;
++#ifndef SST_PROP_BRIDGE_PUTDOWN
++#define SST_PROP_BRIDGE_PUTDOWN(c, player) ((void)(c), (void)(player))
++#endif
++// Default OFF until a live contested pickup verifies the native put-down from an object callback.
++static bool prop_revoke_putdown_enabled(void) { const char *e = getenv("SST_PROP_REVOKE_PUTDOWN"); return e && e[0] == '1' && !e[1]; }
+ static struct {
+     pthread_mutex_t mu;
+     bool enabled, discovered, traced;
+@@ -33,7 +39,7 @@ struct {uint64_t received,carry_denied,carried_presented,placed_presented,last_s
+     sst_prop_presentation_stats;
+ struct {uint64_t walks,last_nodes,last_bindings,failures;} sst_prop_discovery_stats;
+ // Optional 0x36 lifecycle counters. Kept off the [sst-props] trace line so its format is stable.
+-struct {uint64_t events,snapshots,revoked,denied,drops_sent,drops_refused,drop_presented,break_seen,breaks_sent;}
++struct {uint64_t events,snapshots,revoked,denied,drops_sent,drops_refused,drop_presented,break_seen,breaks_sent,revoke_putdowns;}
+     sst_prop_lifecycle_stats;
+ 
+ // Sender ledger (docs/object-sync-next.md, wiring step 1). A new transport session never
+@@ -264,14 +270,15 @@ static void prop_event(const SstProp *e, void *unused) {
+         // prop_send now keeps this acquisition's CARRY off the wire and out of local state, and
+         // refuses its eventual putdown PLACE, so the winner's stream is what everyone presents.
+         sst_prop_lifecycle_stats.revoked++;
+-        // TODO(native, docs/object-sync-next.md item 4): release the locally held object from
+-        // Link's hands without breaking or throwing it. No reviewed routine exists: the bridge's
+-        // only floor/park path (prop_execute's rest restoration) runs on actors that are NOT
+-        // natively held, so it cannot unlink a local carry. Until the release routine, its
+-        // arguments and its no-break guarantee are known, the loser keeps the object in hand
+-        // locally while every other view shows the winner.
+-        LOG("[sst-prop] revoke id=%u winner=%u: local release has no reviewed native routine yet\n",
+-            e->key.placed_id, e->holder);
++        // Release the locally held object from Link's hands without throwing or breaking it: the
++        // next callback of this actor (prop_execute, a native context) runs the event put-down.
++        // Off by default; then the loser keeps the object in hand locally while every other view
++        // shows the winner.
++        PropBinding *held = prop_key_binding(e);
++        bool putdown = held && prop_revoke_putdown_enabled();
++        if (putdown) held->revoke_putdown = true;
++        LOG("[sst-prop] revoke id=%u winner=%u: %s\n", e->key.placed_id, e->holder,
++            putdown ? "native put-down queued" : "kept in hand locally (SST_PROP_REVOKE_PUTDOWN off)");
+         return;
+     }
+     if (!e->from) {
+@@ -629,8 +636,6 @@ static void prop_execute(Cpu *c, GuestFn original) {
+                 // DROP (holder left the area) and BREAK carry the holder's last in-hand
+                 // matrix: never present it. Reuse only the existing floor restoration of a
+                 // remote carry this actor was showing; otherwise native simulation resumes.
+-                // TODO(native, docs/object-sync-next.md item 3): BREAK needs a drop-free native
+-                // break/delete; until then the receiver keeps its own copy of the object.
+                 if(target.phase==SST_PROP_BREAK && !prop_target_applied(b,&target)) {
+                     // The thrower's object shattered: remove our copy with the native deletion request
+                     // (fBase deleteRequest, also used for opened chests and defeated enemies).
+@@ -705,11 +710,23 @@ static void prop_execute(Cpu *c, GuestFn original) {
+     prop_callback_context();
+     b = !cleanup && props_bridge.enabled && g_sst.sync_props &&
+         sst_net_status(NULL, 0) == SST_ONLINE ? prop_binding(actor) : NULL;
++    uint64_t release_player = 0;
+     if (b) {
+         if (candidate) prop_release(b);
+-        prop_send(b, sst_prop_native_held(actor, props_bridge.player), sst_now_ms());
++        bool held = sst_prop_native_held(actor, props_bridge.player);
++        prop_send(b, held, sst_now_ms());
++        if (b->revoke_putdown) {
++            b->revoke_putdown = false; // one attempt; the ledger refuses this acquisition's PLACE
++            if (held) release_player = props_bridge.player;
++        }
+     }
+     pthread_mutex_unlock(&props_bridge.mu);
++    if (release_player) {
++        // No bridge mutex across a guest call (see above).
++        sst_prop_lifecycle_stats.revoke_putdowns++;
++        LOG("[sst-prop] revoke put-down actor=%llx\n", (unsigned long long)actor);
++        SST_PROP_BRIDGE_PUTDOWN(c, release_player);
++    }
+ }
+ 
+ static void prop_small_execute(Cpu *c) { prop_execute(c, prop_original[0]); }
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index 0e7a018..14da17b 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -40,6 +40,11 @@ static bool code(uint64_t a) { return a >= MAIN_BASE && a < MAIN_BASE + 0x120000
+ 
+ static void call(Cpu *c, uint64_t fn, uint64_t a, uint64_t b, uint64_t d);
+ #define SST_PROP_BRIDGE_DELETE(c, actor) call((c), DELETE_REQUEST, (actor), 0, 0)
++// Event/demo command "put down what you carry" (player event table 0x7001638aa0): returns at once when
++// Link is already in put-down action 0x42/0x44, otherwise tail-calls setActionPutDown (main+0xa5ea68),
++// which plays the native put-down; the object enters its gentle Put state, never a throw or break.
++#define PUTDOWN_EVENT 0x7000a15318ull
++#define SST_PROP_BRIDGE_PUTDOWN(c, player) call((c), PUTDOWN_EVENT, (player), 0, 0)
+ #include "sst_prop_bridge.h"
+ 
+ static SstWorld world;
+-- 
+2.43.0
+

@@ -1,10 +1,12 @@
 // Actual bridge wiring of the optional 0x36 object lifecycle (docs/object-sync-next.md):
 // sender ledger/REVOKE, room-change DROP ordering, and DROP/BREAK/host-snapshot presentation.
 // Synthetic arena and transport stubs only: no game, sockets or GPU. Throw detection, flight,
-// the revoked loser's native release is not exercised; native break is a counted deleteRequest stand-in.
+// native break is a counted deleteRequest stand-in, the revoked loser's native put-down a counted call.
 #include <stdint.h>
 static uint64_t deleted_actor; static unsigned delete_requests;  // native deleteRequest stand-in
 #define SST_PROP_BRIDGE_DELETE(c, a) ((void)(c), deleted_actor = (a), delete_requests++)
+static uint64_t putdown_player; static unsigned putdown_requests;  // native event put-down stand-in
+#define SST_PROP_BRIDGE_PUTDOWN(c, p) ((void)(c), putdown_player = (p), putdown_requests++)
 #define main presentation_fixture_main
 #include "prop_bridge_presentation_test.c"
 #undef main
@@ -49,7 +51,8 @@ static void revoke_stops_stream(const SstPropNativeDescriptor *d) {
     local_carry(d); uint32_t acquired = captured.sequence;
     revoke_captured(2, acquired); assert(sst_prop_lifecycle_stats.revoked == 1);
     now_ms = 1050; execute(); assert(sends == 1 && sst_prop_lifecycle_stats.denied == 1);
-    expect_position(10,101.5f,20); // TODO(native): no reviewed release; local hands keep it
+    expect_position(10,101.5f,20); // SST_PROP_REVOKE_PUTDOWN off: local hands keep it
+    assert(putdown_requests == 0);
     putdown(); now_ms = 1090; execute();
     assert(sends == 1 && sst_prop_lifecycle_stats.denied == 2 && !prop_binding(actor)->local_placed);
     now_ms = 1700; execute(); now_ms = 2400; execute(); assert(sends == 1); // never re-announced
@@ -146,11 +149,29 @@ static void break_before_departure(const SstPropNativeDescriptor *d) {
     printf("profile%u: BREAK queued before its sender departs is kept PASS\n", d->profile);
 }
 
+// 10: with SST_PROP_REVOKE_PUTDOWN=1 the loser's next callback (after its native execute) asks
+// Link to put the object down exactly once; the put-down PLACE is still refused.
+static void revoke_puts_down(const SstPropNativeDescriptor *d) {
+    setenv("SST_PROP_REVOKE_PUTDOWN", "1", 1); putdown_requests = 0;
+    local_carry(d); uint32_t acquired = captured.sequence;
+    revoke_captured(2, acquired); assert(sst_prop_lifecycle_stats.revoked == 1 && putdown_requests == 0);
+    now_ms = 1050; execute();
+    assert(putdown_requests == 1 && putdown_player == player && sst_prop_lifecycle_stats.revoke_putdowns == 1);
+    now_ms = 1060; execute(); assert(putdown_requests == 1); // one attempt only
+    putdown(); now_ms = 1090; execute(); assert(sends == 1 && putdown_requests == 1);
+    // A stale or own-winner REVOKE queues nothing.
+    hold(); now_ms = 2500; execute(); assert(sends == 2);
+    revoke_captured(local_player_id, captured.sequence); now_ms = 2510; execute(); assert(putdown_requests == 1);
+    unsetenv("SST_PROP_REVOKE_PUTDOWN");
+    printf("profile%u: REVOKE put-down requested once, PLACE still refused PASS\n", d->profile);
+}
+
 int main(int argc, char **argv) {
     unsigned mode = argc > 1 ? (unsigned)atoi(argv[1]) : 0;
     void (*cases[])(const SstPropNativeDescriptor *) = {revoke_stops_stream, stale_revoke_ignored,
         room_change_drop_game_thread, room_change_drop_render_thread, room_change_without_transport,
-        remote_drop_restores_floor, host_place_snapshot, remote_break_tombstone, break_before_departure};
+        remote_drop_restores_floor, host_place_snapshot, remote_break_tombstone, break_before_departure,
+        revoke_puts_down};
     const unsigned count = sizeof cases / sizeof cases[0];
     for (unsigned c = 1; c <= count; c++) {
         if (mode && mode != c) continue;

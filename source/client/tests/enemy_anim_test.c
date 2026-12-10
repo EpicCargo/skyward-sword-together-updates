@@ -418,6 +418,113 @@ static void test_bridge_playout(void) {
     printf("bridge playout: %u writes over %u steady ticks, worst steady error %.2f frames\n", writes, ticks, worst_late);
 }
 
+// Rate mirroring: dead band, same-clip gate, cooldown and back-off when native AI rewrites the rate.
+static uint32_t rate_seq;
+static void owner_speed(float speed, uint64_t at) {
+    SstEnemyAnim a = arriving(2, ++rate_seq, at); a.speed = speed;
+    CHECK(sst_anim_receive(&follower, &a, at));
+}
+static void test_rate(void) {
+    fresh(2, 1000, SST_ANIM_POLICY_FRAMES); rate_seq = 0;
+    SstAnimNative n = {.state = S_WAIT, .clip = IDLE, .mode = 0, .frame = 12.5f, .length = 60};
+    SstAnimCommand c = {.action = SST_ANIM_KEEP, .clip = IDLE, .mode = 0};
+    float r = -1;
+    CHECK(!sst_anim_rate_to_write(&follower, KEY, INSTANCE, &c, &n, 0.92f, 1000, &r)); // no owner data
+    owner_speed(30, 1000);                                                              // owner plays at 1.0
+    CHECK(!sst_anim_rate_to_write(&follower, KEY, INSTANCE, &c, &n, 0.92f, 1000, &r)); // new clip: settling
+    uint64_t t = 1000 + SST_ANIM_RATE_SETTLE_MS;
+    owner_speed(30, t);
+    CHECK(sst_anim_rate_to_write(&follower, KEY, INSTANCE, &c, &n, 0.92f, t, &r) && fabsf(r - 1.0f) < 1e-5f);
+    CHECK(!sst_anim_rate_to_write(&follower, KEY, INSTANCE, &c, &n, 1.0f, t + 33, &r)); // applied: dead band
+    CHECK(follower.rate_overrides == 0);
+    t += 66;
+    CHECK(!sst_anim_rate_to_write(&follower, KEY, INSTANCE, &c, &n, 0.95f, t, &r));     // native rewrote it
+    CHECK(follower.rate_overrides == 1);
+    uint64_t hold = t + SST_ANIM_RATE_HOLD_MS;
+    for (; t < hold; t += 200) {                                 // backing off
+        owner_speed(30, t);
+        CHECK(!sst_anim_rate_to_write(&follower, KEY, INSTANCE, &c, &n, 0.95f, t, &r));
+    }
+    t = hold; owner_speed(30, t);
+    CHECK(sst_anim_rate_to_write(&follower, KEY, INSTANCE, &c, &n, 0.95f, t, &r) && fabsf(r - 1.0f) < 1e-5f);
+    CHECK(follower.rate_writes == 2 && follower.rate_overrides == 1);
+    owner_speed(33, t + 33);                                                              // owner sped up
+    CHECK(!sst_anim_rate_to_write(&follower, KEY, INSTANCE, &c, &n, 1.0f, t + 100, &r)); // cooldown
+    t += SST_ANIM_RATE_COOLDOWN_MS;
+    CHECK(sst_anim_rate_to_write(&follower, KEY, INSTANCE, &c, &n, 1.0f, t, &r) && fabsf(r - 1.1f) < 1e-5f);
+    t += SST_ANIM_RATE_COOLDOWN_MS;
+    owner_speed(33.2f, t);
+    CHECK(!sst_anim_rate_to_write(&follower, KEY, INSTANCE, &c, &n, 1.1f, t, &r));       // 1.107: in band
+    // Gates: other clip/mode/action, bad native rate, reverse owner speed, stale owner data.
+    owner_speed(15, t);
+    SstAnimCommand o = c; o.clip = ATTACK;
+    CHECK(!sst_anim_rate_to_write(&follower, KEY, INSTANCE, &o, &n, 1.1f, t, &r));
+    o = c; o.mode = 1; CHECK(!sst_anim_rate_to_write(&follower, KEY, INSTANCE, &o, &n, 1.1f, t, &r));
+    o = c; o.action = SST_ANIM_SET_CLIP; CHECK(!sst_anim_rate_to_write(&follower, KEY, INSTANCE, &o, &n, 1.1f, t, &r));
+    CHECK(!sst_anim_rate_to_write(&follower, KEY, INSTANCE, &c, &n, NAN, t, &r));
+    CHECK(!sst_anim_rate_to_write(&follower, KEY, INSTANCE, &c, &n, 0, t, &r));
+    owner_speed(-30, t);
+    CHECK(!sst_anim_rate_to_write(&follower, KEY, INSTANCE, &c, &n, 1.1f, t, &r));
+    owner_speed(15, t);
+    CHECK(!sst_anim_rate_to_write(&follower, KEY, INSTANCE, &c, &n, 1.1f, t + SST_ANIM_TIMEOUT_MS + 1, &r)); // stale
+    CHECK(sst_anim_rate_to_write(&follower, KEY, INSTANCE, &c, &n, 1.1f, t, &r) && fabsf(r - 0.5f) < 1e-5f);
+    CHECK(follower.rate_writes == 4 && follower.rate_overrides == 1);
+    // A write the bridge did not make (dry run) is forgotten, not reported as a native override.
+    sst_anim_rate_unapply(&follower, KEY, INSTANCE, t);
+    CHECK(follower.rate_writes == 3);
+    CHECK(!sst_anim_rate_to_write(&follower, KEY, INSTANCE, &c, &n, 1.1f, t + 33, &r));
+    CHECK(follower.rate_overrides == 1);
+    // One-shots are left alone: the owner's speed decays to 0 at the end of the clip.
+    SstAnimNative one = n; one.mode = 1; SstAnimCommand oc = c; oc.mode = 1;
+    CHECK(!sst_anim_rate_to_write(&follower, KEY, INSTANCE, &oc, &one, 1.1f, t + SST_ANIM_RATE_HOLD_MS, &r));
+}
+// The bridge playout again, now also mirroring the rate. A residual rate error still keeps the
+// follower at the dead-zone edge, so setFrame calls continue, but each is a tiny correction.
+static void test_rate_playout(void) {
+    FakeAnm owner = {0, 1.0f, 30}, local = {17, 0.92f, 30};
+    SstAnimSender tx; sst_anim_sender_begin(&tx, &area, 1);
+    fresh(2, 0, SST_ANIM_POLICY_FRAMES);
+    follower.latency_ms = 40;
+    SstEnemyAnim in_flight[64]; uint64_t due[64]; unsigned q = 0;
+    unsigned early = 0, late = 0, rates = 0;
+    float worst_late = 0, pulled = 0; // total |frame correction| in steady state
+    for (uint64_t k = 0, t = 0; t < 20000; t = ++k * 1000 / 30) { // exact 30 Hz in whole ms (33/34)
+        fake_play(&owner); fake_play(&local);
+        SstAnimNative on = {.state = S_WAIT, .clip = IDLE, .mode = 0, .frame = owner.frame, .length = owner.end};
+        SstEnemyAnim m;
+        if (sst_anim_sender_observe(&tx, KEY, INSTANCE, PROFILE, &on, t, &m) && q < 64) {
+            m.from = 2; m.presence_generation = 1; in_flight[q] = m; due[q++] = t + 40;
+        }
+        for (unsigned i = 0; i < q;)
+            if (due[i] <= t) {
+                in_flight[i].received_ms = t;
+                sst_anim_receive(&follower, &in_flight[i], t);
+                in_flight[i] = in_flight[--q]; due[i] = due[q];
+            } else i++;
+        SstAnimNative ln = {.state = S_WAIT, .clip = IDLE, .mode = 0, .frame = local.frame, .length = local.end};
+        SstAnimCommand c = steer(&ln, t);
+        float f, r;
+        if (sst_anim_frame_to_write(&c, &ln, &f)) {
+            if (t > 3000) { late++; pulled += fabsf(sst_anim_frame_error(f, local.frame, local.end, true)); } else early++;
+            local.frame = f;
+        }
+        if (sst_anim_rate_to_write(&follower, KEY, INSTANCE, &c, &ln, local.rate, t, &r)) { local.rate = r; rates++; }
+        if (t > 3000) {
+            float err = fabsf(sst_anim_frame_error(owner.frame, local.frame, owner.end, true));
+            if (err > worst_late) worst_late = err;
+        }
+    }
+    CHECK(rates >= 1 && rates <= 4);                    // set once (plus EMA settling), never per tick
+    CHECK(fabsf(local.rate - 1.0f) <= SST_ANIM_RATE_DEADBAND + 0.02f);
+    CHECK(follower.rate_overrides == 0);
+    // Steering still nudges at the dead-zone edge for the residual rate error, but the total
+    // correction drops from ~0.08 frames per tick (test_bridge_playout, 0.92 vs 1.0) to noise.
+    CHECK(pulled < 3.0f);
+    CHECK(worst_late <= SST_ANIM_FRAME_DEADZONE + 1.5f);
+    printf("rate playout: %u rate writes, frame writes %u early / %u steady (%.2f frames pulled), worst %.2f frames, rate %.3f\n",
+           rates, early, late, pulled, worst_late, local.rate);
+}
+
 // The bridge pauses the sender on menus/events/ownership loss. A follower keeps the owner's last
 // sample, so the owner's sequence must continue after the pause or every packet is "old".
 static void test_sender_pause(void) {
@@ -451,6 +558,8 @@ int main(void) {
     test_sender_pause();
     test_bridge_helpers();
     test_bridge_playout();
+    test_rate();
+    test_rate_playout();
     test_codec();
     test_predict();
     test_sender();
