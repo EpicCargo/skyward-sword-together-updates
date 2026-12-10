@@ -27,12 +27,12 @@
     "enemy_rate_mirroring_mechanics": "Faron Woods dest 4160, ee4b888 exe, SST_ENEMY_ANIM=1 SST_ENEMY_RATE=1: native setRate (main+0x13d60) ran 19140 times on the follower with skipped=0 overrides=0 and no faults. But the owner's ENEMY_ANIM speed is wall-clock playback (frames/s), so a 25 fps owner made the follower write rate 0.833 (slow motion). Kept default off; needs the owner's native rate on the wire instead (windows-pair-20261210T010727.json)",
     "sticky_owner_drift_step": "same run: follower chosen dynamically (guest), owner kept after pause/resume; enemy scenario passed",
     "contested_pickup_default_on": "shipped ee4b888 exe (CI 48483193561, protocol 46), no env flags, 300 ms delayed relay: second attempt produced a real contest on pot 119; guest (loser) logged 'revoke id=119 winner=3: native put-down queued', actions 67 -> 66 -> 0; host kept streaming CARRY (windows-pair-20261210T012054.json)",
-    "enemy_rate_native": "Faron Woods dest 4160, 4988e99 exe (CI 48489062668, patch 0085), SST_ENEMY_RATE=1: followers now copy the owner's native per-actor rate (e.g. 1.096->1.055, 0.992->1.093), 438 writes, skipped=0 overrides=0. Follower setFrame corrections did not clearly drop (5001 writes vs 4518 in the previous run under different conditions), so mirroring stays default off (windows-pair-20261210T015208.json)"
+    "enemy_rate_native": "Faron Woods dest 4160, 4988e99 exe (CI 48489062668, patch 0085), SST_ENEMY_RATE=1: followers now copy the owner's native per-actor rate (e.g. 1.096->1.055, 0.992->1.093), 438 writes, skipped=0 overrides=0. Follower setFrame corrections did not clearly drop (5001 writes vs 4518 in the previous run under different conditions), so mirroring stays default off (windows-pair-20261210T015208.json)",
+    "native_button_throw": "button controls: hold right stick down + R3 click throws a carried pot (action 65) with no test patches; writer of player+0x63f0 is main+0xab7cf4 (windows-pair-20261210T042243.json)"
   },
   "not_yet_verified": [
     "hand shapes beyond the viewer's current shapes",
     "full game relaunch reconnect (only in-game drop/rejoin tested)",
-    "button-only throw gesture writer (throws in tests are forced through a private test game library)",
     "two physical PCs over the internet (approximated by the impaired WSL relay test)",
     "big pots: same carry gate as barrels, but the harness cannot reach one (hall pots behind a wall; Academy room 6 warp 3516 arrives in layer 1 while the BigTubo are in layer 0; Lumpy Pumpkin warp 3782 arrives on the fenced landing platform and dev place stops at the fence)"
   ],

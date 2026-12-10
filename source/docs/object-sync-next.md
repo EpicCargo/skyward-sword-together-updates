@@ -294,3 +294,10 @@ gesture set bit 7 (only direction bits 0x01-0x10), so no throw. ZR while carryin
 (action 66). The button-mode throw exists but its trigger is still unknown; a human throw with
 `SST_THROW_TRACE=1` (on in the harness launcher) will show it.
 
+**Answer (2026-12-10, verified live, no test patches):** in button controls (mode 8) a carried object is thrown by
+**holding the right stick down and clicking it in (R3)**. The player update main+0xab7cf4 builds player+0x63f0 from a
+16-entry controller mask table (main+0x139bb84): 0x63f1 bit 0x80 is the R3 press edge (Npad bit 5), bit 0x40 is L3.
+The swing check main+0xa6be84 needs that 0x80 trigger while the right-stick tilt (player+0x6534) is past 0.75. Live
+trace: tilt=1.00, buttons 0x20, trig=0x80, then action 65 on the next tick. R3 alone (no tilt) or L3 does not throw.
+The `throwl3` harness scenario reproduces it.
+
