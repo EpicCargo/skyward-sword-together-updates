@@ -78,26 +78,42 @@ unsourced files were supplied with `--extra`.
 | lz4 `INSTALLER` and `RECORD` | pip-generated text, pinned inline |
 | `Baloo2-*`, `icon.png`, `LICENSE*`, `skygen/_internal/rando/patch_variants.json` | Git blobs of the engine base tree (`patch_variants.json` with CRLF line endings, as in the Windows checkout) |
 
-These 7 files have no public origin. They were build outputs that existed only in
-the deleted release:
+These 7 files have no public binary origin. They were build outputs that existed
+only in the deleted release:
 
 - `avcodec-63.dll`, `avformat-63.dll`, `avutil-61.dll`, `swscale-10.dll`: the LGPL
   FFmpeg 9.0.2 that `engine/tools/build_deps_windows.sh` built in MSYS2. Its source
   tarball pin (`8c385028…e002e`) still matches ffmpeg.org.
 - `skygen/skygen.exe`, `skygen/lasgen.exe` (identical copies) and
-  `skygen/_internal/base_library.zip`: PyInstaller 6.22.3 output of
+  `skygen/_internal/base_library.zip`: PyInstaller 6.12.0 output of
   `tools/skygen.spec` under Python 3.13.7.
 
-Supply them with `--extra DIR`, using the same relative names. Any file there is
-accepted only if it matches its pin, so its origin does not matter. They can also
-come from a verified backup through the offline importer. To make a clean PC fully
-independent, rebuild these 7 files on Windows. Use the pristine `engine-patches/base.txt`
-tree, not the patched engine: patch 0075 depends on the bundled generator
-predating the throw-site patch. Build FFmpeg with `tools/build_deps_windows.sh`, and
-skygen with python.org 3.13.7 plus pyinstaller 6.22.3, capstone 5.0.9, unicorn
-2.1.4 and lz4 4.4.5, from a CRLF checkout. Compare each output with these pins.
-A mismatch is expected unless the build is reproducible. Any new pin needs a
-reviewed change to the sources file and to `support-manifest` expectations.
+**Rebuilt byte-identically in CI.** `.github/workflows/windows-support-rebuild.yml`
+("Rebuild unsourced Windows support files", `workflow_dispatch`) rebuilds all 7 and
+its `compare` job fails unless every file matches its pin (size, CRC32, SHA256).
+Verified in run 48643472097 (commit e2cd195). Its `windows-support-rebuilt-7`
+artifact is already in `--extra` layout, so a clean PC needs no private backup:
+
+```
+python3 scripts/fetch-windows-support.py --public-sources --extra <artifact dir>
+```
+
+Facts the rebuild depends on:
+
+- The official `skygen.exe` was frozen from a `gen.py` without base-tree line 539
+  (`os.makedirs(args.outdir, exist_ok=True)`); every code object matches once it is
+  removed. The bootloader matches the PyInstaller 6.12.0 wheel, not 6.22.3.
+- PE timestamps and the exe's `SOURCE_DATE_EPOCH` are taken from the official
+  files; `base_library.zip` members are byte-identical but are rewritten in the
+  official member order (PyInstaller orders them by the hash seed).
+- The FFmpeg DLLs embed their configure line, so the workflow reproduces the
+  upstream build prefix. MSYS2 toolchain packages are sha-pinned; the runner image,
+  MSYS2 base and pacman's transitive dependencies are not.
+
+Any file supplied through `--extra` is accepted only if it matches its pin, so it
+can equally come from a verified backup through the offline importer. Use the
+pristine `engine-patches/base.txt` tree, not the patched engine: patch 0075 depends
+on the bundled generator predating the throw-site patch.
 
 The source archive pins are SHA256 values of what each official HTTPS origin
 served on 2026-12-10. MSYS2 package signatures and python.org Sigstore bundles

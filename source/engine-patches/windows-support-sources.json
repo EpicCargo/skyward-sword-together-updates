@@ -83,7 +83,7 @@
    "end": 1477532,
    "sha256": "933d901d16f2cf46fd8277be243268e6d48e4d7aa49612d762a4bfc2c7bf1d63",
    "source": {
-    "missing": "LGPL FFmpeg 9.0.2 built by upstream tools/build_deps_windows.sh in MSYS2; no public binary"
+    "missing": "LGPL FFmpeg 9.0.2 built by upstream tools/build_deps_windows.sh in MSYS2; rebuilt byte-identically by .github/workflows/windows-support-rebuild.yml (supply via --extra)"
    }
   },
   {
@@ -97,7 +97,7 @@
    "end": 1745579,
    "sha256": "136b290d1455c108b3c9e53c4a7d79bb6b1e56bc28deaabdbd3ef66e333ea1a9",
    "source": {
-    "missing": "LGPL FFmpeg 9.0.2 built by upstream tools/build_deps_windows.sh in MSYS2; no public binary"
+    "missing": "LGPL FFmpeg 9.0.2 built by upstream tools/build_deps_windows.sh in MSYS2; rebuilt byte-identically by .github/workflows/windows-support-rebuild.yml (supply via --extra)"
    }
   },
   {
@@ -111,7 +111,7 @@
    "end": 2108699,
    "sha256": "b100a5eecf453d0338d25f41b83a19f9d373bb899985572f31fe893c21bff720",
    "source": {
-    "missing": "LGPL FFmpeg 9.0.2 built by upstream tools/build_deps_windows.sh in MSYS2; no public binary"
+    "missing": "LGPL FFmpeg 9.0.2 built by upstream tools/build_deps_windows.sh in MSYS2; rebuilt byte-identically by .github/workflows/windows-support-rebuild.yml (supply via --extra)"
    }
   },
   {
@@ -327,7 +327,7 @@
    "end": 14913766,
    "sha256": "f13d384a96819a92866b81bac11f2b7b6e1d05df72a9657f207f2f907edbf1f2",
    "source": {
-    "missing": "LGPL FFmpeg 9.0.2 built by upstream tools/build_deps_windows.sh in MSYS2; no public binary"
+    "missing": "LGPL FFmpeg 9.0.2 built by upstream tools/build_deps_windows.sh in MSYS2; rebuilt byte-identically by .github/workflows/windows-support-rebuild.yml (supply via --extra)"
    }
   },
   {
@@ -341,7 +341,7 @@
    "end": 79935730,
    "sha256": "6317d2cb00006f75b825d8bbfb8880b97bd9e8a4c19d459ce783648236b8e665",
    "source": {
-    "missing": "identical copy of skygen/skygen.exe in the release; no public binary"
+    "missing": "identical copy of skygen/skygen.exe in the release; rebuilt by .github/workflows/windows-support-rebuild.yml (supply via --extra)"
    }
   },
   {
@@ -355,7 +355,7 @@
    "end": 81973136,
    "sha256": "6317d2cb00006f75b825d8bbfb8880b97bd9e8a4c19d459ce783648236b8e665",
    "source": {
-    "missing": "PyInstaller 6.22.3 output of upstream tools/skygen.spec at the base commit; no public binary"
+    "missing": "PyInstaller 6.12.0 output of upstream tools/skygen.spec (gen.py without base-tree line 539); rebuilt byte-identically by .github/workflows/windows-support-rebuild.yml (supply via --extra)"
    }
   },
   {
@@ -999,7 +999,7 @@
    "end": 82785538,
    "sha256": "964665e9b07a5d0319716d428a12443d6b086cdf4f28298fc77f720993682e01",
    "source": {
-    "missing": "PyInstaller 6.22.3 output (Python 3.13.7 stdlib bytecode); no public binary"
+    "missing": "PyInstaller 6.12.0 output (Python 3.13.7 stdlib bytecode); rebuilt byte-identically by .github/workflows/windows-support-rebuild.yml (supply via --extra)"
    }
   },
   {
