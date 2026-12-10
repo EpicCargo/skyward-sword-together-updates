@@ -28,7 +28,8 @@
     "sticky_owner_drift_step": "same run: follower chosen dynamically (guest), owner kept after pause/resume; enemy scenario passed",
     "contested_pickup_default_on": "shipped ee4b888 exe (CI 48483193561, protocol 46), no env flags, 300 ms delayed relay: second attempt produced a real contest on pot 119; guest (loser) logged 'revoke id=119 winner=3: native put-down queued', actions 67 -> 66 -> 0; host kept streaming CARRY (windows-pair-20261210T012054.json)",
     "enemy_rate_native": "Faron Woods dest 4160, 4988e99 exe (CI 48489062668, patch 0085), SST_ENEMY_RATE=1: followers now copy the owner's native per-actor rate (e.g. 1.096->1.055, 0.992->1.093), 438 writes, skipped=0 overrides=0. Follower setFrame corrections did not clearly drop (5001 writes vs 4518 in the previous run under different conditions), so mirroring stays default off (windows-pair-20261210T015208.json)",
-    "native_button_throw": "button controls: hold right stick down + R3 click throws a carried pot (action 65) with no test patches; writer of player+0x63f0 is main+0xab7cf4 (windows-pair-20261210T042243.json)"
+    "native_button_throw": "button controls: hold right stick down + R3 click throws a carried pot (action 65) with no test patches; writer of player+0x63f0 is main+0xab7cf4 (windows-pair-20261210T042243.json)",
+    "impaired_relay_build_j": "build j (CI 48494998520, protocol 47) through server/relay.js with netem 80+-20 ms, 1% loss: setup, walk (host and guest), idle, first person enter/exit, carry place/lift/walk/put-down all pass; at lift start the guest refuses the remote carry for 8-12 samples (~0.1-0.2 s, the pot appears in hand slightly late), then presents it steadily (955-971 carried samples). The strict 'no denials' check therefore fails intermittently under lag (windows-pair-20261210T043710.json and two carry reruns)"
   },
   "not_yet_verified": [
     "hand shapes beyond the viewer's current shapes",
