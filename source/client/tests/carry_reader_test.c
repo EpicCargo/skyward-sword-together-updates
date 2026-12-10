@@ -27,8 +27,11 @@ int main(void) {
     held(&f,1,431,4.5f,8);assert(sst_game_read_local(&f.layout,7).pose.equip_flags==SST_POSE_CONTEXT_UNSUPPORTED);
     held(&f,1,431,4.5f,9);f.layout.off_anim_length=0;
     assert(sst_game_read_local(&f.layout,7).pose.equip_flags==SST_POSE_CONTEXT_UNSUPPORTED);
+    // An unreadable held field (layout mismatch) is no carry evidence: peers draw any nonzero context.
     f.layout.off_carried_actor=UINT32_MAX;
-    assert(sst_game_read_local(&f.layout,7).pose.equip_flags==SST_POSE_CONTEXT_UNSUPPORTED);
+    assert(sst_game_read_local(&f.layout,7).pose.equip_flags==0);
+    f.layout.off_carried_actor=sizeof f.actors[0]+sizeof f.actors[1]+4096; // beyond guest_hi
+    assert(sst_game_read_local(&f.layout,7).valid && sst_game_read_local(&f.layout,7).pose.equip_flags==0);
     f.layout.off_carried_actor=0;assert(!sst_game_read_local(&f.layout,7).pose.equip_flags);
     initialize(&f);held(&f,1,431,4.5f,9);f.layout.off_anim_tracks=UINT32_MAX-8;
     assert(sst_game_read_local(&f.layout,7).pose.equip_flags==SST_POSE_CONTEXT_UNSUPPORTED);

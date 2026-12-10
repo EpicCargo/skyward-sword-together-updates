@@ -203,14 +203,15 @@ jobs:
     # The official skygen.exe carries the PyInstaller 6.12.0 bootloader (its .text
     # section matches that wheel's run.exe exactly; 6.22.3's does not), so the
     # upstream venv predates the base tree's pyinstaller==6.22.3 pin.
-    name: skygen (PyInstaller 6.12.0, Python 3.13.7, CRLF base tree, hash seed ${{ matrix.hashseed }})
+    name: skygen (PyInstaller 6.12.0, Python 3.13.7 ${{ matrix.python }}, CRLF base tree)
     runs-on: windows-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        # 0 = deterministic; the two 'random' runs show whether output depends on the seed.
-        hashseed: ['0', 'random-a', 'random-b']
+        # Same python.org 3.13.7 binaries either way; the installer variants also
+        # provide the stdlib __pycache__ state a normal Windows install has.
+        python: [nuget, installer, installer-compileall]
     steps:
       - name: Use a CRLF checkout, as the upstream Windows build did
         shell: pwsh
@@ -245,7 +246,25 @@ jobs:
           [IO.File]::WriteAllText("$PWD\tools\gen.py", ($kept -join "`r`n"))
           $sum = (Get-FileHash tools\gen.py -Algorithm SHA256).Hash.ToLower()
           if ($sum -ne '1a30a8ed1b7c164f082e41268147571a8a3889da526d77a61bbfff8882a4dd2a') { throw "gen.py $sum" }
+      - name: Install python.org CPython 3.13.7 (installer)
+        if: matrix.python != 'nuget'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = "$env:RUNNER_TEMP\python-3.13.7-amd64.exe"
+          Invoke-WebRequest https://www.python.org/ftp/python/3.13.7/python-3.13.7-amd64.exe -OutFile $exe
+          $sum = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          if ($sum -ne 'b12e2e82461ac8e51fc43289050bc8eb937a32d84ce4d242e2c88258c37cf2bb') { throw "python installer $sum" }
+          $compile = if ('${{ matrix.python }}' -eq 'installer-compileall') { 1 } else { 0 }
+          $p = Start-Process $exe -Wait -PassThru -ArgumentList '/quiet', 'InstallAllUsers=0', 'TargetDir=C:\py3137', 'Include_launcher=0',
+            'Include_test=0', 'Shortcuts=0', 'AssociateFiles=0', 'PrependPath=0', "CompileAll=$compile", '/log', "$env:RUNNER_TEMP\pyinstall.log"
+          if ($p.ExitCode) { Get-Content "$env:RUNNER_TEMP\pyinstall.log" -Tail 40; throw "installer exit $($p.ExitCode)" }
+          $dll = (Get-FileHash C:\py3137\python313.dll -Algorithm SHA256).Hash.ToLower()
+          if ($dll -ne '41ec4fc4e5bc8b207258590238f7f050b13fdfee84c4a7b1ecff6e945d031a10') { throw "python313.dll $dll" }
+          "stdlib .pyc files: $((Get-ChildItem C:\py3137\Lib -Recurse -Filter *.pyc | Measure-Object).Count)"
+          C:\py3137\python.exe -VV
       - name: Install python.org CPython 3.13.7 (NuGet package, same signed binaries as the pins)
+        if: matrix.python == 'nuget'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -287,10 +306,10 @@ jobs:
         env:
           # PE timestamp recorded in the official skygen.exe; PyInstaller uses it when set.
           SOURCE_DATE_EPOCH: '1792631063'
-          HASHSEED: ${{ matrix.hashseed }}
+          # Only the base_library.zip member order depends on the seed (verified with random seeds).
+          PYTHONHASHSEED: '0'
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:HASHSEED -eq '0') { $env:PYTHONHASHSEED = '0' }
           build\rando-venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --log-level WARN --distpath build/helper --workpath build/pyinstaller tools/skygen.spec
           if ($LASTEXITCODE) { throw 'PyInstaller failed' }
           build\rando-venv\Scripts\python.exe tools/pe_no_cfg.py build/helper/skygen/skygen.exe
@@ -311,7 +330,7 @@ jobs:
           "OUT_DIR=$out" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: skygen-seed-${{ matrix.hashseed }}
+          name: skygen-${{ matrix.python }}
           path: ${{ env.OUT_DIR }}
           if-no-files-found: error
           retention-days: 30
@@ -349,7 +368,7 @@ jobs:
               out = pathlib.Path('out') / ff.removeprefix('ffmpeg-')
               lines = []
               for name, (size, sha) in PINS.items():
-                  src = root / ff / name if not name.startswith('skygen/') else root / 'skygen-seed-0' / name
+                  src = root / ff / name if not name.startswith('skygen/') else root / 'skygen-nuget' / name
                   if not src.is_file():
                       print(f'| {ff} | {name} | missing | | no |'); continue
                   data = src.read_bytes(); got = hashlib.sha256(data).hexdigest()
@@ -357,8 +376,8 @@ jobs:
                   lines.append(f'{got}  {name}')
                   print(f'| {ff} | {name} | {len(data)} ({size}) | `{got[:16]}` | {"yes" if got == sha and len(data) == size else "no"} |')
               (out / 'SHA256SUMS').write_text('\n'.join(lines) + '\n')
-          print('\n### skygen outputs per hash seed\n')
-          for d in sorted(root.glob('skygen-seed-*')):
+          print('\n### skygen outputs per Python distribution\n')
+          for d in sorted(root.glob('skygen-*')):
               for name in ('skygen/skygen.exe', 'skygen/_internal/base_library.zip'):
                   f = d / name
                   if f.is_file():

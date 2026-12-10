@@ -17,6 +17,18 @@ bool sst_world_boss_stage(const char *stage);
 bool sst_world_trial_stage(const char *stage);
 bool sst_world_enemy_profile(uint16_t profile);
 bool sst_world_same_area(const SstScene *a, const SstScene *b);
+// Verified SSHD 1.0.0 title backgrounds (F000 room 0, layer/entrance 28/48 or 26/55). They host a
+// real dPlayer while FileMgr may still hold the previously loaded save; sst_game_read_local rejects them.
+bool sst_world_title_scene(const SstScene *s);
+// Scene-flag sampling restarts for a new player instance, stage or layer. A room change inside
+// one stage keeps that stage's flag table, so a switch set during the room change stays visible.
+bool sst_world_scene_reprime(const SstScene *before, uint32_t before_load, const SstScene *now, uint32_t now_load);
+// Save-file epoch. The title screen latches it; the first ready non-title frame releases it.
+// Retained per-file proof (held songs/sword, deferred shop/pouch receipts, the pre-sync backup)
+// must be dropped on both edges and must not be observed while latched.
+typedef struct { bool latched; } SstFileEpoch;
+typedef enum { SST_FILE_KEEP, SST_FILE_TITLE, SST_FILE_RELEASED } SstFileEvent;
+SstFileEvent sst_world_file_epoch(SstFileEpoch *e, bool title, bool gameplay_ready);
 typedef enum {
     SST_CATCHUP_READY, SST_CATCHUP_UNAVAILABLE, SST_CATCHUP_OTHER_TEAM,
     SST_CATCHUP_NO_AREA, SST_CATCHUP_BOSS, SST_CATCHUP_STALE,

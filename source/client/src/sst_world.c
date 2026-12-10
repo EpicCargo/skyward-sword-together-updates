@@ -75,6 +75,21 @@ bool sst_world_enemy_profile(uint16_t p) {
 bool sst_world_same_area(const SstScene *a, const SstScene *b) {
     return !strcmp(a->stage, b->stage) && a->room == b->room && a->layer == b->layer;
 }
+bool sst_world_title_scene(const SstScene *s) {
+    return s && !strcmp(s->stage, "F000") && s->room == 0 &&
+        ((s->layer == 28 && s->entrance == 48) || (s->layer == 26 && s->entrance == 55));
+}
+bool sst_world_scene_reprime(const SstScene *before, uint32_t before_load, const SstScene *now, uint32_t now_load) {
+    return before_load != now_load || strcmp(before->stage, now->stage) || before->layer != now->layer;
+}
+SstFileEvent sst_world_file_epoch(SstFileEpoch *e, bool title, bool gameplay_ready) {
+    if (title) {
+        if (e->latched) return SST_FILE_KEEP;
+        e->latched = true; return SST_FILE_TITLE;
+    }
+    if (e->latched && gameplay_ready) { e->latched = false; return SST_FILE_RELEASED; }
+    return SST_FILE_KEEP;
+}
 bool sst_world_catchup_request_allowed(const SstPlayer *p, const char *team) {
     if (!p || !team || !p->active || !p->id || strcmp(p->team, team)) return false;
     size_t n = strnlen(p->scene.stage, SST_STR);

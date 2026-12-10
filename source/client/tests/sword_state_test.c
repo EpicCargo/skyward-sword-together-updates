@@ -47,14 +47,16 @@ static void native_predicate_without_hand_learning(void) {
 static void identity_and_range_fences(void) {
     Fixture f;initialize(&f);configure_sword(&f,17);
     expect_state(&f,SST_SWORD_USE_IN_USE,3);
+    // A configured player identity that does not match (dangling/reused pointer during a
+    // reload) publishes no pose at all, so no stale finite pose or active-item read escapes.
     uint64_t wrong=MOCK_PLAYER_VTABLE+8;put(f.actors[0],0,&wrong,8);
-    expect_state(&f,SST_SWORD_USE_UNAVAILABLE,0);
+    zero_local(sst_game_read_local(&f.layout,73));
     SstLocal local=sst_game_read_local(&f.layout,7);
-    assert(sst_game_equipment_flags(&local,3)==SST_EQUIP_SWORD);
+    assert(!local.valid);
     // A deliberately unreachable optional field must NEVER be touched when the
     // vtable mismatches, even when nominal address bounds are not configured.
     f.layout.guest_lo=f.layout.guest_hi=0;f.layout.off_item_being_used=UINT32_MAX;
-    expect_state(&f,SST_SWORD_USE_UNAVAILABLE,0);
+    zero_local(sst_game_read_local(&f.layout,73));
     f.layout.expected_player_vtable=0;expect_state(&f,SST_SWORD_USE_UNAVAILABLE,0);
     initialize(&f);configure_sword(&f,17);
     // The existing pointer fence checks the actor base, so excluding its vtable
@@ -124,9 +126,8 @@ static void fresh_context_and_publisher_immutability(void) {
     assert(fresh.pose.equip_flags==SST_POSE_CONTEXT_SMALL_CARRY);
     assert(sst_game_equipment_flags(&fresh,3)==1);
     uint64_t wrong=MOCK_PLAYER_VTABLE+8;put(f.actors[0],0,&wrong,8);
-    fresh=sst_game_read_render_local(&f.layout,&published,91);
-    assert(fresh.valid && fresh.sword_use==SST_SWORD_USE_UNAVAILABLE);
-    assert(fresh.pose.equip_flags==SST_POSE_CONTEXT_SMALL_CARRY && sst_game_equipment_flags(&fresh,3)==1);
+    // A mismatched player identity yields no render snapshot (and so no carry context) at all.
+    zero_local(sst_game_read_render_local(&f.layout,&published,91));
     assert(!memcmp(&published,&saved,sizeof saved) && sst_game_pose_tick()==clock);
     SstGameLayout inaccessible=f.layout;inaccessible.player_ptr=1;
     environment("1");zero_local(sst_game_read_render_local(&inaccessible,&published,91));

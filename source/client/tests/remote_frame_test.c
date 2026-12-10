@@ -224,10 +224,34 @@ static void latest_source_revokes_delayed_carry(void) {
         assert(!sst_remote_carry_displayed(&scene,source.id,source.presence_generation,&out));
     }
 }
+// Void-out: same scene and presence, no SCENE/PLACE, carry ends and the root lands >400 units away.
+// The native held pointer clears, so the newest source revokes the carry at once and the playout
+// snaps instead of sliding the carrier (or its released object) across the room.
+static void void_out_revokes_carry_and_snaps(void) {
+    status=SST_ONLINE;start();uint64_t frame=1200;SstPose out;
+    player.pose.equip_flags=SST_POSE_CONTEXT_UNSUPPORTED; // big pot/barrel context
+    for(unsigned i=0;i<12;i++){now_ms+=34;observation(0);sst_remote_frame(&scene,frame++);}
+    SstRemote source=one();sst_remote_carry_drawn(&scene,&source,&source.pose);
+    assert(sst_remote_carry_displayed(&scene,source.id,source.presence_generation,&out));
+    player.pose.equip_flags=0;
+    bool landed=false;
+    for(unsigned i=0;i<30;i++) {
+        now_ms+=34;observation(1000);sst_remote_frame(&scene,frame++);source=one();
+        assert(!sst_remote_carry_displayed(&scene,source.id,source.presence_generation,&out));
+        sst_remote_carry_drawn(&scene,&source,&source.pose);
+        assert(!sst_remote_carry_displayed(&scene,source.id,source.presence_generation,&out));
+        float x=source.pose.pos[0];
+        assert(x==0 || x==1000); // never an interpolated slide between the two
+        if(x==1000)landed=true;
+        if(landed)assert(x==1000);
+    }
+    assert(landed);
+}
 int main(void) {
     legacy_capture_free_interval();frame_driven_carrier();identities_and_resets();
     actual_carry_receipts();
     latest_source_revokes_delayed_carry();
+    void_out_revokes_carry_and_snaps();
     puts("remote frame: carrier stays interpolated without labels/body; frame reuse, TTL, source expiry and identities PASS");
     return 0;
 }

@@ -2,6 +2,23 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include "../src/sst_chest.h"
+#include "../src/sst_story_policy.inc"
+
+// docs/story-sync-policy.tsv must not list a reward-reserved ID as shared: those are refused
+// at runtime and travel through personal reward transactions (policy reserved-reward instead).
+static void check_story_policy_truthful(void) {
+    unsigned shared = 0;
+    for (unsigned flag = 0; flag < sizeof story_policy * 8; flag++) {
+        if (!(story_policy[flag / 8] & (1u << (flag % 8)))) continue;
+        shared++;
+        if (sst_chest_quest_reserved(flag) || sst_chest_trial_reserved(flag)) {
+            fprintf(stderr, "story flag %u is shared in the policy TSV but reserved in sst_chest.c\n", flag);
+            assert(0);
+        }
+    }
+    assert(shared > 0);
+}
 
 static SstEnemyEvent sent[64];
 static int count;
@@ -96,7 +113,33 @@ static void check_rejoined_sender(void) {
     assert(!sst_enemies_receive(&held_actors, &hit)); // delayed old stream cannot replace the new one
     assert(held_health(key)==16);
 }
+static void check_file_epoch(void) {
+    SstScene title={.stage="F000",.room=0,.layer=28,.entrance=48}, title2={.stage="F000",.room=0,.layer=26,.entrance=55};
+    SstScene skyloft={.stage="F000",.room=0,.layer=0,.entrance=0}, near={.stage="F000",.room=1,.layer=28,.entrance=48};
+    assert(sst_world_title_scene(&title) && sst_world_title_scene(&title2));
+    assert(!sst_world_title_scene(&skyloft) && !sst_world_title_scene(&near) && !sst_world_title_scene(NULL));
+    title2.entrance=48; assert(!sst_world_title_scene(&title2));
+    // File A in play -> title -> file select (still title) -> load B -> ready in B.
+    SstFileEpoch e={0};
+    assert(sst_world_file_epoch(&e,false,true)==SST_FILE_KEEP && !e.latched); // never latched: nothing to release
+    assert(sst_world_file_epoch(&e,true,false)==SST_FILE_TITLE && e.latched);  // clear A's proof once
+    assert(sst_world_file_epoch(&e,true,true)==SST_FILE_KEEP && e.latched);    // title Link is not gameplay
+    assert(sst_world_file_epoch(&e,false,false)==SST_FILE_KEEP && e.latched);  // loading B: FileMgr may be stale
+    assert(sst_world_file_epoch(&e,false,true)==SST_FILE_RELEASED && !e.latched); // clear again, observe B
+    assert(sst_world_file_epoch(&e,false,true)==SST_FILE_KEEP);
+    // Ordinary loads (shop exit, stage change) never pass through title and keep held proof.
+    // Scene sampling: room-only changes keep the primed sample; stage/layer/instance restart it.
+    SstScene a={.stage="D100",.room=1,.layer=0}, b=a; b.room=2;
+    assert(!sst_world_scene_reprime(&a,7,&b,7));
+    b.entrance=3; assert(!sst_world_scene_reprime(&a,7,&b,7));
+    assert(sst_world_scene_reprime(&a,7,&b,8));
+    b=a; b.layer=1; assert(sst_world_scene_reprime(&a,7,&b,7));
+    b=a; memcpy(b.stage,"D101",5); assert(sst_world_scene_reprime(&a,7,&b,7));
+    SstScene none={0}; assert(sst_world_scene_reprime(&none,0,&a,7)); // first sample
+}
 int main(void) {
+    check_file_epoch();
+    check_story_policy_truthful();
     check_inbox();
     check_rejoined_sender();
     // Song ownership is set-only progress; it must not widen unreviewed chest rewards.

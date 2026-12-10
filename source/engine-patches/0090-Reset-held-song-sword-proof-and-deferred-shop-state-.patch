@@ -1,0 +1,164 @@
+From d6fa6d62a9171a2e58b5865fd392f2d980f85607 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Thu, 10 Dec 2026 15:38:33 -0500
+Subject: [PATCH] Reset held song/sword proof and deferred shop state on the
+ title screen; keep scene sample across room-only changes
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/hle/sst_world.c | 60 +++++++++++++++++++++++++++++++++++------
+ 1 file changed, 52 insertions(+), 8 deletions(-)
+
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index a282616..915f5d6 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -104,7 +104,10 @@ static bool debug_enemy_hold;
+ static uint16_t debug_enemy_hold_id, debug_enemy_hold_hp;
+ static unsigned held_sword_tier;
+ static uint8_t held_songs;
++static SstFileEpoch file_epoch;
++static uint32_t file_title_player; // title-screen dPlayer instance; release needs a different one
+ static uint16_t scene_before[26][8];
++static unsigned scene_primed_table;
+ static SstRecovery recovery;
+ static uint16_t recovery_peer;
+ static uint64_t recovery_since, recovery_refreshed;
+@@ -324,6 +327,8 @@ static void tables(uint64_t fm, bool apply, bool boss, bool announce) {
+     if (!ptr(sm, 0x50)) { scene_primed = false; return; }
+     unsigned si = r16(sm + 0x4a); uint64_t sr = r64(sm + 8);
+     if (si >= 26 || !ptr(sr, 16)) { scene_primed = false; return; }
++    // Room changes keep the primed sample; a different live table must still start over.
++    if (si != scene_primed_table) scene_primed = false;
+     if(!boss && (!history_loaded || announce || history_announce_pending))history_load(fm,si,sr);
+     if(!boss && history_loaded && !history_disabled)sst_scene_history_prune(&scene_history,&world);
+     for (unsigned t = 0; t < 26; t++) for (unsigned w = 0; w < 8; w++) {
+@@ -351,7 +356,7 @@ static void tables(uint64_t fm, bool apply, bool boss, bool announce) {
+         }
+         scene_before[t][w] = r16(sa) | (t == si ? r16(sr + w * 2) : 0);
+     }
+-    scene_primed = true;
++    scene_primed = true; scene_primed_table = si;
+     if(!boss && history_loaded && !history_disabled && scene_history.dirty && sst_now_ms()>=history_retry_at) {
+         if(sst_scene_history_save(&scene_history,history_path)) {
+             history_retry_at=0;
+@@ -2509,15 +2514,50 @@ static void enemy_anim(Cpu *c, const SstLocal *l, uint32_t load, uint64_t now) {
+     }
+ }
+ 
++// Per-save-file proof must not outlive the file it was observed in. The native title screen is the
++// verified boundary between files; FileMgr may still hold the previous file there, so observation
++// stays off until a ready non-title player exists again. Returns true while observation is held.
++static void file_epoch_reset(void) {
++    held_songs = 0; held_sword_tier = 0;
++    memset(deferred_shop_counts, 0, sizeof deferred_shop_counts); deferred_shop_flags = 0;
++    deferred_pouch_flags = 0;
++    backed_up = false; scene_primed = false;
++    loaded_player = 0; memset(&loaded_scene, 0, sizeof loaded_scene);
++}
++static bool file_epoch_tick(void) {
++    const SstGameLayout *g = &SST_LAYOUT_SSHD_100;
++    SstScene s = {0};
++    memcpy(s.stage, (const void *)(uintptr_t)g->stage_name, 8);
++    s.room = (uint8_t)r8(g->room); s.layer = r8(g->layer); s.entrance = r8(g->entrance);
++    bool title = sst_world_title_scene(&s), ready = false;
++    uint64_t pl = r64(PLAYER);
++    if (title && !file_epoch.latched) file_title_player = 0;
++    if (title && ptr(pl, 0x470)) file_title_player = r32(pl + 8);
++    if (!title && file_epoch.latched) {
++        SstLocal l = sst_game_read_local(g, 0);
++        // The title background's own Link may outlive the stage switch; only B's new player counts.
++        ready = l.valid && l.pose.max_health && ptr(r64(FILE_MGR), 52488) && ptr(pl, 0x470) &&
++                r16(pl + 0x10) == 0xc8 && r8(pl + 0x12) == 1 && r32(pl + 8) != file_title_player &&
++                reloader_idle();
++    }
++    SstFileEvent ev = sst_world_file_epoch(&file_epoch, title, ready);
++    if (ev != SST_FILE_KEEP) {
++        file_epoch_reset();
++        LOG("[sst-world] save-file epoch %s: per-file proof cleared, backup re-armed\n",
++            ev == SST_FILE_TITLE ? "title latched" : "released in gameplay");
++    }
++    return file_epoch.latched;
++}
+ void sst_world_game_tick(Cpu *c) {
+     if (in_tick || pthread_mutex_trylock(&tick_mu)) return;
+     in_tick = true; uint64_t now = sst_now_ms(); double perf_t0 = perf_us();
+     recovery_test_input();
+     pickup_debug_test_input(c);
++    bool file_hold = file_epoch_tick();
+     // Fault injection is confined to isolated debug-data runs and the local test mailbox.
+     // Align it before observation: native frame writeback can otherwise erase an external
+     // saved-only injection before the input hook gets a chance to see it.
+-    if (debug_shop_fault && !strcmp(loaded_scene.stage, "F002r")) {
++    if (debug_shop_fault && !file_hold && !strcmp(loaded_scene.stage, "F002r")) {
+         uint64_t fm = r64(FILE_MGR); ShopCounter proof, other;
+         Flags f = flags(STORY_MGR, 1202, 128); uint64_t word; uint16_t mask;
+         if (ptr(fm, 0xcd08) && shop_counter(fm, 707, &proof) && shop_counter(fm, 708, &other) &&
+@@ -2531,7 +2571,7 @@ void sst_world_game_tick(Cpu *c) {
+             debug_shop_fault = false;
+         }
+     }
+-    if (debug_bug_fault && !strcmp(loaded_scene.stage, "F002r")) {
++    if (debug_bug_fault && !file_hold && !strcmp(loaded_scene.stage, "F002r")) {
+         uint64_t fm = r64(FILE_MGR); ShopItemReceipt receipt;
+         if (ptr(fm, 0xcd08) && shop_item_receipt(fm, &receipt) && normal_inventory(fm)) {
+             uint64_t setter = r64(r64(receipt.items.mgr) + 0x48);
+@@ -2540,7 +2580,7 @@ void sst_world_game_tick(Cpu *c) {
+             debug_bug_fault = false;
+         }
+     }
+-    {
++    if (!file_hold) {
+         uint64_t fm=r64(FILE_MGR); SwordState s;
+         if(ptr(fm,0xcd08) && sword_state(fm,&s)) {
+             if(debug_sword_fault) {
+@@ -2556,7 +2596,7 @@ void sst_world_game_tick(Cpu *c) {
+     }
+     // Observe deferred proof on every input frame, even between the 30Hz mutation ticks.
+     // This only updates the pending receipt cache; native inventory still waits for safety.
+-    if (pouch_shop_active()) {
++    if (!file_hold && pouch_shop_active()) {
+         uint64_t fm = r64(FILE_MGR);
+         if (ptr(fm, 0xcd08) && normal_inventory(fm)) for (uint16_t item = 116; item <= 136; item++) {
+             FirstPouchReceipt receipt;
+@@ -2569,7 +2609,7 @@ void sst_world_game_tick(Cpu *c) {
+         }
+         debug_shield_fault = debug_ammo_fault = false;
+     }
+-    if (!strcmp(loaded_scene.stage, "F002r")) {
++    if (!file_hold && !strcmp(loaded_scene.stage, "F002r")) {
+         uint64_t fm = r64(FILE_MGR);
+         if (ptr(fm, 0xcd08)) {
+             ShopCounter counter; QuestReceipt receipt;
+@@ -2598,7 +2638,7 @@ void sst_world_game_tick(Cpu *c) {
+     SstLocal l = sst_game_read_local(&SST_LAYOUT_SSHD_100, 0);
+     uint64_t fm = r64(FILE_MGR), pl = r64(PLAYER);
+     if (!l.valid || !l.pose.max_health || !ptr(fm, 52488) || !ptr(pl, 0x470) ||
+-        r16(pl + 0x10) != 0xc8 || r8(pl + 0x12) != 1 || now < paused_until) {
++        r16(pl + 0x10) != 0xc8 || r8(pl + 0x12) != 1 || now < paused_until || file_hold) {
+         prop_tick((SstLocal){0}, 0, false, false);
+         pickup_tick(c,(SstLocal){0},0,false);
+         sst_world_rewards_set((SstRewardStatus){.pause = SST_REWARDS_LOADING});
+@@ -2626,7 +2666,10 @@ void sst_world_game_tick(Cpu *c) {
+     prop_tick(l, load, !boss && !trial && !event && !paused, !boss && !trial && (event || paused));
+     if (load != loaded_player || !sst_world_same_area(&loaded_scene, &l.scene)) {
+         debug_enemy_delay=debug_enemy_zero=debug_enemy_hold=false;
+-        loaded_player = load; loaded_scene = l.scene; scene_primed = false;
++        // A room-only change keeps the per-stage scene sample; unpriming here dropped switches set
++        // in the same tick (tables() would see no rise and overwrite scene_before).
++        if (sst_world_scene_reprime(&loaded_scene, loaded_player, &l.scene, load)) scene_primed = false;
++        loaded_player = load; loaded_scene = l.scene;
+         // Let the render thread publish SCENE before requesting area-scoped enemy snapshots.
+         area_request_at = now + 250;
+     }
+@@ -2726,6 +2769,7 @@ RT_ON_RESET(sst_world_bridge_reset) {
+     memset(deferred_shop_counts, 0, sizeof deferred_shop_counts); deferred_shop_flags = 0; debug_shop_fault = debug_bug_fault = false;
+     deferred_pouch_flags = 0; debug_shield_fault = debug_ammo_fault = false;
+     held_sword_tier=0;debug_sword_fault=false;held_songs=0;
++    memset(&file_epoch, 0, sizeof file_epoch); file_title_player = 0; scene_primed_table = 0;
+     debug_enemy_delay=false;debug_enemy_id=0;
+     debug_enemy_zero=false;debug_enemy_zero_id=0;
+     debug_enemy_hold=false;debug_enemy_hold_id=debug_enemy_hold_hp=0;
+-- 
+2.43.0
+

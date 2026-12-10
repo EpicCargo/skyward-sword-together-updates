@@ -87,7 +87,9 @@ static unsigned health_capacity(const SstGameLayout *l, uint64_t fm, unsigned ba
 // The primary gait keeps playing, so that gait alone is not a full pose identity.
 static uint8_t native_pose_context(const SstGameLayout *l,uint64_t player) {
     if(!l->off_carried_actor)return 0;
-    if(!pointer_fits(l,player,l->off_carried_actor,8))return SST_POSE_CONTEXT_UNSUPPORTED;
+    // An unreadable held field is no evidence of a carry: peers treat any nonzero context as a
+    // carry (big pots/barrels are UNSUPPORTED), so never let a layout mismatch draw one.
+    if(!pointer_fits(l,player,l->off_carried_actor,8))return 0;
     uint64_t carried;memcpy(&carried,(void *)(uintptr_t)(player+l->off_carried_actor),8);
     if(!carried)return 0;
     if(!l->off_anim_ids || !l->off_anim_tracks || !l->anim_track_stride || !l->off_anim_frame || !l->off_anim_length)
@@ -184,6 +186,15 @@ SstLocal sst_game_read_local(const SstGameLayout *l, uint32_t tick) {
     uint64_t pl;
     memcpy(&pl, (const void *)(uintptr_t)l->player_ptr, 8);
     if (!pointer_fits(l, pl, l->off_pos, 12) || !pointer_fits(l, pl, l->off_rot, 6)) return out;
+    // Same pinned dPlayer identity the sword/probe readers require: a dangling pointer whose block
+    // was reused (or whose vptr was rewound by teardown) publishes nothing. Freed but untouched
+    // bytes can still pass; this narrows, not closes, the reload window.
+    if (l->expected_player_vtable) {
+        uint64_t vtable;
+        if (!pointer_fits(l, pl, 0, 8)) return out;
+        memcpy(&vtable, (const void *)(uintptr_t)pl, 8);
+        if (vtable != l->expected_player_vtable) return out;
+    }
     memcpy(out.pose.pos, (const void *)(uintptr_t)(pl + l->off_pos), 12);
     memcpy(out.pose.rot, (const void *)(uintptr_t)(pl + l->off_rot), 6);
     for (int i = 0; i < 3; i++)
