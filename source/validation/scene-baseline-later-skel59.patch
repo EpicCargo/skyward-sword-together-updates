@@ -1,5 +1,5 @@
 diff --git a/sst_net.c b/sst_net.c
-index de27398..3de972c 100644
+index de27398..4f523be 100644
 --- a/sst_net.c
 +++ b/sst_net.c
 @@ -2,11 +2,13 @@
@@ -53,15 +53,23 @@ index de27398..3de972c 100644
  static uint64_t prop_rate_at;
  static unsigned prop_carries, prop_places;
  #define PICKUP_QUEUE 256
-@@ -95,6 +104,7 @@ static unsigned udp_probes_sent, udp_probes_acked;
+@@ -94,7 +103,15 @@ static unsigned connect_timeout_ms = 5000, handshake_timeout_ms = 10000;
+ static unsigned udp_probes_sent, udp_probes_acked;
  static bool udp_probe_acked[4];
  static unsigned enemy_rx_n, motion_rx_n;
++// Sticky enemy-motion ownership: whoever's motion this client most recently sent or accepted
++// in its area (see SST_MOTION_INCUMBENT_MS). Guarded by mu.
++static uint16_t motion_incumbent; static uint64_t motion_incumbent_at; static SstScene motion_incumbent_scene;
++static void note_motion_incumbent(uint16_t id, const SstScene *scene, uint64_t now) {
++    if (!id || !scene) return;
++    motion_incumbent = id; motion_incumbent_at = now; motion_incumbent_scene = *scene;
++}
  static uint64_t enemy_rx_at, motion_rx_at;
 +static bool rejected_retry; // transient host rejection: end this connection, keep retrying
  
  // send buffer: written by any thread, drained by the network thread
  static uint8_t *sendbuf;
-@@ -158,9 +168,9 @@ static void getstr(Rd *r, char *out, size_t cap) {
+@@ -158,9 +175,9 @@ static void getstr(Rd *r, char *out, size_t cap) {
  }
  
  // Queue a frame for the network thread. Caller holds mu.
@@ -74,7 +82,7 @@ index de27398..3de972c 100644
      if (need > send_cap) {
          size_t capacity=need*2;
          uint8_t *next=realloc(sendbuf,capacity);
-@@ -173,13 +183,16 @@ static bool queue_frame(uint8_t type, const Buf *body) {
+@@ -173,13 +190,16 @@ static bool queue_frame(uint8_t type, const Buf *body) {
          }
          send_cap=capacity;sendbuf=next;
      }
@@ -93,7 +101,7 @@ index de27398..3de972c 100644
  
  static void udp_clear_live(void) {
      memset(udp_out,0,sizeof udp_out); udp_out_n=0; udp_cursor=0;
-@@ -249,10 +262,16 @@ static void udp_tick(uint64_t now) {
+@@ -249,10 +269,16 @@ static void udp_tick(uint64_t now) {
              if (!udp_active || !udp_scene) {
                  Buf b={0}; memcpy(b.b,live->body,live->n); b.n=live->n;
                  if (send_len<64*1024) { queue_frame(live->type,&b); sent=true; }
@@ -111,7 +119,7 @@ index de27398..3de972c 100644
              }
              if (sent) {
                  if (live->type==T_MOTION) udp_cursor=(slot+1)%(SST_ENEMIES+1);
-@@ -335,13 +354,30 @@ static SstPlayer *player(uint16_t id, bool create) {
+@@ -335,13 +361,30 @@ static SstPlayer *player(uint16_t id, bool create) {
      return NULL;
  }
  
@@ -143,7 +151,7 @@ index de27398..3de972c 100644
  }
  static void forget_pickups(uint16_t from) {
      if (!from) { pickup_n = 0; return; }
-@@ -380,6 +416,15 @@ static bool prop_source_current(const SstProp *prop, uint64_t now) {
+@@ -380,6 +423,15 @@ static bool prop_source_current(const SstProp *prop, uint64_t now) {
          sst_world_same_area(&source->scene, &prop->scene) && sst_world_same_area(&my_scene, &prop->scene) &&
          !sst_world_boss_stage(prop->scene.stage);
  }
@@ -159,7 +167,7 @@ index de27398..3de972c 100644
  
  static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
      Rd r = {body, n, 0, false};
-@@ -401,7 +446,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
+@@ -401,7 +453,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
              sst_debug_log(SST_DBG_NET,"invalid co-op welcome rejected");break;
          }
          my_id = get16(&r);
@@ -168,7 +176,7 @@ index de27398..3de972c 100644
          forget_props(0); prop_rate_at = 0; prop_carries = prop_places = 0;
          forget_pickups(0);
          int count = get8(&r);
-@@ -414,6 +459,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
+@@ -414,6 +466,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
              getstr(&r, p->scene.stage, sizeof p->scene.stage);
              p->scene.room = get8(&r);
          }
@@ -176,7 +184,7 @@ index de27398..3de972c 100644
          atomic_fetch_add(&generation, 1);
          status = SST_ONLINE;
          last_error[0] = 0;
-@@ -467,7 +513,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
+@@ -467,7 +520,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
              // counter may restart; neither the old pose nor its interpolation history survives.
              uint16_t id = p->id;
              forget_props(id);
@@ -185,7 +193,7 @@ index de27398..3de972c 100644
              sst_debug_log(SST_DBG_PLAYER,"player %u joined",id);sst_debug_enemies_clear();
          }
          break;
-@@ -476,7 +522,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
+@@ -476,7 +529,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
          uint16_t id=get16(&r);
          if(r.bad || r.o!=n || !id || id==my_id)break;
          SstPlayer *p = player(id, false);
@@ -194,7 +202,7 @@ index de27398..3de972c 100644
              sst_debug_log(SST_DBG_PLAYER,"player %u left",p->id);sst_debug_enemies_clear(); }
          break;
      }
-@@ -484,8 +530,12 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
+@@ -484,8 +537,12 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
          char reason[sizeof last_error]={0};getstr(&r,reason,sizeof reason);
          if(r.bad || r.o!=n)break;
          memcpy(last_error,reason,sizeof last_error);
@@ -208,7 +216,7 @@ index de27398..3de972c 100644
          break;
      }
      case T_SCENE: {
-@@ -517,6 +567,12 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
+@@ -517,6 +574,12 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
          }
          break;
      }
@@ -221,7 +229,15 @@ index de27398..3de972c 100644
      case T_FLAG: {
          uint16_t from = get16(&r);
          Flag f = {.from = from};
-@@ -589,6 +645,28 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
+@@ -575,6 +638,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
+         m.received_ms = sst_now_ms();
+         if (r.bad || r.o != n || !sst_motion_valid(&m)) break;
+         motion_rx_n++;motion_rx_at=m.received_ms;sst_debug_enemy_motion(&m);
++        note_motion_incumbent(m.from, &m.scene, m.received_ms);
+         int slot = motion_n;
+         for (int i = 0; i < motion_n; i++)
+             if (in_motion[i].from == m.from && in_motion[i].key == m.key &&
+@@ -589,6 +653,28 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
          }
          break;
      }
@@ -250,7 +266,7 @@ index de27398..3de972c 100644
      case T_PROP:
      case T_PROPS_ALL: {
          if (n < 2 || n > SST_PROP_WIRE_MAX + 2) break;
-@@ -612,6 +690,35 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
+@@ -612,6 +698,35 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
          }
          break;
      }
@@ -286,7 +302,7 @@ index de27398..3de972c 100644
      case T_PICKUP: {
          SstPickupCommit commit;
          if (!sst_pickup_commit_decode(body, n, &commit)) break;
-@@ -705,14 +812,14 @@ static void udp_read(void) {
+@@ -705,14 +820,14 @@ static void udp_read(void) {
                  if (getenv("SST_TRACE")) fprintf(stderr,"[sst] Movement transport: UDP\n");
              }
              Buf confirm={0}; put32(&confirm,nonce); queue_frame(SST_UDP_READY,&confirm); udp_received++;
@@ -307,7 +323,7 @@ index de27398..3de972c 100644
          }
          if (deliver) {
              // Reuse the bounded parsers with their normal source-ID prefix.
-@@ -744,6 +851,7 @@ static void run_connection(SstSocket fd) {
+@@ -744,6 +859,7 @@ static void run_connection(SstSocket fd) {
          }
      }
      ping_pending = have_rtt = false; packet_at = 0; round_trip_ms = 0;
@@ -315,7 +331,7 @@ index de27398..3de972c 100644
      recovery_needed = false; recovery_at = 0; queue_recoveries = 0;
      forget_props(0); prop_rate_at = 0; prop_carries = prop_places = 0;
      forget_pickups(0);
-@@ -797,7 +905,7 @@ static void run_connection(SstSocket fd) {
+@@ -797,7 +913,7 @@ static void run_connection(SstSocket fd) {
          }
          if ((pf.revents & POLLIN) && rlen < sizeof rbuf) {
              ptrdiff_t got = sst_socket_recv(fd, rbuf + rlen, sizeof rbuf - rlen);
@@ -324,7 +340,7 @@ index de27398..3de972c 100644
              if (got < 0) { if (errno == EAGAIN || errno == EINTR) continue; set_error(SST_FAIL_CLOSED,"recv: %s", strerror(errno)); break; }
              rlen += (size_t)got;
              last_rx = sst_now_ms();
-@@ -820,7 +928,7 @@ static void run_connection(SstSocket fd) {
+@@ -820,7 +936,7 @@ static void run_connection(SstSocket fd) {
              }
              memmove(rbuf, rbuf + off, rlen - off);
              rlen -= off;
@@ -333,18 +349,18 @@ index de27398..3de972c 100644
          }
      }
  out:
-@@ -828,8 +936,8 @@ out:
+@@ -828,8 +944,8 @@ out:
      sock = SST_INVALID_SOCKET;
      if (udp_sock!=SST_INVALID_SOCKET) sst_socket_close(udp_sock);
      udp_sock=SST_INVALID_SOCKET; udp_active=udp_offered=false; udp_clear_live();
 -    memset(players, 0, sizeof players);
 -    in_n = enemy_n = motion_n = chest_n = prop_n = 0; world_request = false;
 +    memset(players, 0, sizeof players); sst_rig_remote_reset(); publish_players(); // no LEAVE follows for these players
-+    in_n = enemy_n = motion_n = anim_n = chest_n = prop_n = prop_event_n = 0; world_request = false;
++    in_n = enemy_n = motion_n = anim_n = chest_n = prop_n = prop_event_n = 0; motion_incumbent_at = 0; world_request = false;
      forget_pickups(0);
      refresh_active = refresh_done = 0;
      memset(in_flag_slots, 0, sizeof in_flag_slots); recovery_needed = false;
-@@ -846,8 +954,12 @@ static void *net_main(void *arg) {
+@@ -846,8 +962,12 @@ static void *net_main(void *arg) {
          SstSocket fd = dial();
          if (fd != SST_INVALID_SOCKET) {
              uint64_t t0 = sst_now_ms();
@@ -358,12 +374,12 @@ index de27398..3de972c 100644
          }
          if(!running)break;
          pthread_mutex_lock(&mu);consecutive_failures++;pthread_mutex_unlock(&mu);
-@@ -899,11 +1011,11 @@ void sst_net_start(const SstConfig *c) {
+@@ -899,11 +1019,11 @@ void sst_net_start(const SstConfig *c) {
      out_n = in_n = 0;
      memset(out_flag_slots, 0, sizeof out_flag_slots); memset(in_flag_slots, 0, sizeof in_flag_slots);
      recovery_needed = false; recovery_at = 0; queue_recoveries = 0;
 -    enemy_n = motion_n = chest_n = prop_n = 0; world_request = false;
-+    enemy_n = motion_n = anim_n = chest_n = prop_n = prop_event_n = 0; world_request = false;
++    enemy_n = motion_n = anim_n = chest_n = prop_n = prop_event_n = 0; motion_incumbent_at = 0; world_request = false;
      forget_pickups(0);
      prop_rate_at = 0; prop_carries = prop_places = 0;
      refresh_active = refresh_done = 0;
@@ -372,7 +388,7 @@ index de27398..3de972c 100644
      failure=SST_FAIL_NONE;attempts=consecutive_failures=handshakes=0;retry_at=handshake_at=0;
      connect_timeout_ms=env_ms("SST_CONNECT_TIMEOUT_MS",5000);
      handshake_timeout_ms=env_ms("SST_HANDSHAKE_TIMEOUT_MS",10000);
-@@ -1011,10 +1123,26 @@ void sst_net_send_pose(const SstPose *p) {
+@@ -1011,10 +1131,26 @@ void sst_net_send_pose(const SstPose *p) {
      if (sock != SST_INVALID_SOCKET && status == SST_ONLINE &&
          ((udp_active && udp_scene) || send_len < 64 * 1024)) {
          Buf b = {.n = 0}; put_pose(&b, p); queue_live(T_POSE, &b,0);
@@ -399,7 +415,15 @@ index de27398..3de972c 100644
  void sst_net_send_flag(uint8_t kind, uint16_t index, uint8_t value) {
      pthread_mutex_lock(&mu);
      if (sock != SST_INVALID_SOCKET && status == SST_ONLINE) {
-@@ -1117,6 +1245,23 @@ void sst_net_poll_motion(SstMotionFn fn, void *user) {
+@@ -1107,6 +1243,7 @@ void sst_net_send_motion(const SstEnemyMotion *m) {
+         for (int i = 0; i < 3; i++) put16(&b, (uint16_t)m->rot[i]);
+         for (int i = 0; i < 3; i++) putf(&b, m->velocity[i]);
+         queue_live(T_MOTION, &b,m->key);
++        note_motion_incumbent(my_id, &m->scene, sst_now_ms());
+     }
+     pthread_mutex_unlock(&mu);
+ }
+@@ -1117,6 +1254,23 @@ void sst_net_poll_motion(SstMotionFn fn, void *user) {
      pthread_mutex_unlock(&mu);
      if (fn) for (int i = 0; i < n; i++) fn(&batch[i], user);
  }
@@ -423,7 +447,7 @@ index de27398..3de972c 100644
  void sst_net_send_prop(const SstProp *prop) {
      if (!sst_prop_valid(prop)) return;
      pthread_mutex_lock(&mu);
-@@ -1148,6 +1293,41 @@ void sst_net_poll_props(SstPropFn fn, void *user) {
+@@ -1148,6 +1302,41 @@ void sst_net_poll_props(SstPropFn fn, void *user) {
      pthread_mutex_unlock(&mu);
      if (fn) for (int i = 0; i < count; i++) fn(&batch[i], user);
  }
@@ -465,7 +489,7 @@ index de27398..3de972c 100644
  bool sst_net_send_pickup(const SstPickup *pickup) {
      if (!sst_pickup_valid(pickup)) return false;
      bool queued = false;
-@@ -1187,9 +1367,28 @@ void sst_net_poll_chests(SstChestFn fn, void *user) {
+@@ -1187,9 +1376,31 @@ void sst_net_poll_chests(SstChestFn fn, void *user) {
      if (fn) for (int i = 0; i < n; i++) fn(&batch[i], user);
  }
  uint16_t sst_net_motion_owner(const SstScene *scene, bool eligible) {
@@ -475,9 +499,12 @@ index de27398..3de972c 100644
 +    eligible = eligible && sst_motion_enabled() && !(sst_world_pose_flags() & 0xc0);
      pthread_mutex_lock(&mu);
 +    uint64_t now_ms = sst_now_ms();
++    uint16_t incumbent = scene && motion_incumbent_at && motion_incumbent_at <= now_ms + SST_MOTION_FUTURE_MS &&
++        (motion_incumbent_at > now_ms || now_ms - motion_incumbent_at <= SST_MOTION_INCUMBENT_MS) &&
++        sst_world_same_area(&motion_incumbent_scene, scene) ? motion_incumbent : 0;
      uint16_t owner = status == SST_ONLINE ?
 -        sst_motion_owner(my_id, eligible, scene, cfg.team, players, SST_MAX_PLAYERS, sst_now_ms()) : 0;
-+        sst_motion_owner(my_id, eligible, scene, cfg.team, players, SST_MAX_PLAYERS, now_ms) : 0;
++        sst_motion_owner_sticky(my_id, eligible, scene, cfg.team, players, SST_MAX_PLAYERS, now_ms, incumbent) : 0;
 +    static uint64_t traced;
 +    if (getenv("SST_TRACE") && now_ms - traced >= 2000) {
 +        traced = now_ms;
