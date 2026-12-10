@@ -137,15 +137,20 @@ u32 sequence         (per actor; a respawn restarts it)
 u16 profile          (regular enemy; must equal key bits 16..31)
 u32 state            (state reference, 0 = unknown)
 u8  state_serial     (advances on each owner state change)
-u32 clip             (clip reference, 0 = unknown; then frame/length/speed are 0)
+u32 clip             (clip reference, 0 = unknown; then frame/length/speed/rate are 0)
 u8  clip_serial      (advances on each clip change, mode change or one-shot restart)
 u8  mode             (native play mode 0..4)
 f32 frame            (0 <= frame <= length)
 f32 length           (mEndFrame, 0 < length <= 65536)
 f32 speed            (owner-measured frames per second, |speed| <= 600)
+f32 rate             (owner native AnmObj update rate, 0 = unknown, else 0.25..4)
 ```
 
-The suffix after stage/room/layer is 37 bytes. The whole body is at most 47 bytes, or 49 when
+`speed` is wall-clock playback and drives frame prediction. `rate` is the native per-game-frame
+rate (`GetUpdateRate`, AnmObj +0x2C) and drives rate mirroring; it does not depend on the owner's
+fps. The owner sends 0 for a rate it cannot read or that falls outside 0.25..4.
+
+The suffix after stage/room/layer is 41 bytes. The whole body is at most 51 bytes, or 53 when
 forwarded, far below the 512-byte limit.
 
 **Why a new type instead of trailing MOTION fields:** current hosts call
@@ -175,7 +180,7 @@ over UDP, so state changes arrive in order. Refreshes cover loss.
 
 Owner (`sst_anim_sender_observe`): sends on every state/clip/mode change or one-shot restart, at
 most one extra packet with the first measured rate of a new clip, and an unchanged refresh every
-250 ms. Speed is measured from consecutive native frames (loop-wrap aware, EMA 0.25), so 30/60 Hz
+250 ms. A native rate change on the same clip is sent at once (30 ms minimum gap). Speed is measured from consecutive native frames (loop-wrap aware, EMA 0.25), so 30/60 Hz
 simulation and native `setRate` need no special handling.
 
 Follower (`sst_anim_steer`), per actor per tick, returns a command:
@@ -334,7 +339,7 @@ and clip choice are untouched by this patch.
   (main+0x13d60, slot +0x30). It is off by default: run with `SST_ENEMY_ANIM=1 SST_ENEMY_RATE=1`,
   first with `SST_ENEMY_ANIM_DRYRUN=1`, and grep `[sst-enemy-rate]`. It writes only for matching
   looping clips, when the rates differ by more than 0.02, at most every 500 ms per actor, and backs
-  off for 2 s when native code changes the rate. Live (2026-12-10, Faron Woods): the native call is safe (19140 writes, none skipped or overridden), but the owner's `speed` is wall-clock playback, so a 25 fps owner drives followers to 0.83x (slow motion). Keep it off until the owner sends its native `GetUpdateRate` value.
+  off for 2 s when native code changes the rate. Live (2026-12-10, Faron Woods): the native call is safe (19140 writes, none skipped or overridden), but the target was then the owner's `speed` / 30, which is wall-clock playback, so a 25 fps owner drove followers to 0.83x (slow motion). Fixed: the owner now sends its native `GetUpdateRate` value in the `rate` field and followers copy it directly; `speed` / 30 remains only as the fallback when `rate` is 0 (unknown). Needs a live re-run before turning it on by default.
 - Clip forcing: resolve the CHR0 name (or find the per-actor current-animation name pointer;
   Bokoblin keeps one at +0x1EF0 in Standby) and call slot +0x20.
 - States: identify the HD `sStateMgr_c::changeState` and decide which states are safe to force.

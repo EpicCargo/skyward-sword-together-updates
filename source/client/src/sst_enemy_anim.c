@@ -25,7 +25,8 @@ bool sst_anim_valid(const SstEnemyAnim *a) {
     if (!a || !stage_ok(a->scene.stage) || !sst_world_enemy_profile(a->profile) ||
         (uint16_t)(a->key >> 16) != a->profile || (uint16_t)a->key == 0xffff || a->mode > 4 ||
         !frame_fields_ok(a->clip, a->frame, a->length) || !isfinite(a->speed) ||
-        fabsf(a->speed) > SST_ANIM_MAX_SPEED || (!a->clip && a->speed != 0)) return false;
+        fabsf(a->speed) > SST_ANIM_MAX_SPEED || (!a->clip && a->speed != 0) || !isfinite(a->rate) ||
+        (a->rate != 0 && (!a->clip || a->rate < SST_ANIM_RATE_MIN || a->rate > SST_ANIM_RATE_MAX))) return false;
     return true;
 }
 bool sst_anim_native_valid(const SstAnimNative *n) {
@@ -52,7 +53,7 @@ size_t sst_anim_encode(const SstEnemyAnim *a, uint8_t *out, size_t cap) {
     w32(&p, a->sequence); w16(&p, a->profile);
     w32(&p, a->state); w8(&p, a->state_serial);
     w32(&p, a->clip); w8(&p, a->clip_serial); w8(&p, a->mode);
-    wf(&p, a->frame); wf(&p, a->length); wf(&p, a->speed);
+    wf(&p, a->frame); wf(&p, a->length); wf(&p, a->speed); wf(&p, a->rate);
     return (size_t)(p - out);
 }
 bool sst_anim_decode(const uint8_t *b, size_t n, SstEnemyAnim *out) {
@@ -67,7 +68,7 @@ bool sst_anim_decode(const uint8_t *b, size_t n, SstEnemyAnim *out) {
     a.sequence = r32(p); p += 4; a.profile = r16(p); p += 2;
     a.state = r32(p); p += 4; a.state_serial = *p++;
     a.clip = r32(p); p += 4; a.clip_serial = *p++; a.mode = *p++;
-    a.frame = rf(p); a.length = rf(p + 4); a.speed = rf(p + 8);
+    a.frame = rf(p); a.length = rf(p + 4); a.speed = rf(p + 8); a.rate = rf(p + 12);
     if (!sst_anim_valid(&a)) return false;
     *out = a;
     return true;
@@ -141,6 +142,7 @@ bool sst_anim_sender_observe(SstAnimSender *s, uint64_t key, uint32_t instance, 
     bool state_changed = !a->has_prev || a->prev.state != n.state;
     bool clip_changed = !a->has_prev || a->prev.clip != n.clip || a->prev.mode != n.mode ||
                         (n.clip && restarted(&a->prev, &n));
+    bool rate_changed = a->has_prev && !clip_changed && n.clip && fabsf(n.rate - a->prev.rate) > 1e-4f;
     if (state_changed && a->has_prev) a->state_serial++;
     if (clip_changed) {
         if (a->has_prev) a->clip_serial++;
@@ -157,11 +159,15 @@ bool sst_anim_sender_observe(SstAnimSender *s, uint64_t key, uint32_t instance, 
     bool due = !a->sent_ms || now - a->sent_ms >= SST_ANIM_REFRESH_MS;
     bool speed_ready = a->speed_pending && a->has_speed; // first measured rate of a new clip
     bool recent = a->sent_ms && now - a->sent_ms < SST_ANIM_MIN_GAP_MS;
-    if (!(state_changed || clip_changed || due || (speed_ready && !recent))) return false;
+    if (!(state_changed || clip_changed || due || ((speed_ready || rate_changed) && !recent))) return false;
     SstEnemyAnim m = {.scene = s->scene, .key = key, .sequence = a->sequence + 1, .profile = profile,
                       .state = n.state, .clip = n.clip, .state_serial = a->state_serial,
                       .clip_serial = a->clip_serial, .mode = n.mode};
-    if (n.clip) { m.frame = n.frame; m.length = n.length; m.speed = a->has_speed ? a->speed : 0; }
+    if (n.clip) {
+        m.frame = n.frame; m.length = n.length; m.speed = a->has_speed ? a->speed : 0;
+        // Unreadable or unusual native rates go out as 0 (unknown) instead of invalidating the packet.
+        m.rate = isfinite(n.rate) && n.rate >= SST_ANIM_RATE_MIN && n.rate <= SST_ANIM_RATE_MAX ? n.rate : 0;
+    }
     if (!sst_anim_valid(&m)) return false;
     a->sequence++; a->sent_ms = now ? now : 1;
     if (a->has_speed) a->speed_pending = false;
@@ -362,7 +368,8 @@ bool sst_anim_rate_to_write(SstAnimState *s, uint64_t key, uint32_t instance, co
             return false;
         }
         if (now < a->rate_hold_until_ms) return false;
-        float want = t->speed / SST_ANIM_RATE_FPS;
+        // The owner's native rate is what we mirror; wall-clock speed depends on the owner's fps.
+        float want = t->rate > 0 ? t->rate : t->speed / SST_ANIM_RATE_FPS;
         if (!isfinite(want) || want < SST_ANIM_RATE_MIN || want > SST_ANIM_RATE_MAX) return false;
         if (fabsf(want - native_rate) <= SST_ANIM_RATE_DEADBAND) return false;
         if (a->has_applied_rate && now - a->applied_rate_ms < SST_ANIM_RATE_COOLDOWN_MS) return false;

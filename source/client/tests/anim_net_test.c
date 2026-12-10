@@ -11,7 +11,7 @@ static unsigned delivered;
 static SstEnemyAnim sample(uint32_t sequence, float frame) {
     return (SstEnemyAnim){.scene = area, .key = key, .sequence = sequence, .profile = 0x16d,
                           .state = 0x51, .clip = 0x1000, .state_serial = 1, .clip_serial = 2,
-                          .frame = frame, .length = 60, .speed = 30};
+                          .frame = frame, .length = 60, .speed = 30, .rate = 1.07f};
 }
 static void setup(void) {
     memset(players, 0, sizeof players);
@@ -31,7 +31,7 @@ static void incoming(uint16_t from, const SstEnemyAnim *a) {
 static void consume(const SstEnemyAnim *a, void *user) {
     (void)user;
     delivered++;
-    assert(a->key == key && sst_world_same_area(&a->scene, &area) && a->received_ms);
+    assert(a->key == key && sst_world_same_area(&a->scene, &area) && a->received_ms && a->rate == 1.07f);
     if (a->from == 2) assert(a->presence_generation == 7 && a->sequence == 6 && a->frame == 6);
     else assert(a->from == 3 && a->presence_generation == 6 && a->sequence == 1);
 }
@@ -72,7 +72,9 @@ int main(void) {
     size_t n = sst_anim_encode(&a, expect, sizeof expect);
     uint32_t len; memcpy(&len, sendbuf, 4);
     assert(send_len == n + 5 && len == n + 1 && sendbuf[4] == SST_ANIM_TYPE && !memcmp(sendbuf + 5, expect, n));
-    a.frame = NAN; sst_net_send_anim(&a);
+    a.rate = 0.1f; sst_net_send_anim(&a);
+    assert(send_len == n + 5);                // out-of-range native rate: invalid, never sent
+    a.rate = 1.07f; a.frame = NAN; sst_net_send_anim(&a);
     assert(send_len == n + 5);                // invalid samples are never sent
     status = SST_OFFLINE; a.frame = 3; sst_net_send_anim(&a);
     assert(send_len == n + 5);                // never queued offline

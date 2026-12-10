@@ -179,6 +179,7 @@ typedef struct {
     uint8_t mode;          // native play mode 0..4 (bit0 one-shot clamp, bit1 reverse)
     float frame, length;   // owner frame and clip end frame (0 when clip unknown)
     float speed;           // measured owner frames per second (signed)
+    float rate;            // owner native AnmObj update rate (frames per game frame), 0 = unknown
     uint64_t received_ms; // local receive time; never serialized
     uint32_t presence_generation; // local sender incarnation; never serialized
 } SstEnemyAnim;

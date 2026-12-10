@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 #define SST_ANIM_TYPE 0x35
-#define SST_ANIM_WIRE_SUFFIX 37 // bytes after stage/room/layer
+#define SST_ANIM_WIRE_SUFFIX 41 // bytes after stage/room/layer
 #define SST_ANIM_WIRE_MAX (1 + 7 + 2 + SST_ANIM_WIRE_SUFFIX)
 #define SST_ANIM_MAX_SPEED 600.0f   // frames per second, either direction
 #define SST_ANIM_MAX_FRAME 65536.0f
@@ -42,6 +42,7 @@ typedef struct {
     uint32_t state, clip; // opaque references, 0 = unknown/unreadable
     uint8_t mode;
     float frame, length;
+    float rate; // AnmObj update rate (+0x2C); the sender clamps anything outside 0.25..4 to 0 = unknown
 } SstAnimNative;
 bool sst_anim_native_valid(const SstAnimNative *n);
 
@@ -166,8 +167,10 @@ bool sst_anim_policy_parse(const char *text, SstAnimPolicy *out);
 // written: another action, a different clip/mode/length than native, or a non-finite result.
 // Loops wrap into [0,length), one-shots clamp to [0,length-1] like fanm_c::play.
 bool sst_anim_frame_to_write(const SstAnimCommand *c, const SstAnimNative *native, float *out);
-// Rate mirroring (engine: AnmMdlWrapper::setRate, opt-in SST_ENEMY_RATE=1). The wire speed is
-// frames per second; the native AnmObj rate (+0x2C) is frames per game frame at 30 Hz.
+// Rate mirroring (engine: AnmMdlWrapper::setRate, opt-in SST_ENEMY_RATE=1). The wire carries the
+// owner's native AnmObj rate (+0x2C, frames per game frame); followers copy it directly, so an owner
+// whose game runs below 30 fps does not slow followers down. Only when the owner rate is unknown (0)
+// is the wall-clock speed (frames per second) converted at SST_ANIM_RATE_FPS as a fallback.
 #define SST_ANIM_RATE_FPS 30.0f          // native rate 1.0 == this many frames per second
 #define SST_ANIM_RATE_DEADBAND 0.02f     // |owner rate - native rate| below this: leave it
 #define SST_ANIM_RATE_MIN 0.25f
@@ -176,7 +179,8 @@ bool sst_anim_frame_to_write(const SstAnimCommand *c, const SstAnimNative *nativ
 #define SST_ANIM_RATE_SETTLE_MS 500      // new owner clip: let the owner's speed EMA settle first
 #define SST_ANIM_RATE_HOLD_MS 2000       // native AI changed the rate under us: back off this long
 // Rate for setRate after a KEEP/NUDGE/SET_FRAME command of the same looping clip and mode as native.
-// False when nothing should be written: other action/clip/mode, owner speed <= 0 or out of range,
+// Target: owner native rate when known, else owner speed / SST_ANIM_RATE_FPS.
+// False when nothing should be written: other action/clip/mode, target <= 0 or out of range,
 // within the dead band, settling, cooldown, or backing off because native AI rewrote the rate since our
 // last write (that write is then forgotten, so native AI wins for SST_ANIM_RATE_HOLD_MS).
 // Records the write in the track; call setRate only when it returns true.

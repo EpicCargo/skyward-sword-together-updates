@@ -358,9 +358,11 @@ u64 key, u32 sequence, u16 profile      (as MOTION)
 u32 state, u8 state_serial              (native AI state reference, 0 = unknown)
 u32 clip, u8 clip_serial, u8 mode       (character clip reference, 0 = unknown; native play mode 0..4)
 f32 frame, length, speed                (owner frame, clip end frame, measured frames/second)
+f32 rate                                (owner native AnmObj update rate; 0 = unknown, else 0.25..4)
 ```
 
-The suffix after stage/room/layer is 37 bytes. Ownership, area and team scoping match MOTION. Malformed
+The suffix after stage/room/layer is 41 bytes; host and relay accept that exact length only. With
+clip 0, frame, length, speed and rate must all be 0. Ownership, area and team scoping match MOTION. Malformed
 bodies are ignored, never fatal; the type travels on TCP only and is dropped under backpressure.
 Hosts, relays and clients without support ignore the type, so the protocol number is unchanged
 and mixed versions keep local enemy animation. Field meanings, native sources and the follower

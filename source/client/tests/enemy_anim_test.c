@@ -45,6 +45,11 @@ static void test_codec(void) {
     float f; memcpy(&f, d + 25, 4); CHECK(f == 12.5f);
     memcpy(&f, d + 29, 4); CHECK(f == 60);
     memcpy(&f, d + 33, 4); CHECK(f == 30);
+    memcpy(&f, d + 37, 4); CHECK(f == 0 && b.rate == 0);                  // native rate unknown
+    a.rate = 1.07f; n = sst_anim_encode(&a, buf, sizeof buf);
+    CHECK(sst_anim_decode(buf, n, &b) && b.rate == 1.07f);
+    memcpy(&f, d + 37, 4); CHECK(f == 1.07f);
+    a.rate = 0;
     // Exact length only: truncated or extended bodies are ignored.
     CHECK(!sst_anim_decode(buf, n - 1, &b) && !sst_anim_decode(buf, n + 1, &b) && !sst_anim_decode(buf, 0, &b));
     CHECK(!sst_anim_encode(&a, buf, n - 1));
@@ -72,6 +77,15 @@ static void test_codec(void) {
     v.frame = v.length = v.speed = 0; CHECK(sst_anim_valid(&v));
     v = a; v.state = 0; CHECK(sst_anim_valid(&v));                     // unknown state is allowed
     v = a; v.speed = -45; v.mode = 2; CHECK(sst_anim_valid(&v));       // reversed clips
+    // Native rate: 0 (unknown) or SST_ANIM_RATE_MIN..MAX, and only with a known clip.
+    v = a; v.rate = SST_ANIM_RATE_MIN; CHECK(sst_anim_valid(&v));
+    v = a; v.rate = SST_ANIM_RATE_MAX; CHECK(sst_anim_valid(&v));
+    v = a; v.rate = 0.2f; CHECK(!sst_anim_valid(&v));
+    v = a; v.rate = 4.5f; CHECK(!sst_anim_valid(&v));
+    v = a; v.rate = -1; CHECK(!sst_anim_valid(&v));
+    v = a; v.rate = NAN; CHECK(!sst_anim_valid(&v));
+    v = a; v.rate = INFINITY; CHECK(!sst_anim_valid(&v));
+    v = a; v.clip = 0; v.frame = v.length = v.speed = 0; v.rate = 1; CHECK(!sst_anim_valid(&v));
 }
 
 static void test_predict(void) {
@@ -527,6 +541,74 @@ static void test_rate_playout(void) {
 
 // The bridge pauses the sender on menus/events/ownership loss. A follower keeps the owner's last
 // sample, so the owner's sequence must continue after the pause or every packet is "old".
+// Owner native rate on the wire: sanitized to 0 instead of dropping the packet, and a rate change
+// on the same clip goes out without waiting for the refresh.
+static void test_sender_rate(void) {
+    SstAnimSender tx; sst_anim_sender_begin(&tx, &area, 1);
+    SstAnimNative n = {.state = S_WAIT, .clip = IDLE, .mode = 0, .frame = 0, .length = 60, .rate = 1.07f};
+    SstEnemyAnim m; uint64_t t = 1;
+    CHECK(sst_anim_sender_observe(&tx, KEY, INSTANCE, PROFILE, &n, t, &m) && m.rate == 1.07f);
+    n.frame = 1.07f; t += 33;
+    CHECK(sst_anim_sender_observe(&tx, KEY, INSTANCE, PROFILE, &n, t, &m) && m.rate == 1.07f); // first speed
+    n.frame += 1.07f; t += 33;
+    CHECK(!sst_anim_sender_observe(&tx, KEY, INSTANCE, PROFILE, &n, t, &m));                    // unchanged
+    n.rate = 0.93f; n.frame += 0.93f; t += 33;
+    CHECK(sst_anim_sender_observe(&tx, KEY, INSTANCE, PROFILE, &n, t, &m) && m.rate == 0.93f);  // rate change
+    float bad[] = {0, -1, 0.1f, 5, NAN, INFINITY};
+    for (unsigned i = 0; i < sizeof bad / sizeof *bad; i++) {
+        n.rate = bad[i]; n.frame = fmodf(n.frame + 1, 60); t += SST_ANIM_REFRESH_MS;
+        CHECK(sst_anim_sender_observe(&tx, KEY, INSTANCE, PROFILE, &n, t, &m) && m.rate == 0 && sst_anim_valid(&m));
+    }
+    n.clip = 0; n.frame = n.length = 0; n.rate = 1; t += SST_ANIM_REFRESH_MS;     // unknown clip: no rate
+    CHECK(sst_anim_sender_observe(&tx, KEY, INSTANCE, PROFILE, &n, t, &m) && m.rate == 0 && sst_anim_valid(&m));
+}
+// The live bug: an owner game running at 25 fps measures 25 frames/s for a 1.0-rate loop. With the
+// native rate on the wire the follower mirrors 1.0 (not 0.833); without it the old fallback remains.
+static void test_rate_native(void) {
+    fresh(2, 1000, SST_ANIM_POLICY_FRAMES);
+    SstAnimNative n = {.state = S_WAIT, .clip = IDLE, .mode = 0, .frame = 12.5f, .length = 60};
+    SstAnimCommand c = {.action = SST_ANIM_KEEP, .clip = IDLE, .mode = 0};
+    float r = -1;
+    SstEnemyAnim a = arriving(2, 1, 1000); a.speed = 25; a.rate = 1.0f;
+    CHECK(sst_anim_receive(&follower, &a, 1000));
+    CHECK(!sst_anim_rate_to_write(&follower, KEY, INSTANCE, &c, &n, 0.92f, 1000, &r)); // settling
+    uint64_t t = 1000 + SST_ANIM_RATE_SETTLE_MS;
+    a = arriving(2, 2, t); a.speed = 25; a.rate = 1.0f; CHECK(sst_anim_receive(&follower, &a, t));
+    CHECK(sst_anim_rate_to_write(&follower, KEY, INSTANCE, &c, &n, 0.92f, t, &r) && fabsf(r - 1.0f) < 1e-6f);
+    // A randomized Bokoblin rate (0.9..1.1) is copied exactly, whatever the owner's fps.
+    t += SST_ANIM_RATE_COOLDOWN_MS;
+    a = arriving(2, 3, t); a.speed = 27.5f; a.rate = 1.1f; CHECK(sst_anim_receive(&follower, &a, t));
+    CHECK(sst_anim_rate_to_write(&follower, KEY, INSTANCE, &c, &n, 1.0f, t, &r) && fabsf(r - 1.1f) < 1e-6f);
+    // Owner rate unknown: fall back to wall-clock speed / 30.
+    t += SST_ANIM_RATE_COOLDOWN_MS;
+    a = arriving(2, 4, t); a.speed = 15; a.rate = 0; CHECK(sst_anim_receive(&follower, &a, t));
+    CHECK(sst_anim_rate_to_write(&follower, KEY, INSTANCE, &c, &n, 1.1f, t, &r) && fabsf(r - 0.5f) < 1e-6f);
+}
+// End to end at mismatched frame rates: owner game at 25 Hz with a 1.05 rate, follower at 30 Hz.
+static void test_rate_playout_25fps(void) {
+    FakeAnm owner = {0, 1.05f, 30}, local = {17, 0.92f, 30};
+    SstAnimSender tx; sst_anim_sender_begin(&tx, &area, 1);
+    fresh(2, 0, SST_ANIM_POLICY_FRAMES);
+    unsigned rates = 0;
+    for (uint64_t k = 0, t = 0; t < 10000; t = ++k * 1000 / 30) {
+        fake_play(&local);
+        if (k % 6 != 5) { // 25 of every 30 ticks
+            fake_play(&owner);
+            SstAnimNative on = {.state = S_WAIT, .clip = IDLE, .mode = 0, .frame = owner.frame, .length = owner.end,
+                                .rate = owner.rate};
+            SstEnemyAnim m;
+            if (sst_anim_sender_observe(&tx, KEY, INSTANCE, PROFILE, &on, t, &m)) {
+                m.from = 2; m.presence_generation = 1; m.received_ms = t; sst_anim_receive(&follower, &m, t);
+            }
+        }
+        SstAnimNative ln = {.state = S_WAIT, .clip = IDLE, .mode = 0, .frame = local.frame, .length = local.end};
+        SstAnimCommand c = steer(&ln, t);
+        float r;
+        if (sst_anim_rate_to_write(&follower, KEY, INSTANCE, &c, &ln, local.rate, t, &r)) { local.rate = r; rates++; }
+    }
+    CHECK(rates == 1 && fabsf(local.rate - 1.05f) < 1e-6f && follower.rate_overrides == 0);
+}
+
 static void test_sender_pause(void) {
     SstAnimSender tx; sst_anim_sender_begin(&tx, &area, 1);
     fresh(2, 0, SST_ANIM_POLICY_FRAMES);
@@ -560,6 +642,9 @@ int main(void) {
     test_bridge_playout();
     test_rate();
     test_rate_playout();
+    test_sender_rate();
+    test_rate_native();
+    test_rate_playout_25fps();
     test_codec();
     test_predict();
     test_sender();

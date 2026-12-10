@@ -102,12 +102,12 @@ function skel(n, marker) {
   for (let i = 0; i < n; i++) b[i] = (i * 7 + marker) & 0xff;
   return b;
 }
-function anim({ stage = 'D100', room = 2, layer = 0, profile = 0x16d, clip = 0x1000, frameAt = 3, length = 60, speed = 30, mode = 0, seq = 1 } = {}) {
-  const d = Buffer.alloc(37);
+function anim({ stage = 'D100', room = 2, layer = 0, profile = 0x16d, clip = 0x1000, frameAt = 3, length = 60, speed = 30, rate = 0, mode = 0, seq = 1 } = {}) {
+  const d = Buffer.alloc(41);
   d.writeUInt16LE(42, 0); d.writeUInt16LE(profile, 2); d.writeUInt32LE(123, 4);
   d.writeUInt32LE(seq, 8); d.writeUInt16LE(profile, 12);
   d.writeUInt32LE(0x51, 14); d[18] = 1; d.writeUInt32LE(clip, 19); d[23] = 2; d[24] = mode;
-  d.writeFloatLE(frameAt, 25); d.writeFloatLE(length, 29); d.writeFloatLE(speed, 33);
+  d.writeFloatLE(frameAt, 25); d.writeFloatLE(length, 29); d.writeFloatLE(speed, 33); d.writeFloatLE(rate, 37);
   return Buffer.concat([strBuf(stage), Buffer.from([room, layer]), d]);
 }
 const PH = { CARRY: 1, PLACE: 2, THROW: 3, BREAK: 4, DROP: 5, REVOKE: 6 };
@@ -208,10 +208,12 @@ const scenarios = [
     const bad = [anim({ room: 3 }), anim({ profile: 0x1f0 }), anim({ frameAt: 70 }), anim({ speed: NaN }),
       anim({ mode: 5 }), anim({ speed: 601 }), anim({ clip: 0 }), anim({ clip: 0, frameAt: 0, length: 0, speed: 1 }),
       anim({ frameAt: 0, length: 0 }), anim({ length: 70000, frameAt: 1 }), anim({ stage: 'F403' }),
+      anim({ rate: 0.2 }), anim({ rate: 4.5 }), anim({ rate: -1 }), anim({ rate: NaN }), anim({ rate: Infinity }),
+      anim({ clip: 0, frameAt: 0, length: 0, speed: 0, rate: 1 }), anim().subarray(0, anim().length - 4),
       Buffer.from([4, 0x44]), Buffer.alloc(0), Buffer.concat([anim(), Buffer.from([0])])];
     for (const b of bad) await s.send('A', ANIM, b);
     await s.send('A', ANIM, anim({ clip: 0, frameAt: 0, length: 0, speed: 0, seq: 3 })); // unknown clip: valid
-    await s.send('A', ANIM, anim({ frameAt: 60, seq: 4 }));         // frame at clip end
+    await s.send('A', ANIM, anim({ frameAt: 60, seq: 4, rate: 1.07 })); // frame at clip end, native rate
     await s.pose('A', { flags: 0x60 });                              // owner enters an event state
     await s.send('B', ANIM, anim({ seq: 5 }));                       // B is now the lowest eligible
     await s.pose('A');

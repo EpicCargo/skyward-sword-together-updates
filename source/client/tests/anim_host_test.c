@@ -7,7 +7,8 @@
 static const SstScene area = {.stage = "D100", .room = 2, .layer = 0, .entrance = 1};
 static SstEnemyAnim sample(void) {
     return (SstEnemyAnim){.scene = area, .key = sst_world_enemy_key(0x16d, 15, 123), .sequence = 1,
-                          .profile = 0x16d, .state = 0x51, .clip = 0x1000, .frame = 3, .length = 60, .speed = 30};
+                          .profile = 0x16d, .state = 0x51, .clip = 0x1000, .frame = 3, .length = 60, .speed = 30,
+                          .rate = 1.07f};
 }
 static void setup(Host *h) {
     memset(h, 0, sizeof *h);
@@ -31,7 +32,7 @@ int main(void) {
     setup(h); send_from(h, 0, &a);
     Peer *to = &h->peer[1];
     assert(to->tx_n && to->tx[4] == SST_ANIM_TYPE && rd16(to->tx + 5) == 1);
-    assert(sst_anim_decode(to->tx + 7, to->tx_n - 7, &d) && d.clip == 0x1000 && d.frame == 3);
+    assert(sst_anim_decode(to->tx + 7, to->tx_n - 7, &d) && d.clip == 0x1000 && d.frame == 3 && d.rate == 1.07f);
     assert(!h->peer[2].tx_n && !h->peer[3].tx_n);          // exact area and team only
     assert(!h->peer[0].closing);
     // Only the elected motion owner (lowest eligible ID) may stream.
@@ -45,6 +46,12 @@ int main(void) {
     setup(h); uint8_t bad[] = {4, 'D', '1', '0', '0', 2, 0, 1};
     receive_frame(h, &h->peer[0], ANIM, bad, sizeof bad);
     assert(!h->peer[0].closing && !h->peer[1].tx_n);
+    { // native rate outside 0 or 0.25..4, and the pre-rate (37-byte suffix) body: ignored
+        uint8_t body[SST_ANIM_WIRE_MAX]; size_t bn = sst_anim_encode(&a, body, sizeof body); assert(bn);
+        float r = 5; memcpy(body + bn - 4, &r, 4);
+        setup(h); receive_frame(h, &h->peer[0], ANIM, body, bn); assert(!h->peer[0].closing && !h->peer[1].tx_n);
+        setup(h); receive_frame(h, &h->peer[0], ANIM, body, bn - 4); assert(!h->peer[0].closing && !h->peer[1].tx_n);
+    }
     // Backpressure: droppable.
     setup(h); h->peer[1].tx_n = TX_MAX / 2; send_from(h, 0, &a); assert(h->peer[1].tx_n == TX_MAX / 2);
     free(h);

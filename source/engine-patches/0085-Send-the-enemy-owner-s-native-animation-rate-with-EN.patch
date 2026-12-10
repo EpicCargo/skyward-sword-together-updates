@@ -1,0 +1,28 @@
+From 6557ba3095d7779a9f62fc0bf22a1e26a0e1053e Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Thu, 10 Dec 2026 01:38:42 -0500
+Subject: [PATCH] Send the enemy owner's native animation rate with ENEMY_ANIM
+
+Followers mirror the owner's AnmObj update rate instead of converting its
+wall-clock playback speed, which slowed followers when the owner ran below
+30 fps.
+---
+ runtime/hle/sst_world.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index 14da17b..a282616 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -2350,7 +2350,7 @@ static bool anim_read(const Actor *a, AnimRead *out) {
+     if (probe_region(act, chr0, 4) && r32(chr0) == 0x30524843u) { // "CHR0"
+         SstAnimNative n = out->n;
+         n.clip = sst_anim_clip_ref(chr0, r64(w + SST_ANIM_WRAP_ANM_FILE), r64(w + SST_ANIM_WRAP_MDL_FILE));
+-        n.mode = mode; n.frame = frame; n.length = end;
++        n.mode = mode; n.frame = frame; n.length = end; n.rate = out->rate; // owner sends it (0 if out of range)
+         if (n.clip && sst_anim_native_valid(&n)) out->n = n;
+     }
+     return true;
+-- 
+2.43.0
+

@@ -473,7 +473,7 @@ function createRelay({ log = () => {} } = {}) {
       }
       case T.ANIM: { // optional enemy animation state (docs/enemy-animation-sync.md); never fatal
         const n = body.length ? body[0] : 0;
-        if (n < 1 || n > 7 || body.length !== 1 + n + 2 + 37) break;
+        if (n < 1 || n > 7 || body.length !== 1 + n + 2 + 41) break;
         const area = { stage: body.subarray(1, 1 + n).toString('latin1'), room: body[1 + n], layer: body[2 + n] };
         const data = body.subarray(3 + n), profile = data.readUInt16LE(12);
         // sst_anim_decode/sst_anim_valid, then the host's area and owner gates.
@@ -481,10 +481,12 @@ function createRelay({ log = () => {} } = {}) {
           !animStageOk(area.stage) || data[24] > 4 || !sameArea(p.scene, area) || !motionEligible(p)) break;
         const clip = data.readUInt32LE(19);
         const frameAt = data.readFloatLE(25), length = data.readFloatLE(29), speed = data.readFloatLE(33);
-        if (![frameAt, length, speed].every(Number.isFinite) || Math.abs(speed) > 600) break;
-        // clip 0 means unknown: frame, length and speed must all be zero.
+        const rate = data.readFloatLE(37); // owner native AnmObj rate: 0 (unknown) or 0.25..4
+        if (![frameAt, length, speed, rate].every(Number.isFinite) || Math.abs(speed) > 600) break;
+        if (rate !== 0 && !(rate >= 0.25 && rate <= 4)) break;
+        // clip 0 means unknown: frame, length, speed and rate must all be zero.
         if (clip ? !(length > 0 && length <= 65536 && frameAt >= 0 && frameAt <= length)
-          : frameAt !== 0 || length !== 0 || speed !== 0) break;
+          : frameAt !== 0 || length !== 0 || speed !== 0 || rate !== 0) break;
         if (motionOwner(p, area, others(p)) !== p.id) break;
         // Host parity: dropped once the receiver's backlog reaches TX_MAX / 2 (64 KiB).
         for (const o of others(p)) if (o.team === p.team && sameArea(o.scene, area) && o.sock.writableLength < 8192)
