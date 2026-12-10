@@ -48,7 +48,13 @@ jobs:
             build/net_regress_test build/host_id_wrap_test build/host_slow_reader_test build/skel_host_test build/lifecycle_soak_test \
             build/probe_tracks_test build/pose_probe_test build/animation_test \
             build/render_local_test build/geometry_only_test build/phase_admission_test \
-            build/sst-session-host build/host_fixture
+            build/sst-session-host build/host_fixture \
+            build/scene_reload_test build/motion_test build/udp_fixture
+      - name: Check same-area reload, sticky motion owner and UDP movement forwarding
+        run: |
+          client/build/scene_reload_test
+          client/build/motion_test
+          (cd client && python3 tests/udp_wire_test.py && python3 tests/udp_e2e.py)
       - name: Check native prop, carry and session behavior
         run: |
           for check in prop_state_test prop_roster_test prop_net_test prop_host_test \
