@@ -2,9 +2,10 @@
 
 This note covers the CPU-side object lifecycle added on top of the existing
 CARRY/PLACE prop stream, and lists exactly what the engine bridge still has to
-read or write natively before any of it shows up in game. Nothing here has run
-in the game yet. Engine patch 0062 wires the parts that need no new native
-offsets into the prop bridge (see "Wiring status" below); it is CPU-tested only.
+read or write natively before any of it shows up in game. Engine patch 0062
+wires the parts that need no new native offsets into the prop bridge (see
+"Wiring status" below). Throw, break and contested pickup have since run live
+(patches 0077 to 0083, noted below).
 
 ## What the client code now does
 
@@ -176,12 +177,15 @@ Each item names the evidence it still needs. None of them is assumed known.
 ## Live acceptance still pending
 
 - Large pot (0x1f1) and normal barrel (0x209): native hand pickup, putdown and
-  throw on both a warm and a cold observer.
+  throw on both a warm and a cold observer. Observers never drew these in the
+  carrier's hands until the client fix in `sst_remote.c` `carrying()` (the gate
+  required the small-pot lift clip 431); re-verify live at the Academy hall
+  layer 2 barrel (warp 3402, place 3392 -3090).
 - Throw: the flight is visible on observers, and the landing PLACE matches the
   thrower's resting position. Break on impact: the object disappears
   everywhere, and drops appear only for the breaker.
-- Simultaneous A-press on one object by two independent clients, in both ID
-  orders: the loser releases, and all views agree on one holder.
+- Simultaneous A-press in the other ID order (one order verified live, see
+  REVOKE above).
 - Walking through a loading zone while carrying: observers restore the object
   at once, a late arrival gets the settled snapshot, and the carrier finds the
   object consistent with everyone else when it comes back.
@@ -262,7 +266,13 @@ Each item names the evidence it still needs. None of them is assumed known.
 - The hall's three BigTubo (layer 0: (2568,-4631), (2664,-4654), (3011,-3470)) sit beyond a wall at z ~ -3300.
   Test placement sweeps stop there from every approach tried, so big-pot carry needs a playtest or a
   reachable big pot elsewhere. Small pots, throws, breaks and quest-barrel exclusion are verified.
-- Skyloft (F000 r0) has syncable normal barrels (p1=fffffff0) at (8765,-3717,-4833) and nearby, below the
-  main island. The nearest same-level entrance (42, warp 1102) is a sky-fall arrival (action 20), so the
-  harness can't reach them yet. Syncable barrel carry stays covered by the fixtures only, and live big pot
-  and normal barrel carry need a reachable location or a playtest.
+- The old skybarrel scenario was wrong: the Skyloft (F000 r0) barrels at (8765,-3717,-4833) exist only in
+  layer 10. The harness now reaches a syncable normal barrel in the Academy hall on layer 2 (warp 3402,
+  place 3392 -3090), and possibly big pots in Academy room 6 (warp 3516, place 3251 -4300, unverified).
+- Live (2026-12-09, hall barrel, layer 2): the host lifted the barrel; the guest saw the host's arms up but
+  the barrel stayed on the floor. Cause: the remote carry gate in `sst_remote.c` `carrying()` required the
+  small-pot lift clip 431, so big pots and barrels (context UNSUPPORTED) were never drawn in hand. Fixed:
+  any native carry context qualifies when the drawn and source contexts agree. Live re-check pending.
+- Patch 0084 (trace only): logs the swing-check control mode byte (main+0x193235c) and player+0x6395. The
+  throw check reads bit 7 of player+0x63f1 only in control modes 8/9, or 6 plus a flag; otherwise it reads
+  player+0x6395 & 0xf. That explains why button-mode carries never saw bit 7.

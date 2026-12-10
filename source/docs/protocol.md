@@ -78,7 +78,7 @@ CRC is not a cryptographic MAC. Room/team names are not authentication.
 Each SCENE invalidates the sender's host-assigned scene epoch. The client follows SCENE with
 UDP_SCENE; the reply reliably establishes its new epoch and echoes its local cookie. The client
 discards UDP while its own scene is pending and rejects mismatched sender/recipient epochs. JOIN
-clears the remote incarnation. Delayed packets from a previous scene, same-area return, replaced
+clears the remote incarnation. A same-area respawn or reload (new player instance) also sends SCENE, so the host releases that player's props and peers reset the avatar. Delayed packets from a previous scene, same-area return, replaced
 connection or reconnect cannot re-enter the current movement stream. Packet sequence numbers
 reject duplicates and reordered old samples. Probe/ack replay counters are separate from movement,
 so later movement cannot invalidate a delayed heartbeat.
@@ -338,7 +338,7 @@ f32 velocity_x, velocity_y, velocity_z
 The suffix after stage/room/layer is 44 bytes. The owner is sticky: the player whose movement was
 relayed (or, on a client, sent or received) in the exact area within the last 1000 ms keeps the
 stream while it stays eligible. Otherwise the lowest eligible player ID in the area owns it, so a
-lower ID returning from a pause, cutscene or another room does not take over with stale enemies. Eligible players have a pose under 1500 ms old, positive health and pose flags with bit 5
+lower ID returning from a pause, cutscene or another room does not take over with stale enemies. A client that just became eligible in an area listens 1200 ms for the current owner's relayed movement before electing itself (alone, it owns at once). Every SCENE, including a same-area reload, clears incumbency on host, relay and client. Eligible players have a pose under 1500 ms old, positive health and pose flags with bit 5
 set and bits 6/7 clear. Both relays reject movement from other senders. Clients independently verify
 ownership, profile, identity, finite bounded transforms and sequence order. The native bridge only
 writes active, living, supported regular actors; boss encounters and local events block application.
