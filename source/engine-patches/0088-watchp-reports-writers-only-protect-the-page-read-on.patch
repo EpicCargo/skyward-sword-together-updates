@@ -1,0 +1,48 @@
+From 5b817db14f07f8a3576a58c3c531bea60a664952 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Thu, 10 Dec 2026 03:46:25 -0500
+Subject: [PATCH] watchp reports writers only (protect the page read-only)
+
+---
+ runtime/dispatch.c    | 7 ++++---
+ runtime/hle/sst_dev.c | 3 ++-
+ 2 files changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/runtime/dispatch.c b/runtime/dispatch.c
+index 17b55c3..a009de6 100644
+--- a/runtime/dispatch.c
++++ b/runtime/dispatch.c
+@@ -263,12 +263,13 @@ void rt_brk(Cpu *c, uint32_t imm, uint64_t pc) {
+ // Debug data watchpoint: the page is protected; accesses in [lo, hi) are attributed to the host
+ // function (f_<guest addr>) doing them, then the page is reopened until the next re-arm.
+ uint64_t g_watch_lo, g_watch_hi;
++int g_watch_prot = PLAT_PROT_NONE; // PLAT_PROT_READ: report writers only (reads no longer fault)
+ static uint64_t watch_page;
+ static void *watch_thread(void *a) {
+     (void)a;
+-    int r = plat_protect(watch_page, PLAT_PAGE, PLAT_PROT_NONE);
+-    fprintf(stderr, "[watch] page %llx protect -> %d\n", (unsigned long long)watch_page, r);
+-    for (;;) { plat_protect(watch_page, PLAT_PAGE, PLAT_PROT_NONE); usleep(100); }
++    int r = plat_protect(watch_page, PLAT_PAGE, g_watch_prot);
++    fprintf(stderr, "[watch] page %llx protect %d -> %d\n", (unsigned long long)watch_page, g_watch_prot, r);
++    for (;;) { plat_protect(watch_page, PLAT_PAGE, g_watch_prot); usleep(100); }
+     return NULL;
+ }
+ void watch_arm(void) {
+diff --git a/runtime/hle/sst_dev.c b/runtime/hle/sst_dev.c
+index ffdc083..d151784 100644
+--- a/runtime/hle/sst_dev.c
++++ b/runtime/hle/sst_dev.c
+@@ -185,7 +185,8 @@ static void dev_update(Cpu *c) {
+     if(ready && tracked_actor && (local.player_address!=tracked_actor||local.player_instance!=tracked_instance||!same_scene(&local.scene,&tracked_scene)))clear_motion();
+     if(ready){tracked_actor=local.player_address;tracked_instance=local.player_instance;tracked_scene=local.scene;}
+     if(ready && test_watch_len) {  // test-only: report host functions writing player+[off, off+len) (dispatch.c watch)
+-        extern uint64_t g_watch_lo,g_watch_hi;extern void watch_arm(void);
++        extern uint64_t g_watch_lo,g_watch_hi;extern int g_watch_prot;extern void watch_arm(void);
++        g_watch_prot=1; // PLAT_PROT_READ: only writes fault, so the writer is reported instead of readers
+         g_watch_lo=local.player_address+test_watch_off;g_watch_hi=g_watch_lo+test_watch_len;watch_arm();
+         LOG("[sst-dev] watchp armed player+%#x len %#x at %llx\n",test_watch_off,test_watch_len,(unsigned long long)g_watch_lo);
+         test_watch_len=0;
+-- 
+2.43.0
+
