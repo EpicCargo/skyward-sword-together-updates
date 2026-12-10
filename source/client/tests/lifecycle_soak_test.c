@@ -883,6 +883,9 @@ static void check_props(const SstPlayer *ps, int n, uint64_t now) {
         if (area_index(&ps[i].scene) == local_area) roster[count++] = (SstPropPresence){ps[i].id, ps[i].presence_generation};
     if (roster[0].id && count <= SST_MAX_PLAYERS) sst_props_roster(&prop_state, roster, count);
     if (now >= stall_until) sst_net_poll_props(prop_arrived, NULL);
+    // Like the game bridge, read targets at a clock taken after the poll: a carry the net thread
+    // stamped after this check began would otherwise look future-dated (not fresh) for one tick.
+    now = sst_now_ms();
     for (int k = 0; k < PEERS; k++) {
         SstPropKey key = peer_key(k, local_area); SstProp out;
         Peer *src = &peers[k];

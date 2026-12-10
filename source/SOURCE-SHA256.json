@@ -104,7 +104,7 @@
   "client/tests/host_fixture.c": "0dfea6fbfe6fec6cb0e936a0ddfe8956c4c38afe9d6e27d0a833d53e90ad49b1",
   "client/tests/host_id_wrap_test.c": "5dedc4a834ec9914c4fc635a5be01d4e1c766c0109529b9cc841165e0c68c775",
   "client/tests/host_slow_reader_test.c": "58fbe38dd0651bd00893133b4a65e5e690f99367a422ecd406cc950b50ed501c",
-  "client/tests/lifecycle_soak_test.c": "a8b9b31511e841dd58d4c6ea46460f7407c6ffae8b41813feedd5913c1345d84",
+  "client/tests/lifecycle_soak_test.c": "d9816106d461dafd4841b94b14c8784726882b8dcd6dfbe9879918aff9c97de7",
   "client/tests/model_bindings_test.c": "716364b482d3ab3cc0cdab13e8fe63e455aaacd77476fee05ed3787952cadc69",
   "client/tests/motion_queue_test.c": "b26260d4fea454402c91244fd08c52214cda3a3cda059c5db486fbebb012a8f7",
   "client/tests/motion_reconcile_test.c": "50941ef4a26485942d5b054e70b26c615926e8c34f336e6ef983e3af45134985",
