@@ -47,6 +47,7 @@ typedef struct {
     unsigned prop_carries, prop_places;
     bool pickup_seen;
     SstPickup pickup_last;
+    uint64_t motion_accepted_at; // last relayed enemy MOTION: makes this peer the sticky incumbent
 } Peer;
 typedef struct {
     uint8_t session[16];
@@ -201,13 +202,19 @@ static bool motion_owner(Host *h, Peer *p) {
     uint64_t now = sst_now_ms();
     if (!motion_eligible(p, now)) return false;
     SstMotionCandidate candidates[CONNECTIONS];int count=0;
+    uint16_t incumbent=0; uint64_t incumbent_at=0;
     for (int i = 0; i < CONNECTIONS; i++) {
         Peer *o = &h->peer[i];
         if(!motion_eligible(o,now))continue;
         candidates[count++]=(SstMotionCandidate){.id=o->id,.team=o->team,.scene=&o->scene,
             .pose_ms=o->last_pose,.pose_flags=o->pose[34],.health=rd16(o->pose+30)};
+        if (o->motion_accepted_at && o->motion_accepted_at <= now &&
+            now - o->motion_accepted_at <= SST_MOTION_INCUMBENT_MS && o->motion_accepted_at > incumbent_at &&
+            !strcmp(o->team,p->team) && sst_world_same_area(&o->scene,&p->scene)) {
+            incumbent=o->id; incumbent_at=o->motion_accepted_at;
+        }
     }
-    return sst_motion_pick_owner(candidates,count,p->team,&p->scene,now)==p->id;
+    return sst_motion_pick_owner_sticky(candidates,count,p->team,&p->scene,now,incumbent)==p->id;
 }
 static bool prop_eligible(const Peer *p, const SstProp *prop, uint64_t now) {
     int32_t ticks = (int32_t)(rd32(p->pose) - prop->pose_tick);
@@ -471,7 +478,7 @@ static void receive_frame(Host *h, Peer *p, unsigned type, const uint8_t *b, siz
         scene.layer = b[off + 1];
         scene.entrance = b[off + 2];
         p->scene = scene;
-        p->has_pose = false;
+        p->has_pose = false; p->motion_accepted_at = 0;
         p->prop_rate_at = 0; p->prop_carries = p->prop_places = 0;
         p->udp_scene=++h->scene_serial;
         p->udp_scene_ready=false;
@@ -583,8 +590,10 @@ static void receive_frame(Host *h, Peer *p, unsigned type, const uint8_t *b, siz
         m.sequence = rd32(b + off); off += 4; m.profile = rd16(b + off); off += 2;
         memcpy(m.pos, b + off, 12); off += 12;
         memcpy(m.rot, b + off, 6); off += 6; memcpy(m.velocity, b + off, 12);
-        if (sst_motion_valid(&m) && sst_world_same_area(&m.scene, &p->scene) && motion_owner(h, p))
+        if (sst_motion_valid(&m) && sst_world_same_area(&m.scene, &p->scene) && motion_owner(h, p)) {
+            p->motion_accepted_at = sst_now_ms();
             forward(h, p, MOTION, b, n);
+        }
         break;
     }
     case ANIM: { // optional enemy animation state; malformed bodies are ignored, never fatal

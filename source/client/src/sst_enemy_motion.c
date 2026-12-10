@@ -31,18 +31,27 @@ bool sst_motion_eligible(uint8_t flags, uint16_t health, uint64_t pose_ms, uint6
 }
 uint16_t sst_motion_pick_owner(const SstMotionCandidate *c, int count, const char *team,
                                const SstScene *area, uint64_t now) {
+    return sst_motion_pick_owner_sticky(c, count, team, area, now, 0);
+}
+uint16_t sst_motion_pick_owner_sticky(const SstMotionCandidate *c, int count, const char *team,
+                                      const SstScene *area, uint64_t now, uint16_t incumbent) {
     if (!c || !team || !area || count <= 0 || count > SST_MAX_PLAYERS + 1) return 0;
     uint16_t owner = 0;
     for (int i = 0; i < count; i++) {
         if (!c[i].id || !c[i].team || !c[i].scene || !team || strcmp(c[i].team, team) ||
             !sst_world_same_area(c[i].scene, area) ||
             !sst_motion_eligible(c[i].pose_flags, c[i].health, c[i].pose_ms, now)) continue;
+        if (incumbent && c[i].id == incumbent) return incumbent;
         if (!owner || c[i].id < owner) owner = c[i].id;
     }
     return owner;
 }
 uint16_t sst_motion_owner(uint16_t mine, bool eligible, const SstScene *scene, const char *team,
                           const SstPlayer *ps, int count, uint64_t now) {
+    return sst_motion_owner_sticky(mine, eligible, scene, team, ps, count, now, 0);
+}
+uint16_t sst_motion_owner_sticky(uint16_t mine, bool eligible, const SstScene *scene, const char *team,
+                                 const SstPlayer *ps, int count, uint64_t now, uint16_t incumbent) {
     if (!scene || !team || count < 0 || (count && !ps)) return 0;
     SstMotionCandidate c[SST_MAX_PLAYERS + 1]; int n = 0;
     // The local player's own pose is current by definition; the caller decides its eligibility.
@@ -54,7 +63,7 @@ uint16_t sst_motion_owner(uint16_t mine, bool eligible, const SstScene *scene, c
         c[n++] = (SstMotionCandidate){p->id, p->team, &p->scene, p->pose_time_ms,
                                       p->pose.equip_flags, p->pose.health};
     }
-    return sst_motion_pick_owner(c, n, team, scene, now);
+    return sst_motion_pick_owner_sticky(c, n, team, scene, now, incumbent);
 }
 void sst_motion_begin_at(SstMotionState *s, const SstScene *scene, uint32_t load, uint16_t owner, uint64_t now) {
     if (!s) return;

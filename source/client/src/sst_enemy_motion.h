@@ -39,10 +39,19 @@ typedef struct {
 } SstMotionCandidate;
 uint16_t sst_motion_pick_owner(const SstMotionCandidate *c, int count, const char *team,
                                const SstScene *area, uint64_t now);
+// Sticky election: the incumbent (the player whose motion was accepted in this area within
+// SST_MOTION_INCUMBENT_MS) keeps ownership while it stays eligible, so a lower ID that returns
+// from a pause, cutscene or another room does not take over with stale enemies and snap everyone.
+// Otherwise the lowest eligible ID, as before. incumbent 0 = none.
+#define SST_MOTION_INCUMBENT_MS 1000
+uint16_t sst_motion_pick_owner_sticky(const SstMotionCandidate *c, int count, const char *team,
+                                      const SstScene *area, uint64_t now, uint16_t incumbent);
 // Lowest eligible ID in this area. Players in other teams, cutscenes, bosses or with movement off
 // cannot own the stream. A stale owner is replaced without moving anyone's player character.
 uint16_t sst_motion_owner(uint16_t mine, bool eligible, const SstScene *area, const char *team,
                           const SstPlayer *players, int count, uint64_t now);
+uint16_t sst_motion_owner_sticky(uint16_t mine, bool eligible, const SstScene *area, const char *team,
+                                 const SstPlayer *players, int count, uint64_t now, uint16_t incumbent);
 typedef struct {
     bool used, has_target, has_local, has_rate;
     uint64_t key;

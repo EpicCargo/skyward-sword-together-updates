@@ -335,8 +335,10 @@ i16 rot_x, rot_y, rot_z
 f32 velocity_x, velocity_y, velocity_z
 ```
 
-The suffix after stage/room/layer is 44 bytes. The lowest eligible player ID in the exact area owns
-the stream. Eligible players have a pose under 1500 ms old, positive health and pose flags with bit 5
+The suffix after stage/room/layer is 44 bytes. The owner is sticky: the player whose movement was
+relayed (or, on a client, sent or received) in the exact area within the last 1000 ms keeps the
+stream while it stays eligible. Otherwise the lowest eligible player ID in the area owns it, so a
+lower ID returning from a pause, cutscene or another room does not take over with stale enemies. Eligible players have a pose under 1500 ms old, positive health and pose flags with bit 5
 set and bits 6/7 clear. Both relays reject movement from other senders. Clients independently verify
 ownership, profile, identity, finite bounded transforms and sequence order. The native bridge only
 writes active, living, supported regular actors; boss encounters and local events block application.

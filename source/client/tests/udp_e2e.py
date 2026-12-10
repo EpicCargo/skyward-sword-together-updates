@@ -228,9 +228,11 @@ def main():
         peers[0].command("scene 0")
         results["area_return"] = wait_for(peers, lambda s: s[0]["tick"] > isolated and all(x["udp"] for x in s[:3]))
         assert all(x["fallbacks"] >= 2 for x in results["area_return"][:3])
-        owner_index = min(range(4), key=lambda i: results["area_return"][i]["id"])
-        peers[owner_index].command("actors 256")
-        results["crowded_room"] = wait_for(peers, lambda s: all(x["motion_unique"] == 256 for i, x in enumerate(s) if i != owner_index), timeout=20)
+        # Ownership is sticky (sst_motion_pick_owner_sticky): after peer 0 left and returned, the
+        # player that took over keeps the enemies. Only the current owner acts on this command, and
+        # every other peer must receive all 256 actors from it.
+        for p in peers: p.command("actors 256")
+        results["crowded_room"] = wait_for(peers, lambda s: sum(x["motion_unique"] == 256 for x in s) == 3, timeout=20)
         before = [p.stats() for p in peers]
         adapter.drop_connections()
         results["tcp_reconnect"] = wait_for(peers, lambda s: all(x["online"] and x["players"] == 3

@@ -32,6 +32,17 @@ function motionEligible(p) {
   return p.pose?.length === 36 && Date.now() - p.poseTime <= 1500 &&
     (p.pose[34] & 0xe0) === 0x20 && p.pose.readUInt16LE(30) > 0;
 }
+// Mirrors sst_host.c motion_owner + sst_motion_pick_owner_sticky: the peer whose MOTION was relayed
+// most recently in this area (within 1000 ms) keeps ownership while eligible; otherwise lowest ID.
+const MOTION_INCUMBENT_MS = 1000;
+function motionOwner(p, area, peers) {
+  const now = Date.now();
+  const eligible = [p, ...peers].filter(o => o.team === p.team && o.scene && sameArea(o.scene, area) && motionEligible(o));
+  const incumbent = eligible.filter(o => o.motionAt && now - o.motionAt <= MOTION_INCUMBENT_MS)
+    .sort((a, b) => b.motionAt - a.motionAt)[0];
+  if (incumbent) return incumbent.id;
+  return eligible.reduce((m, o) => (m === 0 || o.id < m ? o.id : m), 0);
+}
 
 const bossStage = s => s[0] === 'B' || s === 'F403' || s === 'F406';
 // Mirrors sst_enemy_anim.c stage_ok: 1..7 identifier bytes, D/F prefix, no boss arenas.
@@ -354,7 +365,7 @@ function createRelay({ log = () => {} } = {}) {
       case T.PING: send(p, frame(T.PONG, body.subarray(0, 4))); break;
       case T.SCENE: {
         p.scene = { stage: r.str(), room: r.u8(), layer: r.u8(), entrance: r.u8() };
-        p.pose = null;
+        p.pose = null; p.motionAt = 0;
         p.propRate = null;
         for (const o of others(p)) send(o, forwarded(T.SCENE, p, body));
         // A holder's objects stay behind in the area it left; an arrival learns the settled
@@ -451,7 +462,8 @@ function createRelay({ log = () => {} } = {}) {
           const v = data.readFloatLE(offset);
           if (!Number.isFinite(v) || Math.abs(v) > (offset >= 32 ? 1000 : 1e6)) valid = false;
         }
-        if (!valid || others(p).some(o => o.team === p.team && o.id < p.id && sameArea(o.scene, area) && motionEligible(o))) break;
+        if (!valid || motionOwner(p, area, others(p)) !== p.id) break;
+        p.motionAt = Date.now();
         for (const o of others(p)) if (o.team === p.team && sameArea(o.scene, area) && o.sock.writableLength < 65536)
           send(o, forwarded(T.MOTION, p, body));
         break;
@@ -470,7 +482,7 @@ function createRelay({ log = () => {} } = {}) {
         // clip 0 means unknown: frame, length and speed must all be zero.
         if (clip ? !(length > 0 && length <= 65536 && frameAt >= 0 && frameAt <= length)
           : frameAt !== 0 || length !== 0 || speed !== 0) break;
-        if (others(p).some(o => o.team === p.team && o.id < p.id && sameArea(o.scene, area) && motionEligible(o))) break;
+        if (motionOwner(p, area, others(p)) !== p.id) break;
         // Host parity: dropped once the receiver's backlog reaches TX_MAX / 2 (64 KiB).
         for (const o of others(p)) if (o.team === p.team && sameArea(o.scene, area) && o.sock.writableLength < 8192)
           send(o, forwarded(T.ANIM, p, body));

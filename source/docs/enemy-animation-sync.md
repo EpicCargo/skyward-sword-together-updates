@@ -155,7 +155,7 @@ forwarded, far below the 512-byte limit.
 ignored everywhere: the host's `default: break`, the relay's `default`, and the client's `on_frame`.
 Like SKEL 0x12, mixed versions fall back to local animation and the protocol number stays 45.
 
-Host and relay rules (implemented): same ownership election as MOTION (lowest eligible ID in
+Host and relay rules (implemented): same ownership election as MOTION (sticky incumbent, else lowest eligible ID in
 team+area, fresh living pose with flags `0x20`), the sample's area must equal the sender's,
 forwarding only to the same team and exact area, dropped under backpressure (`tx_n >= TX_MAX/2`,
 relay `writableLength >= 32768`). Malformed bodies are **ignored, never fatal**. ANIM never goes

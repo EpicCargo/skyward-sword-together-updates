@@ -103,6 +103,13 @@ static unsigned connect_timeout_ms = 5000, handshake_timeout_ms = 10000;
 static unsigned udp_probes_sent, udp_probes_acked;
 static bool udp_probe_acked[4];
 static unsigned enemy_rx_n, motion_rx_n;
+// Sticky enemy-motion ownership: whoever's motion this client most recently sent or accepted
+// in its area (see SST_MOTION_INCUMBENT_MS). Guarded by mu.
+static uint16_t motion_incumbent; static uint64_t motion_incumbent_at; static SstScene motion_incumbent_scene;
+static void note_motion_incumbent(uint16_t id, const SstScene *scene, uint64_t now) {
+    if (!id || !scene) return;
+    motion_incumbent = id; motion_incumbent_at = now; motion_incumbent_scene = *scene;
+}
 static uint64_t enemy_rx_at, motion_rx_at;
 static bool rejected_retry; // transient host rejection: end this connection, keep retrying
 
@@ -631,6 +638,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
         m.received_ms = sst_now_ms();
         if (r.bad || r.o != n || !sst_motion_valid(&m)) break;
         motion_rx_n++;motion_rx_at=m.received_ms;sst_debug_enemy_motion(&m);
+        note_motion_incumbent(m.from, &m.scene, m.received_ms);
         int slot = motion_n;
         for (int i = 0; i < motion_n; i++)
             if (in_motion[i].from == m.from && in_motion[i].key == m.key &&
@@ -937,7 +945,7 @@ out:
     if (udp_sock!=SST_INVALID_SOCKET) sst_socket_close(udp_sock);
     udp_sock=SST_INVALID_SOCKET; udp_active=udp_offered=false; udp_clear_live();
     memset(players, 0, sizeof players); sst_rig_remote_reset(); publish_players(); // no LEAVE follows for these players
-    in_n = enemy_n = motion_n = anim_n = chest_n = prop_n = prop_event_n = 0; world_request = false;
+    in_n = enemy_n = motion_n = anim_n = chest_n = prop_n = prop_event_n = 0; motion_incumbent_at = 0; world_request = false;
     forget_pickups(0);
     refresh_active = refresh_done = 0;
     memset(in_flag_slots, 0, sizeof in_flag_slots); recovery_needed = false;
@@ -1011,7 +1019,7 @@ void sst_net_start(const SstConfig *c) {
     out_n = in_n = 0;
     memset(out_flag_slots, 0, sizeof out_flag_slots); memset(in_flag_slots, 0, sizeof in_flag_slots);
     recovery_needed = false; recovery_at = 0; queue_recoveries = 0;
-    enemy_n = motion_n = anim_n = chest_n = prop_n = prop_event_n = 0; world_request = false;
+    enemy_n = motion_n = anim_n = chest_n = prop_n = prop_event_n = 0; motion_incumbent_at = 0; world_request = false;
     forget_pickups(0);
     prop_rate_at = 0; prop_carries = prop_places = 0;
     refresh_active = refresh_done = 0;
@@ -1235,6 +1243,7 @@ void sst_net_send_motion(const SstEnemyMotion *m) {
         for (int i = 0; i < 3; i++) put16(&b, (uint16_t)m->rot[i]);
         for (int i = 0; i < 3; i++) putf(&b, m->velocity[i]);
         queue_live(T_MOTION, &b,m->key);
+        note_motion_incumbent(my_id, &m->scene, sst_now_ms());
     }
     pthread_mutex_unlock(&mu);
 }
@@ -1373,8 +1382,11 @@ uint16_t sst_net_motion_owner(const SstScene *scene, bool eligible) {
     eligible = eligible && sst_motion_enabled() && !(sst_world_pose_flags() & 0xc0);
     pthread_mutex_lock(&mu);
     uint64_t now_ms = sst_now_ms();
+    uint16_t incumbent = scene && motion_incumbent_at && motion_incumbent_at <= now_ms + SST_MOTION_FUTURE_MS &&
+        (motion_incumbent_at > now_ms || now_ms - motion_incumbent_at <= SST_MOTION_INCUMBENT_MS) &&
+        sst_world_same_area(&motion_incumbent_scene, scene) ? motion_incumbent : 0;
     uint16_t owner = status == SST_ONLINE ?
-        sst_motion_owner(my_id, eligible, scene, cfg.team, players, SST_MAX_PLAYERS, now_ms) : 0;
+        sst_motion_owner_sticky(my_id, eligible, scene, cfg.team, players, SST_MAX_PLAYERS, now_ms, incumbent) : 0;
     static uint64_t traced;
     if (getenv("SST_TRACE") && now_ms - traced >= 2000) {
         traced = now_ms;

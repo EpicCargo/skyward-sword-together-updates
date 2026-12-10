@@ -29,6 +29,20 @@ int main(void) {
     assert(sst_motion_owner(4, true, &area, "coop", ps, 3, 1100) == 4); // opted out
     ps[0].pose.equip_flags = SST_MOTION_CAPABLE; ps[0].pose.health = 0;
     assert(sst_motion_owner(4, true, &area, "coop", ps, 3, 1100) == 4); // dead player
+    ps[0].pose.health = 24;
+    // Sticky ownership: a lower ID returning from a pause/cutscene/room does not take over from
+    // an eligible incumbent; an ineligible or absent incumbent falls back to the lowest ID.
+    ps[1].pose.equip_flags = SST_MOTION_CAPABLE; ps[2].scene.room = 0;
+    assert(sst_motion_owner_sticky(4, true, &area, "coop", ps, 3, 1100, 0) == 1);
+    assert(sst_motion_owner_sticky(4, true, &area, "coop", ps, 3, 1100, 3) == 3);
+    assert(sst_motion_owner_sticky(4, true, &area, "coop", ps, 3, 1100, 4) == 4); // self incumbent
+    assert(sst_motion_owner_sticky(4, false, &area, "coop", ps, 3, 1100, 4) == 1); // self ineligible
+    ps[2].pose.equip_flags |= 0x40; // incumbent enters a cutscene
+    assert(sst_motion_owner_sticky(4, true, &area, "coop", ps, 3, 1100, 3) == 1);
+    ps[2].pose.equip_flags = SST_MOTION_CAPABLE; ps[2].scene.room = 2; // incumbent left
+    assert(sst_motion_owner_sticky(4, true, &area, "coop", ps, 3, 1100, 3) == 1);
+    assert(sst_motion_owner_sticky(4, true, &area, "coop", ps, 3, 1100, 9) == 1); // unknown id
+    ps[2].scene.room = 0;
 
     uint64_t key = sst_world_enemy_key(0x16d, 15, 123);
     SstEnemyMotion m = {.scene = area, .key = key, .profile = 0x16d, .from = 2,

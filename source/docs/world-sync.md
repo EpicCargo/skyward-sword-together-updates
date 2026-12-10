@@ -149,7 +149,8 @@ recovery. To restore disk progress, close the game and copy the backed-up regula
   spawned actors and unsupported profiles remain local. A locally reloaded room can respawn ordinary
   enemies; fresh teammate snapshots may remove enemies already defeated on their side. Snapshot
   reconciliation is best effort if damage is occurring at the same instant as recovery.
-- Movement follows the lowest eligible player ID in the area. The menu has a separate **Share regular
+- Movement follows the player who is already driving the area's enemies while that player stays
+  eligible, otherwise the lowest eligible player ID in the area. The menu has a separate **Share regular
   enemy movement** option; disabling damage/defeat sharing also disables movement. Stale targets expire
   after half a second. This aligns transforms without replicating complete AI/animation state or making
   the remote Link render copies into physical actors. Position correction can still interact with
