@@ -12,10 +12,6 @@ name: Rebuild unsourced Windows support files
 
 on:
   workflow_dispatch:
-  # TEMPORARY: workflow_dispatch only works once the file is on the default branch.
-  push:
-    branches: [wip/skel59-20261208]
-    paths: ['.github/workflows/windows-support-rebuild.yml']
 
 permissions:
   contents: read
