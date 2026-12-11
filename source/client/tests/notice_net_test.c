@@ -179,7 +179,7 @@ int main(void) {
     fprintf(stderr, "-- first join: silent\n");
     sst_net_start(&cfg);
     CHECK(pump(3000, is_online), "client never came online");
-    pump(100, NULL);
+    pump(SST_NOTICE_ROSTER_SETTLE_MS + 100, NULL); // past the WELCOME/JOIN replay window
     CHECK(logged_n == 0, "first join produced %d notices", logged_n);
 
     fprintf(stderr, "-- teammate joins and leaves in gameplay\n");
@@ -209,8 +209,19 @@ int main(void) {
     want_logged = before + 1; pump(3000, logged_reached);
     CHECK(count_kind(SST_NOTICE_RECONNECTING, "Co-op link lost") == 1, "no reconnecting notice");
     uint64_t until = sst_now_ms() + 12000;
-    while (fake_accepted < 2 && sst_now_ms() < until) pump(50, NULL);
+    bool full_seen = false, full_hint_ok = true;
+    while (fake_accepted < 2 && sst_now_ms() < until) {
+        pump(50, NULL);
+        SstNetDiag fd = sst_net_diag();
+        if (fd.session_full) {
+            full_seen = true;
+            const char *hint = sst_net_diag_hint(&fd);
+            if (!strstr(hint, "4 players") || strstr(hint, "Room and Team")) full_hint_ok = false;
+        }
+    }
     CHECK(fake_accepted == 2, "fake relay saw %d attempts", fake_accepted);
+    CHECK(full_seen, "a Session full rejection never showed in the diagnostics");
+    CHECK(full_hint_ok, "the Session full hint blamed the build/Room/Team instead of the 4-player cap");
     pump(100, NULL);
     fake_stop();
     host_up();

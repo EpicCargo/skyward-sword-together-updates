@@ -50,6 +50,27 @@ static void test_welcome_roster_is_baseline(void) {
     CHECK(visible(&st, 300, v) == 0); // and no "restored": nothing was lost
 }
 
+// Joining a built-in host as the 4th player: WELCOME carries no list, then one JOIN per present
+// player follows. A sample between them must not announce the three as new arrivals; a real
+// fourth arrival after the settle window still is.
+static void test_host_join_replay_is_baseline(void) {
+    SstNoticeState st; sst_notice_init(&st);
+    SstNoticeSample s = offline(SST_CONNECTING, 0, ""); sst_notice_observe(&st, &s, 0);
+    s = online(1, 0); sst_notice_observe(&st, &s, 100);                  // WELCOME: nobody yet
+    add_peer(&s, 1, "Host"); sst_notice_observe(&st, &s, 105);           // JOIN replay trickles in
+    add_peer(&s, 2, "Zelda"); add_peer(&s, 3, "Groose"); sst_notice_observe(&st, &s, 120);
+    CHECK(!has(&st, 120, SST_NOTICE_PEER_JOINED, NULL));
+    sst_notice_observe(&st, &s, 100 + SST_NOTICE_ROSTER_SETTLE_MS + 500);
+    CHECK(!has(&st, 100 + SST_NOTICE_ROSTER_SETTLE_MS + 500, SST_NOTICE_PEER_JOINED, NULL));
+    add_peer(&s, 5, "Fi"); sst_notice_observe(&st, &s, 3000);
+    CHECK(has(&st, 3000, SST_NOTICE_PEER_JOINED, "Fi joined"));
+    // a leave in the settle window still settles normally
+    SstNoticeSample three = online(1, 0); add_peer(&three, 1, "Host"); add_peer(&three, 3, "Groose"); add_peer(&three, 5, "Fi");
+    sst_notice_observe(&st, &three, 3100);
+    sst_notice_observe(&st, &three, 3100 + SST_NOTICE_LEAVE_SETTLE_MS);
+    CHECK(has(&st, 3100 + SST_NOTICE_LEAVE_SETTLE_MS, SST_NOTICE_PEER_LEFT, "Zelda left"));
+}
+
 static void test_join_and_leave(void) {
     SstNoticeState st; sst_notice_init(&st);
     SstNoticeSample s = online(1, 0); sst_notice_observe(&st, &s, 0);
@@ -113,9 +134,10 @@ static void test_reconnect_cycle(void) {
     sst_notice_observe(&st, &back, 3100);
     CHECK(visible(&st, 3100, v) == 1 && v[0].kind == SST_NOTICE_RECONNECTED); // replaces the lost toast
     CHECK(!has(&st, 3100, SST_NOTICE_PEER_JOINED, NULL));
-    // a later real join after the reconnect is still news
-    add_peer(&back, 5, "Impa"); sst_notice_observe(&st, &back, 3200);
-    CHECK(has(&st, 3200, SST_NOTICE_PEER_JOINED, "Impa"));
+    // a later real join after the reconnect (past the JOIN-replay settle window) is still news
+    const uint64_t later = 3100 + SST_NOTICE_ROSTER_SETTLE_MS;
+    add_peer(&back, 5, "Impa"); sst_notice_observe(&st, &back, later);
+    CHECK(has(&st, later, SST_NOTICE_PEER_JOINED, "Impa"));
 }
 
 // A handshake can complete between two frames without a visible non-online sample.
@@ -400,6 +422,7 @@ int main(void) {
     RUN(test_startup_is_silent);
     RUN(test_welcome_roster_is_baseline);
     RUN(test_join_and_leave);
+    RUN(test_host_join_replay_is_baseline);
     RUN(test_timeout_and_fade);
     RUN(test_teardown_is_not_a_leave);
     RUN(test_reconnect_cycle);

@@ -242,7 +242,34 @@ static void personal_decisions(void) {
     for(unsigned i=0;i<SST_PICKUP_RECORDS;i++){c=commit(i%16,i,1+i%16,i);assert(sst_pickup_accept(s,&c,i)==SST_PICKUP_NEW);}
     assert(pending(s)==SST_PICKUP_RECORDS);old=hash(s,sizeof *s);c=commit(1,6000,99,5000);
     assert(sst_pickup_accept(s,&c,5000)==SST_PICKUP_FULL && hash(s,sizeof *s)==old);
-    local=scene(15);assert(sst_pickup_begin(s,&local,999) && pending(s)==SST_PICKUP_RECORDS);free(s);
+    local=scene(15);assert(sst_pickup_begin(s,&local,999) && pending(s)==SST_PICKUP_RECORDS);
+
+    // Long 4-player sessions: every teammate's processed receipts fill the table. Records of an
+    // area incarnation the host has replaced (older epoch, same area) are reclaimed; live and
+    // pending ones never are.
+    sst_pickup_reset(s);
+    for(unsigned i=0;i<SST_PICKUP_RECORDS;i++){
+        c=commit(1+i%2,i,10+i%2,i);c.snapshot=true;assert(sst_pickup_accept(s,&c,i)==SST_PICKUP_SNAPSHOT);
+    }
+    assert(!pending(s));old=hash(s,sizeof *s);
+    c=commit(3,7000,12,1);assert(sst_pickup_accept(s,&c,5000)==SST_PICKUP_FULL && hash(s,sizeof *s)==old); // nothing stale
+    c=commit(1,7000,10,1);assert(sst_pickup_accept(s,&c,5000)==SST_PICKUP_FULL && hash(s,sizeof *s)==old); // live epoch
+    c=commit(1,7000,13,1);assert(sst_pickup_accept(s,&c,5000)==SST_PICKUP_NEW && pending(s)==1); // room 1 re-incarnated
+    SstPickupCommit kept=commit(2,1,11,1);kept.snapshot=true;
+    assert(sst_pickup_accept(s,&kept,5001)==SST_PICKUP_SEEN);        // room 2's receipts survived
+    SstPickupCommit gone=commit(1,0,10,0);gone.snapshot=true;
+    assert(sst_pickup_accept(s,&gone,5002)==SST_PICKUP_SNAPSHOT);    // room 1's old receipts were freed
+    // Local proof in the current area: the player's own area epoch reclaims as well.
+    sst_pickup_reset(s);
+    for(unsigned i=0;i<SST_PICKUP_RECORDS;i++){c=commit(2,i,20,i);c.snapshot=true;assert(sst_pickup_accept(s,&c,i)==SST_PICKUP_SNAPSHOT);}
+    local=scene(2);assert(sst_pickup_begin(s,&local,21));
+    p=pickup(2,9000,1,4);assert(sst_pickup_local(s,7,&p,6000));
+    // Pending (unprocessed) older-epoch commits are never reclaimed.
+    sst_pickup_reset(s);
+    for(unsigned i=0;i<SST_PICKUP_RECORDS;i++){c=commit(2,i,20,i);assert(sst_pickup_accept(s,&c,i)==SST_PICKUP_NEW);}
+    old=hash(s,sizeof *s);c=commit(2,9000,21,1);
+    assert(sst_pickup_accept(s,&c,7000)==SST_PICKUP_FULL && hash(s,sizeof *s)==old);
+    free(s);
 }
 
 int main(void) {

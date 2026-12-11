@@ -66,6 +66,67 @@ CLOSE_REASONS = {
 }
 _ERROR_FIELD = re.compile(rb'"error"\s*:\s*"([a-z_]{1,40})"')
 
+# Native SST frames: u32 LE length (type byte + body), u8 type. ERROR (0x05) carries
+# one u8-length string. The first frame a host sends a joining game is WELCOME or ERROR.
+_NATIVE_ERROR = 0x05
+_MISMATCH = re.compile(r"protocol mismatch \((?:you (\d{1,5})|no protocol sent), (host|relay) (\d{1,5})\)")
+
+
+class _FirstFrame:
+    """Passively read the first native frame of one direction; bytes are forwarded unchanged."""
+    LIMIT = 5 + 1 + 255
+
+    def __init__(self):
+        self.buf = b""
+        self.done = False
+
+    def feed(self, data):
+        """None while undecided, "" for a non-ERROR first frame, else the ERROR reason text."""
+        if self.done:
+            return None
+        self.buf += bytes(data[:self.LIMIT - len(self.buf)])
+        if len(self.buf) < 5:
+            return None
+        length, kind = struct.unpack("<I", self.buf[:4])[0], self.buf[4]
+        if kind != _NATIVE_ERROR or not 2 <= length <= 256 or (len(self.buf) >= 6 and length != self.buf[5] + 2):
+            self.done = True
+            return ""
+        if len(self.buf) < 6 or len(self.buf) < 6 + self.buf[5]:
+            return None
+        self.done = True
+        return self.buf[6:6 + self.buf[5]].decode("utf-8", "replace")
+
+
+def mismatch_notice(reason, side):
+    """Fixed player-facing text naming which side must update. Only parsed integers are used."""
+    if not isinstance(reason, str) or "protocol mismatch" not in reason:
+        return ""
+    found = _MISMATCH.search(reason)
+    if not found or found.group(1) is None:
+        if side == "host":
+            return ("A friend tried to join with a different SST version. Everyone should click "
+                    "Update & Play in the SST launcher, then try again.")
+        return ("Your friend is on a different SST version. Everyone should click Update & Play "
+                "in the SST launcher, then try again.")
+    guest, remote = int(found.group(1)), int(found.group(3))
+    if side == "host":
+        if guest < remote:
+            return (f"A friend tried to join with an older SST version (protocol {guest}; yours is {remote}). "
+                    "They need to click Update & Play in their SST launcher, then join again.")
+        return (f"A friend tried to join with a newer SST version (protocol {guest}; yours is {remote}). "
+                "Update SST: close the game, Leave room, click Update & Play, then host a new room.")
+    if found.group(2) == "relay":
+        if guest < remote:
+            return (f"The SST server is on a newer version (protocol {remote}; yours is {guest}). "
+                    "Update SST from the launcher: click Update & Play, then join again.")
+        return (f"The SST server is on an older version (protocol {remote}; yours is {guest}). "
+                "Ask whoever runs it to update it.")
+    if guest < remote:
+        return (f"Your friend is on a newer SST version (protocol {remote}; yours is {guest}). "
+                "Update SST from the launcher: Leave room, click Update & Play, then join again.")
+    return (f"Your friend is on an older SST version (protocol {remote}; yours is {guest}). "
+            "Ask them to click Update & Play in their SST launcher, then host a new room.")
+
 
 def _refusal(status, body, default="Room unavailable, full, expired, or credentials refused"):
     """Classify a refused HTTP/upgrade response by its stable JSON code, then its status."""
@@ -188,6 +249,30 @@ def probe_room(relay_url, code, ca=None, timeout=5, cancel=None):
     ws = WebSocket.connect(_endpoint(relay_url, "/r/" + _code(code) + "/join", True), ca=ca, timeout=timeout,
                            max_message=MAX_DATA, credit_ack=True, _cancel=cancel)
     ws.close(1000)
+
+
+# A worker 409 room_full while the game is connecting (a reconnect while the room still counts a
+# stale guest socket, or a fifth player) reaches the game as the host's retryable rejection, so it
+# shows "Session full" and keeps retrying instead of "relay closed the connection".
+SESSION_FULL_TEXT = b"Session full (4 players: the host plus 3 guests)"
+
+
+def _session_full_frame():
+    body = bytes([len(SESSION_FULL_TEXT)]) + SESSION_FULL_TEXT
+    return struct.pack("<IB", len(body) + 1, 0x05) + body
+
+
+def _refuse_full(local):
+    # The game has already written its HELLO. Closing with those bytes unread would reset the
+    # connection and could discard the reply, so half-close and drain until the game closes.
+    try:
+        local.settimeout(1); local.sendall(_session_full_frame())
+        local.shutdown(socket.SHUT_WR)
+        deadline = time.monotonic() + 1
+        while time.monotonic() < deadline and local.recv(4096):
+            pass
+    except OSError:
+        pass
 
 
 def _shutdown(sock):
@@ -552,6 +637,7 @@ class _Tunnel:
         self._stop = threading.Event(); self._mu = threading.Lock()
         self._threads = []; self._state = "new"; self._message = "Not started"
         self._sent = self._received = 0; self._started = False
+        self._notice = ""
 
     def _begin_start(self):
         with self._mu:
@@ -589,6 +675,15 @@ class _Tunnel:
                 self._state = "error"; self._message = message
                 self._stop.set()
 
+    def _first_frame(self, sniffer, data, side):
+        # The latest join attempt decides: a version notice, or cleared by a good join.
+        if sniffer.done:
+            return
+        reason = sniffer.feed(data)
+        if reason is not None:
+            with self._mu:
+                self._notice = mismatch_notice(reason, side)
+
     def _count(self, sent=0, received=0):
         with self._mu:
             self._sent += sent; self._received += received
@@ -605,7 +700,7 @@ class _Tunnel:
 
     def status(self):
         with self._mu:
-            return {"state": self._state, "message": self._message,
+            return {"state": self._state, "message": self._notice or self._message,
                     "connections": self._connections(), "bytes_sent": self._sent,
                     "bytes_received": self._received}
 
@@ -666,6 +761,7 @@ class HostTunnel(_Tunnel):
                 pass
 
     def _read_backend(self, channel, backend):
+        sniffer = _FirstFrame()
         try:
             while not self._stop.is_set():
                 try:
@@ -676,6 +772,7 @@ class HostTunnel(_Tunnel):
                     break
                 self._ws.send(bytes((DATA,)) + struct.pack("<I", channel) + data)
                 self._count(sent=len(data))
+                self._first_frame(sniffer, data, "host")
         except (OSError, TransportError):
             pass
         finally:
@@ -841,6 +938,8 @@ class GuestTunnel(_Tunnel):
                     _shutdown(self._listener)
                 else:
                     self._set("error", message)
+                    if isinstance(error, TransportError) and error.reason == "room_full":
+                        _refuse_full(local)
             finally:
                 if not published:
                     _shutdown(local)
@@ -886,6 +985,7 @@ class GuestTunnel(_Tunnel):
 
     def _receive(self, local, ws, local_ended):
         remote_ended = False
+        sniffer = _FirstFrame()
         try:
             while not self._stop.is_set():
                 try:
@@ -902,6 +1002,7 @@ class GuestTunnel(_Tunnel):
                     local_ended.set()
                     break
                 self._count(received=len(data))
+                self._first_frame(sniffer, data, "guest")
                 if self.acknowledge:
                     ws.ack(len(data))
         except (OSError, TransportError):

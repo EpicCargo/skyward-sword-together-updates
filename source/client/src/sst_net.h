@@ -110,10 +110,14 @@ typedef struct {
     bool has_enemy_rx, has_motion_rx;
     uint64_t enemy_rx_age_ms, motion_rx_age_ms;
     unsigned udp_state; // SstUdpState (sst_udp.h); sst_udp_state_text() explains it
+    bool session_full; // the last rejection was "Session full": retryable, nothing to fix
 } SstNetDiag;
 SstNetDiag sst_net_diag(void);
 const char *sst_net_phase_name(SstNetPhase phase);
 const char *sst_net_failure_hint(SstNetFailure failure);
+// The hint for a diagnostic snapshot: like sst_net_failure_hint, but a full session is not
+// presented as a build/Room/Team mismatch.
+const char *sst_net_diag_hint(const SstNetDiag *diag);
 // Visible OFFLINE error for a rejected address, without disturbing an active connection.
 void sst_net_set_offline_error(SstNetFailure failure, const char *text);
 

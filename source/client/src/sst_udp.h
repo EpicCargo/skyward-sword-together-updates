@@ -93,21 +93,23 @@ static inline void sst_udp_feedback(SstUdpBudget *b, bool good) {
 }
 // Replaceable enemy motion must never starve player poses (they drive owner election and
 // avatars): spend only if `reserve` bytes of credit remain afterwards.
-static inline bool sst_udp_spend_reserve(SstUdpBudget *b, uint64_t now, size_t bytes, size_t reserve);
-static inline bool sst_udp_spend(SstUdpBudget *b, uint64_t now, size_t bytes) {
-    if (!b->rate) { b->rate=6000; b->credit=1500; b->at=now; }
-    uint64_t add=(now-b->at)*b->rate/1000;
-    if (add) { b->credit=(unsigned)(add+b->credit>b->rate/4 ? b->rate/4 : add+b->credit); b->at=now; }
-    if (bytes>b->credit) return false;
-    b->credit-=(unsigned)bytes; return true;
-}
-
-static inline bool sst_udp_spend_reserve(SstUdpBudget *b, uint64_t now, size_t bytes, size_t reserve) {
-    if (!b->rate) { b->rate=6000; b->credit=1500; b->at=now; }
-    uint64_t add=(now-b->at)*b->rate/1000;
-    if (add) { b->credit=(unsigned)(add+b->credit>b->rate/4 ? b->rate/4 : add+b->credit); b->at=now; }
+// `share` is how many senders the bucket carries: the host's per-receiver bucket forwards every
+// other player in the receiver's area, so with 4 players it refills (and caps) at 3x the learned
+// per-sender rate instead of splitting one sender's allowance three ways. Clients use share 1.
+static inline bool sst_udp_spend_share(SstUdpBudget *b, uint64_t now, size_t bytes, size_t reserve, unsigned share) {
+    if (!share) share=1;
+    if (!b->rate) { b->rate=6000; b->credit=1500*share; b->at=now; }
+    uint64_t rate=(uint64_t)b->rate*share, cap=rate/4;
+    uint64_t add=(now-b->at)*rate/1000;
+    if (add) { b->credit=(unsigned)(add+b->credit>cap ? cap : add+b->credit); b->at=now; }
     if (bytes+reserve>b->credit) return false;
     b->credit-=(unsigned)bytes; return true;
+}
+static inline bool sst_udp_spend_reserve(SstUdpBudget *b, uint64_t now, size_t bytes, size_t reserve) {
+    return sst_udp_spend_share(b,now,bytes,reserve,1);
+}
+static inline bool sst_udp_spend(SstUdpBudget *b, uint64_t now, size_t bytes) {
+    return sst_udp_spend_share(b,now,bytes,0,1);
 }
 #define SST_UDP_POSE_RESERVE 400u
 // The budget floor (1500 B/s, credit cap 375) is below the reserve plus one MOTION datagram, so a

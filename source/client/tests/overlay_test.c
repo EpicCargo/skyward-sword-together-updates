@@ -14,8 +14,21 @@
 #undef sst_game_local
 #undef sst_remote_network_sample
 #include "../src/sst_avatar.h"
+#include "../src/sst_world.h"
 #ifdef SST_OVERLAY_STANDALONE
 SstSettings g_sst;
+// CI's standalone build links no client library: minimal pose-flag state with the same
+// contract as sst_world.c (the Makefile build exercises the real one).
+static bool standalone_event, standalone_boss;
+void sst_world_set_event(bool active) { standalone_event = active; }
+void sst_world_status_set(bool boss, unsigned applied, unsigned enemies, const char *message) {
+    (void)applied; (void)enemies; (void)message; standalone_boss = boss;
+}
+void sst_world_reset(void) { standalone_event = standalone_boss = false; }
+uint8_t sst_world_pose_flags(void) { return (standalone_boss ? 0x80 : 0) | (standalone_event ? 0x40 : 0); }
+bool sst_world_trial_stage(const char *s) {
+    return !strcmp(s, "S000") || !strcmp(s, "S100") || !strcmp(s, "S200") || !strcmp(s, "S300");
+}
 #endif
 
 static SstLocal test_local;
@@ -130,7 +143,7 @@ static void test_no_draw_null_camera(void) {
 }
 
 static void test_carry_clearance(void) {
-    test_local = (SstLocal){.valid=true, .pose={.max_health=24}};
+    test_local = (SstLocal){.valid=true, .pose={.health=24, .max_health=24}};
     test_peer = (SstRemote){.id=2, .name="Carrier", .pose={.health=24, .max_health=24}};
     test_peers = 1;
     const unsigned flags[] = {0, SST_EQUIP_SWORD_DRAWN, SST_POSE_CONTEXT_SMALL_CARRY,
@@ -161,6 +174,39 @@ static void test_carry_clearance(void) {
     puts("  carry clearance:18 flag/resolution cases, offscreen and invalid-local controls passed");
 }
 
+// Labels are ImGui, drawn over the finished frame: they must not float over native menus,
+// dialogue, cutscenes, fades or the Game Over screen. Avatar geometry is not gated here.
+static void test_native_event_hides_labels(void) {
+    SstCamera camera={.screen_w=1280,.screen_h=720};identity_vp(camera.view_proj);camera.view_proj[5]=1.f/400;
+    test_local=(SstLocal){.valid=true,.scene={.stage="F000",.room=1},.pose={.health=24,.max_health=24}};
+    test_peer=(SstRemote){.id=2,.name="Mate",.pose={.health=24,.max_health=24}};
+    test_peers=1;
+    sst_world_reset();
+    reset_draws();sst_overlay_draw(&camera);assert(s_draw_count==3);
+    // Event/cutscene/dialogue or native map/inventory (bit 6): hidden.
+    sst_world_set_event(true);assert(sst_world_pose_flags()&0x40);
+    reset_draws();sst_overlay_draw(&camera);assert(s_draw_count==0);
+    // Trial stages set bit 6 for the whole stage: labels stay.
+    snprintf(test_local.scene.stage,sizeof test_local.scene.stage,"S000");
+    reset_draws();sst_overlay_draw(&camera);assert(s_draw_count==3);
+    snprintf(test_local.scene.stage,sizeof test_local.scene.stage,"F000");
+    // Event ends: labels return at once (no latch in the overlay).
+    sst_world_set_event(false);
+    reset_draws();sst_overlay_draw(&camera);assert(s_draw_count==3);
+    // A boss encounter alone (bit 7) is ordinary gameplay with a teammate nearby.
+    sst_world_status_set(true,0,0,NULL);assert((sst_world_pose_flags()&0xc0)==0x80);
+    reset_draws();sst_overlay_draw(&camera);assert(s_draw_count==3);
+    sst_world_status_set(false,0,0,NULL);
+    // Local death (health 0, collapse and Game Over screen) hides labels even if the
+    // event flag has not been sampled yet; a dead teammate keeps its label and empty bar.
+    test_local.pose.health=0;
+    reset_draws();sst_overlay_draw(&camera);assert(s_draw_count==0);
+    test_local.pose.health=24;test_peer.pose.health=0;
+    reset_draws();sst_overlay_draw(&camera);assert(s_draw_count==3 && s_draws[2].w==0);
+    sst_world_reset();test_peers=0;
+    puts("  native event/death label gate: 8 cases passed");
+}
+
 int main(void) {
     g_sst.show_names = true;
     printf("overlay tests:\n");
@@ -171,6 +217,7 @@ int main(void) {
     test_no_draw_when_hidden();
     test_no_draw_null_camera();
     test_carry_clearance();
+    test_native_event_hides_labels();
     printf("overlay: 6 original checks plus20 carry/visibility contracts passed\n");
     return 0;
 }

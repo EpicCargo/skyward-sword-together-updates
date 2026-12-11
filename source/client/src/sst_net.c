@@ -1230,7 +1230,15 @@ SstNetDiag sst_net_diag(void) {
     d.motion_rx_age_ms=motion_rx_at && now>=motion_rx_at?now-motion_rx_at:0;
     d.udp_state=sst_udp_state(cfg.use_udp,status==SST_ONLINE,handshakes && now>=handshake_at?now-handshake_at:0,
                               udp_offered,udp_active,udp_probes_sent,udp_probes_acked);
+    d.session_full=failure==SST_FAIL_REJECTED && !strncmp(last_error,"Session full",12);
     pthread_mutex_unlock(&mu);return d;
+}
+const char *sst_net_diag_hint(const SstNetDiag *d) {
+    if (!d) return "";
+    if (d->session_full)
+        return d->auto_reconnect ? "The session already has 4 players, the most co-op supports. Retrying until a player leaves."
+                                 : "The session already has 4 players, the most co-op supports. Join again after a player leaves.";
+    return sst_net_failure_hint(d->failure);
 }
 
 SstStatus sst_net_status(char *why, int why_size) {

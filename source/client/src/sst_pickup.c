@@ -170,6 +170,26 @@ static SstPickupClientRecord *client_record(SstPickupState *s,const SstPickupCom
     }
     return NULL;
 }
+// A full table may reuse a record only when its area incarnation is provably over: it was
+// committed and processed, and the host has since issued a newer epoch for that same area
+// (host epochs come from one increasing serial, and TCP delivers the old epoch's commits
+// first). Pending records, local proofs and live epochs are never reclaimed.
+static SstPickupClientRecord *reclaim(SstPickupState *s,const SstScene *scene,uint32_t epoch) {
+    if(!epoch || !stage_length(scene))return NULL;
+    SstPickupClientRecord *freed=NULL;
+    for(unsigned i=0;i<SST_PICKUP_RECORDS;i++) {
+        SstPickupClientRecord *r=&s->records[i];
+        if(!r->used || !r->has_commit || !r->applied || !r->commit.epoch || r->commit.epoch==epoch ||
+           (int32_t)(epoch-r->commit.epoch)<0 || !same_area(&r->commit.pickup.scene,scene))continue;
+        memset(r,0,sizeof *r);if(!freed)freed=r;
+    }
+    return freed;
+}
+static SstPickupClientRecord *reclaim_for(SstPickupState *s,const SstScene *scene,uint32_t epoch) {
+    SstPickupClientRecord *r=reclaim(s,scene,epoch);
+    if(!r && s->initialized)r=reclaim(s,&s->scene,s->epoch);
+    return r;
+}
 static bool same_commit(const SstPickupClientRecord *r,const SstPickupCommit *c) {
     return same_reward(&r->commit.pickup,&c->pickup) && (!r->has_commit ||
         (r->commit.from==c->from && r->commit.pickup.sequence==c->pickup.sequence));
@@ -179,6 +199,7 @@ bool sst_pickup_local(SstPickupState *s,uint16_t mine,const SstPickup *p,uint64_
     SstPickupCommit key={.pickup=*p,.epoch=s->epoch,.from=mine};SstPickupClientRecord *empty=NULL;
     SstPickupClientRecord *r=client_record(s,&key,&empty);
     if(r && (!same_reward(&r->commit.pickup,p) || r->applied))return false;
+    if(!r && !empty)empty=reclaim_for(s,&p->scene,s->epoch);
     if(!r) {if(!empty)return false;r=empty;*r=(SstPickupClientRecord){.used=true,.source=mine,.commit=key};}
     r->local=true;r->local_source=mine;r->local_sequence=p->sequence;r->local_ms=now;r->applied=true;
     return true;
@@ -207,6 +228,7 @@ SstPickupDecision sst_pickup_accept(SstPickupState *s,const SstPickupCommit *c,u
         if(!own && !(local->commit.epoch==c->epoch || (!local->commit.epoch && recent)))continue;
         local->commit=*c;local->source=c->from;local->has_commit=true;local->applied=true;return SST_PICKUP_LOCAL;
     }
+    if(!empty)empty=reclaim_for(s,&c->pickup.scene,c->epoch);
     if(!empty)return SST_PICKUP_FULL;
     *empty=(SstPickupClientRecord){.used=true,.source=c->from,.has_commit=true,.applied=c->snapshot,.commit=*c};
     return c->snapshot?SST_PICKUP_SNAPSHOT:SST_PICKUP_NEW;

@@ -79,6 +79,9 @@ static void diff_roster(SstNoticeState *s, const SstNoticeSample *in, uint64_t n
             if (s->leaving[j].used && s->leaving[j].peer.id == p->id) { s->leaving[j].used = false; returning = true; }
         if (returning) continue; // brief roster gap: no "left" and no "joined"
         if (!s->in_game) continue; // title/loading: stale by the time gameplay starts
+        // The built-in host sends an empty WELCOME list, then one JOIN per present player; a
+        // sample between them must not announce the existing players as new arrivals.
+        if (now < s->roster_settle_ms) continue;
         SstNoticePeer named = *p; named.name[SST_STR - 1] = 0;
         snprintf(push(s, SST_NOTICE_PEER_JOINED, p->id, now)->text, SST_NOTICE_TEXT, "%s joined the session.",
                  peer_name(&named));
@@ -129,6 +132,7 @@ void sst_notice_observe(SstNoticeState *s, const SstNoticeSample *in, uint64_t n
                 s->udp_noticed = false;
                 clear_leaving(s);
                 baseline(s, in);
+                s->roster_settle_ms = now + SST_NOTICE_ROSTER_SETTLE_MS;
                 s->status = SST_ONLINE; s->generation = in->generation;
             } else if (in->failure != SST_FAIL_NONE) {
                 clear_leaving(s); // tearing down: the roster is being cleared, nobody left

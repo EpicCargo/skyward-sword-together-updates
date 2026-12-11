@@ -1,0 +1,27 @@
+From d00b214f111061cc79978546618de2ac95251622 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Fri, 11 Dec 2026 07:06:00 -0500
+Subject: [PATCH] Multiplayer tab: explain a full session instead of the
+ build/room mismatch hint
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/ui/multiplayer_tab.mm | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/runtime/ui/multiplayer_tab.mm b/runtime/ui/multiplayer_tab.mm
+index 99a67bb..cf3220b 100644
+--- a/runtime/ui/multiplayer_tab.mm
++++ b/runtime/ui/multiplayer_tab.mm
+@@ -36,7 +36,7 @@ void tab_multiplayer(float scale) {
+     SstNetDiag diag = sst_net_diag();
+     if (st == SST_CONNECTING) ImGui::TextDisabled("Connection: %s", sst_net_phase_name(diag.phase));
+     if (diag.failure != SST_FAIL_NONE && st != SST_ONLINE)
+-        ImGui::TextWrapped("%s", sst_net_failure_hint(diag.failure));
++        ImGui::TextWrapped("%s", sst_net_diag_hint(&diag));
+     uint16_t host_port = sst_host_port();
+     char session_code[7]; bool session_creator = false;
+     if (sst_game_session(session_code, sizeof session_code, &session_creator))
+-- 
+2.43.0
+

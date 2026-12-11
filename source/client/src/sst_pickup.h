@@ -103,7 +103,9 @@ bool sst_pickup_local(SstPickupState *state, uint16_t mine, const SstPickup *pic
 // LOCAL/SNAPSHOT record consumption; SEEN means processing/no-award was already recorded.
 // Every decision is inventory-neutral; the caller must never grant peers this pickup's reward.
 // Live commits from every area are accepted. Dedup key includes source epoch+scene+canonical key.
-// Malformed/conflicting/full input does not mutate state. Unknown-epoch local proof suppresses a
+// Malformed/conflicting input does not mutate state. A full table first reclaims processed
+// receipts of an area incarnation the host has replaced (an older epoch of the same area); with
+// nothing reclaimable it returns FULL without mutating state. Unknown-epoch local proof suppresses a
 // different collector's simultaneous commit only within LOCAL_FRESH_MS; exact source/sequence
 // ACK or known equal epoch stays valid. Transport authenticates each incoming area incarnation.
 SstPickupDecision sst_pickup_accept(SstPickupState *state, const SstPickupCommit *commit, uint64_t now_ms);

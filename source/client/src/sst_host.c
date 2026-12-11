@@ -155,6 +155,16 @@ static bool udp_send(Host *h, Peer *to, unsigned type, const uint8_t *body, size
     return sst_socket_sendto(h->udp,out,len,(void *)&to->udp_address,sizeof to->udp_address)==(ptrdiff_t)len;
 }
 static bool forward_reliable; // set while forwarding a frame that arrived over TCP
+// How many UDP senders share `to`'s downlink bucket: the other players in its area whose
+// movement can arrive over UDP (at least 1). See sst_udp_spend_share.
+static unsigned udp_share(const Host *h, const Peer *to) {
+    unsigned k = 0;
+    for (int i = 0; i < CONNECTIONS; i++) {
+        const Peer *o = &h->peer[i];
+        if (o != to && o->id && o->fd != SST_INVALID_SOCKET && o->udp_scene_ready && sst_world_same_area(&o->scene, &to->scene)) k++;
+    }
+    return k ? k : 1;
+}
 // A starved UDP budget spills at most one MOTION per SST_UDP_MOTION_SPILL_MS to TCP. An owner
 // sends all actors in one burst, so take the next higher actor key each time. Wrap to a lower key
 // only once that key comes round again with nothing higher in between (a full burst passed), so
@@ -193,8 +203,8 @@ static void forward(Host *h, Peer *from, unsigned type, const uint8_t *body, siz
             live[0]=from->id; live[1]=from->id>>8;
             sst_udp_put32(live+2,from->udp_scene); sst_udp_put32(live+6,to->udp_scene);
             memcpy(live+10,body,n);
-            if (type==MOTION ? sst_udp_spend_reserve(&to->udp_budget,sst_now_ms(),SST_UDP_HEADER+10+n,SST_UDP_POSE_RESERVE)
-                             : sst_udp_spend(&to->udp_budget,sst_now_ms(),SST_UDP_HEADER+10+n)) {
+            if (sst_udp_spend_share(&to->udp_budget,sst_now_ms(),SST_UDP_HEADER+10+n,type==MOTION ? SST_UDP_POSE_RESERVE : 0,
+                                    udp_share(h,to))) {
                 if (udp_send(h,to,type,live,10+n) && type==MOTION) to->motion_spill_at=sst_now_ms(); // UDP still carries some
             }
             else if (type==POSE && to->tx_n < TX_MAX / 4)

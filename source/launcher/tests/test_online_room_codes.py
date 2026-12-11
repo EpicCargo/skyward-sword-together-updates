@@ -271,6 +271,26 @@ class ActualWorkerRoomCodes(unittest.TestCase):
             with self.assertRaises(online.TransportError) as caught:
                 fourth.join(host.code)
             self.assertEqual(caught.exception.reason, "room_full")
+            # A bridge that is already running when the room fills (a reconnect racing the
+            # worker's stale socket, or a fifth player) hands the game the host's retryable
+            # "Session full" rejection instead of a bare close.
+            bridge = transport.GuestTunnel(url, host.code).start(); self.addCleanup(bridge.close)
+            sock = socket.create_connection(bridge.address(), timeout=5); self.addCleanup(sock.close)
+            body = struct.pack("<H", online.SST_PROTO) + string("Fifth") + string(host.code) + string("") + os.urandom(16)
+            sock.sendall(struct.pack("<IB", len(body) + 1, 1) + body)  # the game speaks first
+            data = b""
+            while True:
+                try:
+                    chunk = sock.recv(4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                data += chunk
+            self.assertGreaterEqual(len(data), 6, data)
+            size, kind = struct.unpack_from("<IB", data)
+            self.assertEqual(kind, 0x05)
+            self.assertTrue(data[6:6 + data[5]].startswith(b"Session full"), data)
             code = host.code
             host.close()
             # Guests already in the room learn that the host left, not a generic drop.

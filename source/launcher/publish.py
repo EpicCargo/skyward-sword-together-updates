@@ -27,6 +27,13 @@ def windows_release(source: Path,out:Path,rid:str,platform='windows-x86_64',prev
     manifest_name=f'sst-manifest-{platform}-{rid}.json'
     if archive.exists() or archive.is_symlink() or (out/manifest_name).exists() or (out/manifest_name).is_symlink():
         raise UpdateError('Output already exists; choose a new release ID/directory.')
+    old=None
+    if previous:
+        old=json.loads(previous.read_text());validate_manifest(old)
+        # A patch is keyed by its exact base build; the launcher refuses it on any other base.
+        if old.get('platform')!=platform:raise UpdateError(f'The previous manifest is for {old.get("platform")}, not {platform}; no patch was built.')
+        if not isinstance(old.get('release_id'),str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,95}',old['release_id']) or old['release_id']==rid:
+            raise UpdateError('The previous manifest must name a different, valid release ID.')
     files={}
     with zipfile.ZipFile(source) as z:
         for info in z.infolist():
@@ -41,10 +48,9 @@ def windows_release(source: Path,out:Path,rid:str,platform='windows-x86_64',prev
     atomic_json(out/manifest_name,manifest)
     entry={'url':archive.name,'size':archive.stat().st_size,'sha256':digest(archive),'prefix':prefix,'kind':'full',
            'manifest':manifest_name,'manifest_sha256':digest(out/manifest_name)}
-    if previous:
-        old=json.loads(previous.read_text());validate_manifest(old)
+    if old:
         changed={n for n,m in files.items() if old['files'].get(n)!=m};patch=out/f'SST-patch-{platform}-{old["release_id"]}-to-{rid}.zip'
-        with zipfile.ZipFile(source) as src,zipfile.ZipFile(patch,'w',zipfile.ZIP_DEFLATED,compresslevel=6) as dst:
+        with zipfile.ZipFile(source) as src,zipfile.ZipFile(patch,'x',zipfile.ZIP_DEFLATED,compresslevel=6) as dst:
             for n in sorted(changed):dst.writestr(prefix+n,src.read(prefix+n))
         entry['patches']={old['release_id']:{'url':patch.name,'size':patch.stat().st_size,'sha256':digest(patch),'prefix':prefix}}
     return entry,manifest

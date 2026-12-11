@@ -61,7 +61,7 @@ wait:
     }
     fprintf(stderr,"FAIL: %s\n",why[0]?why:"host did not complete the handshake and heartbeat in time");
     SstNetDiag diag=sst_net_diag();
-    const char *hint=sst_net_failure_hint(diag.failure);
+    const char *hint=sst_net_diag_hint(&diag);
     if (hint[0]) fprintf(stderr,"Hint: %s\n",hint);
     sst_net_stop();
     return 1;

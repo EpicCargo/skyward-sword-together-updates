@@ -15,6 +15,7 @@ extern "C" {
 #define SST_NOTICE_SHOW_MS 4000      // visible time, counted from the first drawable frame
 #define SST_NOTICE_FADE_MS 500       // fade out over the last part of the visible time
 #define SST_NOTICE_LEAVE_SETTLE_MS 500 // a roster drop must survive this long to be a real "left"
+#define SST_NOTICE_ROSTER_SETTLE_MS 250 // peers listed right after a handshake (host JOIN replay) are not news
 #define SST_NOTICE_UNSHOWN_MS 15000  // drop a notice that never became drawable (title, long loads)
 #define SST_NOTICE_MAX 4
 #define SST_NOTICE_TEXT 200
@@ -64,6 +65,7 @@ typedef struct {
     bool lost;                // a loss was announced; the next handshake says "reconnected"
     SstNetFailure join_failure; // failure class last announced for a join that has not reached ONLINE
     bool udp_noticed;         // UDP_BLOCKED already announced for this handshake generation
+    uint64_t roster_settle_ms; // until then, peers appearing after a handshake are part of its roster
     int peer_count;
     SstNoticePeer peers[SST_MAX_PLAYERS];
     struct { SstNoticePeer peer; uint64_t at_ms; bool used; } leaving[SST_MAX_PLAYERS];

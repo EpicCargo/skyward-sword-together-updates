@@ -4,6 +4,7 @@
 #include "sst_net.h"
 #include "sst_game.h"
 #include "sst_remote.h"
+#include "sst_world.h"
 
 #include <math.h>
 #include <string.h>
@@ -58,11 +59,22 @@ void sst_draw_rect_filled(float x, float y, float w, float h, unsigned col);
 #define COL_RED   0xFF2222DD
 #define COL_BG    0xAA000000
 
+// Avatars are depth-tested world geometry drawn with Link's own draws, so native fades, letterbox
+// and menus cover them and they vanish when Link is not drawn. These ImGui labels are drawn after
+// the whole frame: without this gate they float over the native map/inventory, dialogue, cutscenes
+// and the death/Game Over screen. Pose flag bit 6 is event || native pause || trial stage
+// (engine sst_world.c); a Silent Realm sets it for the whole stage, so trials keep their labels.
+static bool sst_overlay_suppressed(const SstLocal *local) {
+    if (!local || !local->valid || !local->pose.max_health || !local->pose.health) return true;
+    return (sst_world_pose_flags() & 0x40) && !sst_world_trial_stage(local->scene.stage);
+}
+
 void sst_overlay_draw(const SstCamera *camera) {
     if (!camera || !g_sst.show_names) return;
 
     SstLocal local = sst_game_local();
     if (!local.valid || !local.pose.max_health) return;
+    if (sst_overlay_suppressed(&local)) return;
     SstRemote remotes[SST_MAX_PLAYERS];
     int n = sst_remote_network_sample(&local.scene, remotes, SST_MAX_PLAYERS);
     for (int i = 0; i < n; i++) {

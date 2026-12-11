@@ -227,7 +227,7 @@ test("the message limit still applies inside a new backward-clock rate window", 
   const f = await hosted(), a = await guest(f);
   const wall = Date.now() - 2000;
   t.mock.method(Date, "now", () => wall);
-  for (let i = 0; i < 512; i++) await f.room.webSocketMessage(f.host, mux(2, 999));
+  for (let i = 0; i < 3 * 512; i++) await f.room.webSocketMessage(f.host, mux(2, 999));
   assert.equal(f.host.readyState, 1); assert.equal(a.readyState, 1);
   await f.room.webSocketMessage(f.host, mux(2, 999));
   assert.equal(f.host.readyState, 3); assert.equal(a.readyState, 3);
@@ -577,4 +577,32 @@ test("room codes are uniform over the 32-symbol alphabet and creation retries a 
     const response = await worker.fetch(request("/api/rooms", { method: "POST" }), env);
     assert.equal(response.status, 201); assert.notEqual((await response.json()).code, taken);
   } finally { crypto.getRandomValues = original; }
+});
+
+test("four players: the host socket carries three guests' channels at a full guest rate each", async t => {
+  const f = await hosted(), guests = [await guest(f), await guest(f), await guest(f)];
+  const wall = Date.now();
+  t.mock.method(Date, "now", () => wall);
+  const hostState = f.host.deserializeAttachment(); hostState.rate_at = wall; hostState.rate_messages = 0; hostState.rate_bytes = 0;
+  f.host.serializeAttachment(hostState); // the three OPEN acknowledgements are not part of this second
+  // Each guest may send 512 messages a second; the host multiplexes all three channels.
+  for (let i = 0; i < 512; i++) for (const g of guests) await f.room.webSocketMessage(f.host, mux(2, 999));
+  assert.equal(f.host.readyState, 1); assert.equal(f.room.meta.revoked, false);
+  for (const g of guests) assert.equal(g.readyState, 1);
+  await f.room.webSocketMessage(f.host, mux(2, 999));
+  assert.equal(f.host.readyState, 3); assert.equal(f.room.meta.revoked, true);
+});
+
+test("a guest socket keeps the single-channel message limit", async t => {
+  const f = await hosted(), a = await guest(f);
+  const wall = Date.now();
+  t.mock.method(Date, "now", () => wall);
+  const payload = Uint8Array.from([45]);
+  for (let i = 0; i < 512; i++) {
+    await f.room.webSocketMessage(a, payload);
+    await ack(f, f.host, f.host.sent.at(-1));
+  }
+  assert.equal(a.readyState, 1); assert.equal(f.host.readyState, 1);
+  await f.room.webSocketMessage(a, payload);
+  assert.equal(a.readyState, 3); assert.equal(f.host.readyState, 1);
 });

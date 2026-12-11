@@ -49,6 +49,30 @@ int main(void) {
         SstUdpBudget c={.at=1000,.credit=SST_UDP_HEADER+4+36+SST_UDP_POSE_RESERVE,.rate=6000};
         assert(sst_udp_spend_reserve(&c,1000,SST_UDP_HEADER+4+36,SST_UDP_POSE_RESERVE) && c.credit==SST_UDP_POSE_RESERVE);
     }
+    {   // Host fan-in: one receiver's bucket carries three senders' 60 Hz poses plus the owner's
+        // MOTION bursts (16 actors at 10 Hz) from a fresh/just-halved 6000 B/s rate. Split three
+        // ways (share 1) the poses alone overrun it and MOTION only spends the initial credit; with
+        // share 3 every pose fits and MOTION gets through.
+        const size_t pose=SST_UDP_HEADER+10+36, mot=SST_UDP_HEADER+10+80;
+        for (unsigned share=1;share<=3;share+=2) {
+            SstUdpBudget b={0};
+            unsigned poses[3]={0},motions=0,offered=0;
+            for (uint64_t t=1000;t<3000;t+=1) {
+                if (t%17==0) for (unsigned s=0;s<3;s++) { offered++; poses[s]+=sst_udp_spend_share(&b,t,pose,0,share); }
+                if (t%100==0) for (unsigned a=0;a<16;a++) motions+=sst_udp_spend_share(&b,t,mot,SST_UDP_POSE_RESERVE,share);
+            }
+            unsigned total=poses[0]+poses[1]+poses[2];
+            fprintf(stderr,"fan-in share %u: poses %u/%u/%u of %u, motion %u\n",share,poses[0],poses[1],poses[2],offered,motions);
+            if (share==1) assert(total<offered/2 && motions<=16); // only the initial credit
+            else {
+                assert(total==offered && motions>0);
+                for (unsigned s=0;s<3;s++) assert(poses[s]*3==offered);
+            }
+        }
+        // share 1 is the client bucket: identical to sst_udp_spend_reserve.
+        SstUdpBudget x={0},y={0};
+        for (uint64_t t=0;t<500;t+=7) assert(sst_udp_spend_share(&x,t,90,0,1)==sst_udp_spend(&y,t,90) && x.credit==y.credit);
+    }
     udp_active=true; udp_scene=1;
     Buf body={.n=36};
     for (unsigned i=0;i<SST_ENEMIES+100;i++) queue_live(T_MOTION,&body,i+1);

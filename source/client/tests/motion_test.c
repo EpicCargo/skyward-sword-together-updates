@@ -4,7 +4,50 @@
 #include <stdio.h>
 #include <string.h>
 
+// Four players, each electing from its own view (itself plus the other three): every client
+// must name the same owner, as the host does, through incumbency, an ineligible owner and the
+// owner leaving with three or two players left.
+static uint16_t elect_from(uint16_t self, const uint16_t *ids, const bool *present, const bool *eligible, int n,
+                           const SstScene *area, uint16_t incumbent) {
+    SstPlayer others[4] = {0}; int count = 0; bool mine_ok = false;
+    for (int i = 0; i < n; i++) {
+        if (!present[i]) continue;
+        if (ids[i] == self) { mine_ok = eligible[i]; continue; }
+        others[count] = (SstPlayer){.active = true, .id = ids[i], .has_pose = true, .scene = *area,
+            .pose_time_ms = 1000, .pose = {.health = 24, .equip_flags = eligible[i] ? SST_MOTION_CAPABLE : 0x40}};
+        strcpy(others[count].team, "coop"); count++;
+    }
+    return sst_motion_owner_sticky(self, mine_ok, area, "coop", others, count, 1100, incumbent);
+}
+static uint16_t agreed_owner(const uint16_t *ids, const bool *present, const bool *eligible, int n,
+                             const SstScene *area, uint16_t incumbent) {
+    uint16_t owner = 0xffff;
+    for (int i = 0; i < n; i++) {
+        if (!present[i]) continue;
+        uint16_t o = elect_from(ids[i], ids, present, eligible, n, area, incumbent);
+        if (owner == 0xffff) owner = o;
+        assert(o == owner); // every perspective agrees
+    }
+    return owner;
+}
+static void four_player_agreement(void) {
+    SstScene area = {.stage = "D100", .room = 2};
+    const uint16_t ids[4] = {7, 3, 12, 5}; // join order differs from id order
+    bool present[4] = {true, true, true, true}, eligible[4] = {true, true, true, true};
+    assert(agreed_owner(ids, present, eligible, 4, &area, 0) == 3);   // lowest id
+    assert(agreed_owner(ids, present, eligible, 4, &area, 12) == 12); // sticky incumbent
+    eligible[2] = false;                                               // incumbent in a cutscene
+    assert(agreed_owner(ids, present, eligible, 4, &area, 12) == 3);
+    eligible[2] = true; present[1] = false;                            // owner 3 leaves: three remain
+    assert(agreed_owner(ids, present, eligible, 4, &area, 3) == 5);
+    present[3] = false;                                                // then 5 leaves: two remain
+    assert(agreed_owner(ids, present, eligible, 4, &area, 5) == 7);
+    eligible[0] = false;                                               // 7 ineligible: 12 alone
+    assert(agreed_owner(ids, present, eligible, 4, &area, 7) == 12);
+}
+
 int main(void) {
+    four_player_agreement();
     SstScene area = {.stage = "D000"};
     SstPlayer ps[3] = {0};
     for (int i = 0; i < 3; i++) {

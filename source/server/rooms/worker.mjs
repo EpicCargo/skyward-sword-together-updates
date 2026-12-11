@@ -7,6 +7,10 @@ const TTL_MS = 6 * 60 * 60 * 1000;
 const MAX_DATA = 32768;
 const MAX_PENDING = 256 * 1024;
 const MAX_CREDITS = 512;
+const MAX_GUESTS = 3; // the host plus 3 guests: SST_COOP_PLAYERS in the client
+// Per-socket rate limit per second. The host socket multiplexes every guest's channel (data and
+// credit acknowledgements), so its allowance scales with the guests it can serve.
+const RATE_MESSAGES = 512, RATE_BYTES = 1024 * 1024;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const OPEN = 1, DATA = 2, CLOSE = 3;
@@ -94,7 +98,7 @@ export default {
           if (result.status !== 201) return json(503, "room_create_failed");
           const base = `wss://${url.host}/r/${code}`;
           return json(201, null, { version: 1, code, host_token: token, expires_at_ms: expires,
-            host_url: base + "/host", join_url: base + "/join", max_guests: 3, max_data_bytes: MAX_DATA,
+            host_url: base + "/host", join_url: base + "/join", max_guests: MAX_GUESTS, max_data_bytes: MAX_DATA,
             credit_ack: true, envelope_bytes: 8 });
         }
         return json(503, "room_codes_busy");
@@ -173,7 +177,7 @@ export class RoomRelay extends DurableObject {
       if (this.meta.connected) { await this.revoke("Host disconnected"); return json(410, "room_gone"); }
     } else {
       if (!hosts.length) { if (this.meta.connected) await this.revoke("Host disconnected"); return json(this.meta.revoked ? 410 : 409, this.meta.revoked ? "room_gone" : "host_not_connected"); }
-      if (this.activeSockets("guest").length >= 3) return json(409, "room_full");
+      if (this.activeSockets("guest").length >= MAX_GUESTS) return json(409, "room_full");
     }
     const pair = new WebSocketPair(), [client, server] = Object.values(pair);
     server.binaryType = "arraybuffer";
@@ -268,7 +272,8 @@ export class RoomRelay extends DurableObject {
       state.rate_at = now; state.rate_bytes = state.rate_messages = 0;
     }
     state.rate_bytes += size; state.rate_messages++; setState(ws, state);
-    if (state.rate_messages > 512 || state.rate_bytes > 1024 * 1024) { await this.disconnect(ws, 1013, "Rate limit"); return; }
+    const share = state.role === "host" ? MAX_GUESTS : 1;
+    if (state.rate_messages > RATE_MESSAGES * share || state.rate_bytes > RATE_BYTES * share) { await this.disconnect(ws, 1013, "Rate limit"); return; }
     if (typeof message === "string") { if (!this.acknowledge(ws, message)) await this.disconnect(ws, 1008, "Invalid credit acknowledgement"); return; }
     if (!bytes) { await this.disconnect(ws, 1003, "Binary transport required"); return; }
     if (state.role === "guest") {

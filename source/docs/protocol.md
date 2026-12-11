@@ -397,8 +397,10 @@ samples is pending live verification.
 - A reconnect with the same `session` replaces the old connection and keeps the player id.
 - `Session full (4 players)` is transient: a restarted game can arrive before the host reaps its
   previous socket. Clients with auto-reconnect keep retrying with backoff; other ERRORs are final.
-  Clients match the `Session full` prefix, so the relay's `Session full (relay has no free player
-  slots)` (all ids held) retries the same way. The relay cannot reject a wrong room or team (any
+  The relay sends the same text to a fifth player of one room+team (it counts per team, since a
+  relay room can hold several teams). Clients match the `Session full` prefix, so the relay's
+  `Session full (relay has no free player slots)` (all ids held) and the room bridge's
+  `Session full (4 players: the host plus 3 guests)` (worker 409 `room_full`) retry the same way. The relay cannot reject a wrong room or team (any
   name opens a room); it only logs a `note:` for a joiner alone in a room while another room has players.
   Backoff restarts at one second after every completed handshake.
 - New ids skip ids held by connected players or reserved for a recent session's rejoin, so the

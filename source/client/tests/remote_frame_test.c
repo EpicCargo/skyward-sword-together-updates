@@ -247,11 +247,47 @@ static void void_out_revokes_carry_and_snaps(void) {
     }
     assert(landed);
 }
+// Local render stall (loading hitch, minimised window, a menu that stops presenting): the render
+// thread calls nothing while the teammate keeps walking. No label/body may use the old snapshot,
+// and on resume the avatar must appear at the fresh position, never slide or extrapolate from a
+// minute-old history. A sub-second stall keeps interpolating between real samples only.
+static void long_local_stall_resumes_fresh(void) {
+    status=SST_ONLINE;start();uint64_t frame=2000;SstRemote out[SST_MAX_PLAYERS];
+    for(unsigned i=0;i<40;i++){now_ms+=34;observation((float)i*5);sst_remote_frame(&scene,frame++);(void)one();}
+    float before=one().pose.pos[0];assert(before<=195);
+    // 60 s with no presented frame; the peer walked about 1800 ticks away.
+    for(unsigned i=0;i<1800;i++){now_ms+=33;observation(20000.f+(float)i);}
+    assert(!sst_remote_network_sample(&scene,out,SST_MAX_PLAYERS)); // stale snapshot never shown
+    SstPose held;assert(!sst_remote_displayed(&scene,2,player.presence_generation,&held));
+    float newest=player.pose.pos[0];
+    sst_remote_frame(&scene,frame++);
+    assert(one().pose.pos[0]==newest); // fresh history: exactly the newest sample, no slide
+    float last=newest;
+    for(unsigned i=1;i<=30;i++) {
+        now_ms+=34;observation(newest+(float)i*5);sst_remote_frame(&scene,frame++);
+        float x=one().pose.pos[0];
+        assert(x>=last && x>=newest && x<=player.pose.pos[0]+10.f); // monotonic, bounded extrapolation
+        last=x;
+    }
+    // 900 ms stall (under the 1 s history horizon) with real movement: the playout continues
+    // between the two real samples and never overshoots the newest.
+    float a=last;uint32_t tick0=player.pose.tick;
+    for(unsigned i=1;i<=27;i++){now_ms+=33;observation(a+(float)i*10);}
+    float b=player.pose.pos[0];assert(player.pose.tick==tick0+27);
+    last=a-100;
+    for(unsigned i=0;i<30;i++) {
+        sst_remote_frame(&scene,frame++);float x=one().pose.pos[0];
+        assert(x>=a-50 && x<=b+20 && x>=last);last=x;
+        now_ms+=34;observation(b);
+    }
+    assert(last>=b-1);
+}
 int main(void) {
     legacy_capture_free_interval();frame_driven_carrier();identities_and_resets();
     actual_carry_receipts();
     latest_source_revokes_delayed_carry();
     void_out_revokes_carry_and_snaps();
+    long_local_stall_resumes_fresh();
     puts("remote frame: carrier stays interpolated without labels/body; frame reuse, TTL, source expiry and identities PASS");
     return 0;
 }

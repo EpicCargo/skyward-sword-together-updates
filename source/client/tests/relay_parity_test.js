@@ -186,6 +186,29 @@ class Session {
     const done = until(c, f => f.type === WORLD_DONE && f.body.equals(b), 3000).catch(() => {});
     c.sock.write(frame(WORLD_REQUEST, b)); await done; await ping(c);
   }
+  // A join the backend refuses (ERROR then close), stored as `alias` for the trace; the session
+  // is kept so a later join(name) is the same client retrying.
+  async refused(name, alias) {
+    const session = this.sessions.get(name) ?? this.session++;
+    this.sessions.set(name, session);
+    const probe = await new Promise(resolve => {
+      const sock = net.connect(this.backend.port, '127.0.0.1', () => {
+        const hello = Buffer.alloc(2); hello.writeUInt16LE(PROTO);
+        sock.write(frame(HELLO, hello, strBuf(name), strBuf(ROOM), strBuf(TEAM), Buffer.alloc(16, session)));
+      });
+      let buf = Buffer.alloc(0); const frames = [];
+      sock.on('data', d => { buf = Buffer.concat([buf, d]); });
+      sock.on('error', () => {});
+      sock.on('close', () => {
+        while (buf.length >= 4 && buf.length >= 4 + buf.readUInt32LE(0)) {
+          const len = buf.readUInt32LE(0); frames.push({ type: buf[4], body: Buffer.from(buf.subarray(5, 4 + len)) }); buf = buf.subarray(4 + len);
+        }
+        resolve({ name, frames, closed: true, id: 0, sock });
+      });
+    });
+    assert.ok(probe.frames.every(f => f.type !== WELCOME), `${name} was admitted`);
+    this.peers.set(alias, probe);
+  }
   peer(name) { return this.peers.get(name); }
   // Writes one frame and waits for the host to have processed it, so sends from different
   // peers keep the script's order on both backends.
@@ -462,6 +485,25 @@ const scenarios = [
     assert.strictEqual(lines(t.C, 2).length, 5);
     assert.ok(t.D.some(l => l.startsWith('5 ')) && t.D.at(-1) === 'closed');
   } },
+  { name: 'four players race one PICKUP and one CHEST: one winner, losers get their own snapshot, other area NEW', compare: new Set([PICKUP, CHEST]), async run(s) {
+    await s.join('A', 'B', 'C', 'D');
+    for (const n of ['A', 'B', 'C']) await s.place(n, 'F001r', 1, 1, 5);
+    await s.place('D', 'F001r', 2, 1);
+    for (const n of ['A', 'B', 'C', 'D']) await s.pose(n);
+    // Raw peers never apply a commit, so each claim is sent as if none had arrived yet; the
+    // script orders them (C, then B, then A) so both backends see the same arrival order.
+    for (const n of ['C', 'B', 'A']) await s.send(n, PICKUP, pickup({ seq: 1 }));
+    for (const n of ['B', 'C', 'A']) await s.send(n, CHEST, chest(900, 3));
+    await s.sync();
+  }, check(t) {
+    const lines = (l, kind) => l.filter(x => x.startsWith(`33 0${kind}`));
+    for (const n of ['A', 'B', 'C', 'D']) assert.strictEqual(lines(t[n], 1).length, 1, `${n}: one live commit`);
+    for (const n of ['A', 'B']) assert.strictEqual(lines(t[n], 2).length, 1, `${n}: its duplicate answered`);
+    assert.strictEqual(lines(t.C, 2).length + lines(t.D, 2).length, 0);
+    // The first CHEST (B's) is cached and forwarded once to the three others; later claims are dropped.
+    for (const n of ['A', 'C', 'D']) assert.deepStrictEqual(t[n].filter(l => l.startsWith('23 ')).map(l => l.split(' ')[1]), ['from=B']);
+    assert.strictEqual(t.B.filter(l => l.startsWith('23 ')).length, 0);
+  } },
   { name: 'FLAG merge/validation, exact CHEST identities, claims never retire switches, WORLD_REQUEST replay order', compare: new Set([POSE, FLAG, CHEST, WORLD_DONE, ERROR]), async run(s) {
     await s.join('A', 'B');
     for (const n of ['A', 'B']) await s.place(n, 'F001r', 1, 1);
@@ -559,6 +601,28 @@ const scenarios = [
       'Invalid enemy event', 'Invalid enemy movement', 'Invalid enemy movement', 'Invalid chest reward', 'Unsupported chest reward',
       'Invalid scene', 'Invalid shared flag']);
   } },
+  { name: 'four-player cap: a fifth gets "Session full" without spending an id; reconnect while full; slot reuse',
+    compare: new Set([ERROR, POSE]), async run(s) {
+    await s.join('A', 'B', 'C', 'D');
+    for (const n of ['A', 'B', 'C', 'D']) await s.place(n, 'F001r', 1, 1);
+    await s.refused('E', 'E0');                   // the fifth teammate: refused before an id is handed out
+    await s.rejoin('A', 'A0');                    // a live player's reconnect still fits while full
+    await s.place('A', 'F001r', 1, 1);
+    await s.disconnect('C');
+    await s.join('E');                            // the retry takes the freed seat with the next new id
+    await s.place('E', 'F001r', 1, 1);
+    await s.refused('F', 'F0');                   // full again
+    for (const n of ['A', 'B', 'D', 'E']) await s.pose(n);
+    await s.sync();
+  }, check(t) {
+    for (const n of ['E0', 'F0']) {
+      assert.strictEqual(t[n].length, 2, t[n].join('\n'));
+      assert.strictEqual(Buffer.from(t[n][0].split(' ')[1], 'hex').subarray(1).toString(), 'Session full (4 players)');
+      assert.strictEqual(t[n][1], 'closed');
+    }
+    for (const n of ['A', 'B', 'D', 'E'])            // each of the four sees the three others' poses
+      for (const o of ['A', 'B', 'D', 'E']) if (o !== n) assert.strictEqual(count(t[n], POSE, o), 1, `${n} from ${o}`);
+  } },
   { name: 'empty room and "public" are one room', room: 'public', compare: new Set([POSE]), async run(s) {
     await s.joinRoom('A', ''); await s.joinRoom('B', 'public');
     for (const n of ['A', 'B']) await s.place(n, 'F001r', 1, 1);
@@ -633,6 +697,16 @@ async function relayOnly() {
     assert.strictEqual(t.X.filter(l => l.startsWith('36 from=host ')).length, 0);
     assert.strictEqual(count(t.B, SKEL), 0);
   } finally { s.close(); await backend.stop(); }
+  // The relay can hold several teams in one room: the four-player cap is per room+team.
+  const cap = await startRelay();
+  const c = new Session(cap);
+  try {
+    await c.join('A', 'B', 'C', 'D');
+    const other = await connect(cap.port, 'X', 99, 'other'); c.peers.set('X', other);
+    await c.refused('E', 'E0');
+    assert.ok(other.id > 0, 'another team in the same room is not counted against this team');
+    assert.ok(c.peer('E0').frames.some(f => f.type === ERROR && f.body.subarray(1).toString() === 'Session full (4 players)'));
+  } finally { c.close(); await cap.stop(); }
 }
 
 // A HELLO from another build (or one too short to carry a version) gets one readable ERROR, then close.
@@ -715,7 +789,7 @@ async function versionGate(backend) {
     }
     catch (e) { failures++; console.error(`VERSION GATE FAIL: ${backend.name}: ${e.message}`); } finally { await backend.stop(); }
   }
-  try { await relayOnly(); console.log('relay-only ok: malformed 0x32/0x34 ignored without disconnect, team scoping'); }
+  try { await relayOnly(); console.log('relay-only ok: malformed 0x32/0x34 ignored without disconnect, team scoping, per-team four-player cap'); }
   catch (e) { failures++; console.error(`RELAY-ONLY FAIL: ${e.message}`); }
   if (failures) { console.error(`relay parity: ${failures} failure(s)`); process.exit(1); }
   console.log('relay parity PASS: C host and Node relay agree on 0x12/0x32/0x33/0x34/0x35/0x36, FLAG/CHEST/world replay, reconnect and ERROR delivery');

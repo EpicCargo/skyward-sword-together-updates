@@ -1,5 +1,5 @@
 diff --git a/sst_net.c b/sst_net.c
-index de27398..3df4d75 100644
+index de27398..3cbd1b9 100644
 --- a/sst_net.c
 +++ b/sst_net.c
 @@ -2,11 +2,13 @@
@@ -716,16 +716,26 @@ index de27398..3df4d75 100644
      failure=SST_FAIL_NONE;attempts=consecutive_failures=handshakes=0;retry_at=handshake_at=0;
      connect_timeout_ms=env_ms("SST_CONNECT_TIMEOUT_MS",5000);
      handshake_timeout_ms=env_ms("SST_HANDSHAKE_TIMEOUT_MS",10000);
-@@ -965,6 +1228,8 @@ SstNetDiag sst_net_diag(void) {
+@@ -965,8 +1228,18 @@ SstNetDiag sst_net_diag(void) {
      d.has_enemy_rx=enemy_rx_at!=0;d.has_motion_rx=motion_rx_at!=0;
      d.enemy_rx_age_ms=enemy_rx_at && now>=enemy_rx_at?now-enemy_rx_at:0;
      d.motion_rx_age_ms=motion_rx_at && now>=motion_rx_at?now-motion_rx_at:0;
 +    d.udp_state=sst_udp_state(cfg.use_udp,status==SST_ONLINE,handshakes && now>=handshake_at?now-handshake_at:0,
 +                              udp_offered,udp_active,udp_probes_sent,udp_probes_acked);
++    d.session_full=failure==SST_FAIL_REJECTED && !strncmp(last_error,"Session full",12);
      pthread_mutex_unlock(&mu);return d;
  }
++const char *sst_net_diag_hint(const SstNetDiag *d) {
++    if (!d) return "";
++    if (d->session_full)
++        return d->auto_reconnect ? "The session already has 4 players, the most co-op supports. Retrying until a player leaves."
++                                 : "The session already has 4 players, the most co-op supports. Join again after a player leaves.";
++    return sst_net_failure_hint(d->failure);
++}
  
-@@ -997,6 +1262,8 @@ SstConnectionStats sst_net_stats(void) {
+ SstStatus sst_net_status(char *why, int why_size) {
+     if (why && why_size > 0) { pthread_mutex_lock(&mu); snprintf(why, why_size, "%s", last_error); pthread_mutex_unlock(&mu); }
+@@ -997,6 +1270,8 @@ SstConnectionStats sst_net_stats(void) {
  void sst_net_send_scene(const SstScene *s) {
      pthread_mutex_lock(&mu);
      forget_props(0); prop_rate_at = 0; prop_carries = prop_places = 0;
@@ -734,7 +744,7 @@ index de27398..3df4d75 100644
      // Pickup commits and directed no-award ACKs survive ordinary area changes.
      my_scene = *s;
      have_scene = true;
-@@ -1011,10 +1278,26 @@ void sst_net_send_pose(const SstPose *p) {
+@@ -1011,10 +1286,26 @@ void sst_net_send_pose(const SstPose *p) {
      if (sock != SST_INVALID_SOCKET && status == SST_ONLINE &&
          ((udp_active && udp_scene) || send_len < 64 * 1024)) {
          Buf b = {.n = 0}; put_pose(&b, p); queue_live(T_POSE, &b,0);
@@ -761,7 +771,7 @@ index de27398..3df4d75 100644
  void sst_net_send_flag(uint8_t kind, uint16_t index, uint8_t value) {
      pthread_mutex_lock(&mu);
      if (sock != SST_INVALID_SOCKET && status == SST_ONLINE) {
-@@ -1107,6 +1390,7 @@ void sst_net_send_motion(const SstEnemyMotion *m) {
+@@ -1107,6 +1398,7 @@ void sst_net_send_motion(const SstEnemyMotion *m) {
          for (int i = 0; i < 3; i++) put16(&b, (uint16_t)m->rot[i]);
          for (int i = 0; i < 3; i++) putf(&b, m->velocity[i]);
          queue_live(T_MOTION, &b,m->key);
@@ -769,7 +779,7 @@ index de27398..3df4d75 100644
      }
      pthread_mutex_unlock(&mu);
  }
-@@ -1117,6 +1401,23 @@ void sst_net_poll_motion(SstMotionFn fn, void *user) {
+@@ -1117,6 +1409,23 @@ void sst_net_poll_motion(SstMotionFn fn, void *user) {
      pthread_mutex_unlock(&mu);
      if (fn) for (int i = 0; i < n; i++) fn(&batch[i], user);
  }
@@ -793,7 +803,7 @@ index de27398..3df4d75 100644
  void sst_net_send_prop(const SstProp *prop) {
      if (!sst_prop_valid(prop)) return;
      pthread_mutex_lock(&mu);
-@@ -1148,6 +1449,41 @@ void sst_net_poll_props(SstPropFn fn, void *user) {
+@@ -1148,6 +1457,41 @@ void sst_net_poll_props(SstPropFn fn, void *user) {
      pthread_mutex_unlock(&mu);
      if (fn) for (int i = 0; i < count; i++) fn(&batch[i], user);
  }
@@ -835,7 +845,7 @@ index de27398..3df4d75 100644
  bool sst_net_send_pickup(const SstPickup *pickup) {
      if (!sst_pickup_valid(pickup)) return false;
      bool queued = false;
-@@ -1187,9 +1523,38 @@ void sst_net_poll_chests(SstChestFn fn, void *user) {
+@@ -1187,9 +1531,38 @@ void sst_net_poll_chests(SstChestFn fn, void *user) {
      if (fn) for (int i = 0; i < n; i++) fn(&batch[i], user);
  }
  uint16_t sst_net_motion_owner(const SstScene *scene, bool eligible) {

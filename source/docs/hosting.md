@@ -125,8 +125,10 @@ node server/relay.js            # TCP port 7623
 PORT=9000 node server/relay.js  # another port
 ```
 
-Enter its address with **Join game**. The four-player limit applies to the built-in host; the legacy
-relay retains its existing room behavior and uses TCP even when the UDP option is on.
+Enter its address with **Join game**. The four-player limit applies to the built-in host and the
+relay alike: the relay admits four players per Room and Team (a fifth gets `Session full (4 players)`
+and keeps retrying), while one Room may still hold several Teams. The relay uses TCP even when the
+UDP option is on.
 `node server/relay.js --selftest [PORT]` checks the port binding and prints what to forward (see the checklist above). Neither transport currently provides encryption or account
 authentication. Room names separate groups; they are not passwords.
 

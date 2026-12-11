@@ -22,6 +22,9 @@ const heartPickups = new Set([993, 1028, 1446, 1576, 2343]);
 const knownContainerItem = i => rewardCatalogue.get(i) ?? batreauxRewards.get(i) ??
   (keyPieces.has(i) ? 28 : heartPickups.has(i) ? 94 : crystalReceipts.has(i) ? 48 : undefined);
 const MAX_FRAME = 65536; // the built-in host refuses client frames over 512 bytes; the relay keeps its limit
+// sst_host.h SST_COOP_PLAYERS: one co-op team holds at most four players (the room worker's
+// host plus max_guests 3). A room may hold several teams, so the relay counts per room+team.
+const COOP_PLAYERS = 4;
 // Monotonic milliseconds (like sst_now_ms in the C host): a wall-clock step on the relay machine
 // must not keep an old pose fresh or a stale enemy-motion incumbent elected.
 const wallStart = Date.now(), monoStart = performance.now();
@@ -518,6 +521,10 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
       log(`reconnect #${p.id} ${name}`);
     } else {
       if (p) leave(p);
+      // sst_host.c hello(): refuse a fifth teammate before an id or rejoin record is spent.
+      // A reconnect (same session, room and team) took the branch above and is never refused.
+      const teammates = [...room(roomName).players.values()].filter(o => o.sock && o.team === team).length;
+      if (teammates >= COOP_PLAYERS) { sock.end(frame(T.ERROR, strBuf(`Session full (${COOP_PLAYERS} players)`))); return null; }
       const kept = history.find(h => h.session === session && ![...sessions.values()].some(s => s.id === h.id));
       const id = kept ? kept.id : allocId();
       // "Session full" like sst_host.c: clients keep auto-reconnecting until a slot frees.
@@ -852,7 +859,7 @@ async function selftest({ port = 7623, host = '0.0.0.0', out = console.log, time
   return results;
 }
 
-module.exports = { createRelay, selftest, PROTO, T, frame, strBuf };
+module.exports = { createRelay, selftest, PROTO, T, frame, strBuf, COOP_PLAYERS };
 
 if (require.main === module) {
   const args = process.argv.slice(2);

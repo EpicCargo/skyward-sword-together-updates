@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """SST Update & Play. Standard library only; game/save data never enters managed updates."""
 from __future__ import annotations
-import argparse, ast, contextlib, ctypes, hashlib, hmac, http.server, json, os, platform, re, secrets, shutil
+import argparse, ast, contextlib, ctypes, errno, hashlib, hmac, http.server, json, os, platform, re, secrets, shutil
 import socket, ssl, stat, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, webbrowser, zipfile
 from pathlib import Path, PurePosixPath
 
@@ -119,14 +119,27 @@ def validate_manifest(data):
     if entry not in files: raise UpdateError('The update has no game executable.')
     return data
 
-def upgrade_launcher(root: Path, feed, source, ca_file=None):
-    meta=feed.get('launcher',{})
+def launcher_smoke_test(script: Path, timeout=20):
+    # A verified download can still fail to start (missing import, runtime error).
+    # Start it once against a throwaway folder before it replaces working code.
+    with tempfile.TemporaryDirectory(prefix='sst-launcher-check-') as folder:
+        try:result=subprocess.run([sys.executable,'-I',str(script),'--app-dir',folder,'--cli','status'],cwd=folder,
+                                  stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=timeout,
+                                  creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+        except (OSError,subprocess.SubprocessError) as exc:raise UpdateError('The launcher update could not be started; the current launcher was kept.') from exc
+    if result.returncode:raise UpdateError('The launcher update failed its start-up check; the current launcher was kept.')
+
+def upgrade_launcher(root: Path, feed, source, ca_file=None, smoke_test=launcher_smoke_test):
+    meta=feed.get('launcher',{}) if isinstance(feed,dict) else None
+    if not isinstance(meta,dict):raise UpdateError('Invalid launcher update metadata.')
     if type(meta.get('version'))!=int or meta['version']<=LAUNCHER_VERSION:return False
-    if not re.fullmatch(r'[a-f0-9]{64}',str(meta.get('sha256',''))) or type(meta.get('size'))!=int or not 0<meta['size']<=512*1024:
+    if not re.fullmatch(r'[a-f0-9]{64}',str(meta.get('sha256',''))) or type(meta.get('size'))!=int or not 0<meta['size']<=512*1024 or not isinstance(meta.get('url'),str):
         raise UpdateError('Invalid launcher update metadata.')
     with open_source(location(meta['url'],source),ca_file,timeout=10) as f:raw=f.read(512*1024+1)
     if len(raw)!=meta['size'] or hashlib.sha256(raw).hexdigest()!=meta['sha256']:raise UpdateError('Launcher update checksum mismatch.')
-    tree=ast.parse(raw);constants={}
+    try:tree=ast.parse(raw)
+    except (SyntaxError,ValueError) as exc:raise UpdateError('The launcher update is not valid Python; the current launcher was kept.') from exc
+    constants={}
     for node in tree.body:
         if isinstance(node,ast.Assign) and isinstance(node.value,ast.Constant):
             for name in node.targets:
@@ -136,9 +149,10 @@ def upgrade_launcher(root: Path, feed, source, ca_file=None):
     if target.exists():
         saved=backup/(digest(target)+'.py')
         if not saved.exists():shutil.copy2(target,saved)
-    fd,name=tempfile.mkstemp(prefix='.launcher-update-',dir=root)
+    fd,name=tempfile.mkstemp(prefix='.launcher-update-',dir=root,suffix='.py')
     try:
         with os.fdopen(fd,'wb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
+        if smoke_test:smoke_test(Path(name))
         os.replace(name,target)
     finally:
         if os.path.exists(name):os.unlink(name)
@@ -213,25 +227,55 @@ class Launcher:
         atomic_json(self.root/'launcher-config.json',candidate)
         self.config=candidate
 
+    def _channel(self, source):
+        data=fetch_json(source,self.ca)
+        if not isinstance(data,dict) or data.get('schema')!=1 or data.get('app')!=APP_ID or not isinstance(data.get('release'),dict):raise UpdateError('This channel is not for Skyward Sword Together.')
+        release=data['release'];rid=release.get('id','')
+        if not isinstance(rid,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,95}',rid):raise UpdateError('Invalid release identifier.')
+        if type(release.get('sequence'))!=int or type(release.get('protocol'))!=int:raise UpdateError('Invalid release version.')
+        return data
+
+    def downgrade_reason(self, release):
+        """Why installing this release would move the runtime backwards, or ''."""
+        active=self.state.get('active') or {};previous=self.state.get('previous') or {}
+        if not active:return ''
+        if release['id']==active.get('id'):return ''
+        if release['sequence']<active.get('sequence',0):return 'The channel offers an older build. Use Roll back explicitly to downgrade.'
+        if release['sequence']==active.get('sequence'):return 'The channel offers a different build with the same version number. Your installed build was kept.'
+        # After an explicit rollback, the newer build stays the floor for the channel.
+        if previous.get('sequence',0)>active.get('sequence',0) and release['id']!=previous.get('id') and release['sequence']<previous['sequence']:
+            return 'The channel offers a build older than one you already installed. Your installed build was kept.'
+        return ''
+
     def check(self, allow_fallback=False):
         source=location(self.config['feed'],str(self.root/'launcher-config.json'));using_fallback=False
-        try:data=fetch_json(source,self.ca)
-        except (OSError,ValueError,urllib.error.URLError) as exc:
-            fallback=location(self.config.get('fallback_feed','updates/sst-updates.json'),str(self.root/'launcher-config.json'))
+        try:data=self._channel(source)
+        except (OSError,ValueError,urllib.error.URLError,UpdateError) as exc:
             if not allow_fallback:raise UpdateError(f'Could not check the online channel. Your installed build is unchanged. {exc}') from exc
-            try:data=fetch_json(fallback,self.ca);source=fallback;using_fallback=True
-            except OSError:raise UpdateError(f'No update channel is reachable. Your installed build is unchanged. {exc}') from exc
+            try:
+                fallback=location(self.config.get('fallback_feed','updates/sst-updates.json'),str(self.root/'launcher-config.json'))
+                data=self._channel(fallback);source=fallback;using_fallback=True
+            except (OSError,ValueError,UpdateError):
+                active=self.state.get('active')
+                if not active:raise UpdateError(f'No update channel is reachable and no SST build is installed yet. Connect to the internet and try again. {exc}') from exc
+                # Offline play: the installed, verified runtime stays usable.
+                data={'schema':1,'app':APP_ID,'release':dict(active)};source=str(self.root/'launcher-state.json');using_fallback=True
             self.report('Online channel unavailable; using the included verified release.')
-        if data.get('schema')!=1 or data.get('app')!=APP_ID or not isinstance(data.get('release'),dict):raise UpdateError('This channel is not for Skyward Sword Together.')
-        release=data['release'];rid=release.get('id','')
-        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,95}',rid):raise UpdateError('Invalid release identifier.')
-        if type(release.get('sequence'))!=int or type(release.get('protocol'))!=int:raise UpdateError('Invalid release version.')
-        active=self.state.get('active')
-        if active and release['sequence']<active['sequence']:
-            if using_fallback:data['release']=dict(active);release=data['release']
-            else:raise UpdateError('The channel offers an older build. Use Roll back explicitly to downgrade.')
+        release=data['release'];why=self.downgrade_reason(release)
+        if why:
+            if using_fallback:data['release']=dict(self.state['active'])
+            else:raise UpdateError(why)
         self.feed=data;self.feed['_source']=source;self.feed['_fallback']=using_fallback
         return data
+
+    def check_summary(self, data):
+        release=data['release'];active=self.state.get('active')
+        if not active:return f'SST {release["id"]} is available. Click Update & Play to install it.'
+        if release['id']==active['id']:return 'You have the latest available SST build.'
+        text=f'SST {release["id"]} is available. Click Update & Play to install it.'
+        if release['protocol']!=active.get('protocol'):
+            text+=f' It changes the co-op protocol ({active.get("protocol")} to {release["protocol"]}): everyone playing together needs to update.'
+        return text
 
     def running_processes(self):
         if self.game and self.game.poll() is None:return True
@@ -262,31 +306,103 @@ class Launcher:
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,95}',rid):raise UpdateError('Invalid installed version record.')
         return self.root/'versions'/rid
 
+    def clean_interrupted(self):
+        """Remove leftovers of an update that was killed (power loss, crash). Install lock held."""
+        versions=self.root/'versions';cache=self.root/'cache'
+        if versions.is_dir():
+            for item in versions.iterdir():
+                if (item.name.startswith('.staging-') or item.name.startswith('.damaged-')) and item.is_dir() and not item.is_symlink():
+                    shutil.rmtree(item,ignore_errors=True)
+        if cache.is_dir():
+            for item in cache.glob('*.part'):item.unlink(missing_ok=True)
+
+    def prune(self, keep_archive: Path):
+        """Keep the active and previous runtimes and the latest archive; older copies only fill the disk."""
+        keep={x['id'] for x in (self.state.get('active'),self.state.get('previous')) if isinstance(x,dict) and isinstance(x.get('id'),str)}
+        with contextlib.suppress(OSError):
+            for item in (self.root/'cache').glob('*.zip'):
+                if item!=keep_archive and re.fullmatch(r'[0-9a-f]{64}\.zip',item.name):item.unlink(missing_ok=True)
+            for item in (self.root/'versions').iterdir():
+                if item.name not in keep and not item.is_symlink() and item.is_dir() and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,95}',item.name):
+                    self.remove_runtime(item)
+
+    @staticmethod
+    def remove_runtime(folder: Path):
+        # Remove only files this launcher installed; anything else written there survives.
+        try:files=validate_manifest(read_json(folder/'installed-manifest.json',None) or {})['files']
+        except (UpdateError,AttributeError):return
+        for name in files:
+            with contextlib.suppress(OSError):
+                target=folder/name
+                if not target.is_symlink() and target.is_file():target.unlink()
+        with contextlib.suppress(OSError):(folder/'installed-manifest.json').unlink()
+        for current,dirs,_ in sorted(os.walk(folder),key=lambda x:-len(x[0])):
+            with contextlib.suppress(OSError):Path(current).rmdir()
+
+    def require_space(self, size):
+        needed=size+16*1024*1024
+        if shutil.disk_usage(self.root).free<needed:
+            raise UpdateError(f'Not enough free disk space for the SST update: about {needed//(1024*1024)+1} MB is needed. Free some space and try again. Your installed build is unchanged.')
+
+    def installed_ok(self):
+        try:self.verify_entrypoint();return True
+        except UpdateError:return False
+
     def update(self):
         if self.running_processes():raise UpdateError('Close Skyward Sword Together before updating. Saves and settings stay in place.')
         data=self.check(allow_fallback=True);release=data['release'];active=self.state.get('active')
         if active and active['id']==release['id']:
-            self.verify_entrypoint();self.report('Using your installed build; the online channel could not be checked.' if data['_fallback'] else 'You have the latest available SST build.',100);return False
-        package=release.get('platforms',{}).get(self.platform)
-        if not package:raise UpdateError('This release has no build for your operating system.')
-        if active and active['id'] in package.get('patches',{}):package={**package,**package['patches'][active['id']],'kind':'patch'}
+            if data['_fallback'] or self.installed_ok():
+                self.verify_entrypoint();self.report('Using your installed build; the online channel could not be checked.' if data['_fallback'] else 'You have the latest available SST build.',100);return False
+            self.report('Your installed build is damaged or incomplete; repairing it…',1)
+        package=release.get('platforms',{}).get(self.platform) if isinstance(release.get('platforms'),dict) else None
+        if not isinstance(package,dict):raise UpdateError('This release has no build for your operating system.')
+        patches=package.get('patches',{})
+        if not isinstance(patches,dict):raise UpdateError('Invalid patch metadata.')
+        self.clean_interrupted()
+        patch=patches.get(active['id']) if active and active['id']!=release['id'] and self.installed_ok() else None
+        if isinstance(patch,dict):
+            try:return self.install(data,{**package,**patch,'kind':'patch'})
+            except UpdateError as exc:
+                # A patch only fits one exact base build. A changed or different base gets the full package.
+                self.report(f'The small update did not fit your installed build ({exc}); downloading the full update…',2)
+        return self.install(data,package)
+
+    def install(self, data, package):
+        release=data['release'];active=self.state.get('active')
+        try:return self._install(data,release,active,package)
+        except UpdateError:raise
+        except zipfile.BadZipFile as exc:raise UpdateError('The downloaded update is damaged. Your installed build is unchanged; try Update & Play again.') from exc
+        except OSError as exc:
+            if exc.errno==errno.ENOSPC:raise UpdateError('Not enough free disk space to install the SST update. Free some space and try again. Your installed build is unchanged.') from exc
+            raise UpdateError(f'The update could not be completed ({exc.strerror or exc}). Your installed build is unchanged; try Update & Play again.') from exc
+
+    def _install(self, data, release, active, package):
         for key in ['manifest_sha256','sha256']:
             if not re.fullmatch(r'[0-9a-f]{64}',str(package.get(key,''))):raise UpdateError('Missing update checksum.')
         size=package.get('size')
         if type(size)!=int or not 0<size<=MAX_ARCHIVE:raise UpdateError('Invalid download size.')
+        if not isinstance(package.get('manifest'),str) or not isinstance(package.get('url'),str):raise UpdateError('Invalid update location.')
         manifest=validate_manifest(fetch_json(location(package['manifest'],data['_source']),self.ca,package['manifest_sha256']))
         if not isinstance(package.get('prefix',''),str) or '\\' in package.get('prefix',''):raise UpdateError('Invalid archive prefix.')
         if manifest.get('release_id')!=release['id'] or manifest.get('platform')!=self.platform:raise UpdateError('Update manifest version mismatch.')
         cache=self.root/'cache';cache.mkdir(exist_ok=True);archive=cache/(package['sha256']+'.zip')
-        if not archive.exists() or archive.stat().st_size!=size or digest(archive)!=package['sha256']:
+        cached=archive.exists() and archive.stat().st_size==size and digest(archive)==package['sha256']
+        if not cached:self.require_space(size)
+        if not cached:
             temp=archive.with_suffix('.part');h=hashlib.sha256();total=0
             self.report('Downloading SST update…',2)
             try:
-                with open_source(location(package['url'],data['_source']),self.ca) as src,temp.open('wb') as dst:
-                    while chunk:=src.read(1024*1024):
-                        total+=len(chunk)
-                        if total>size:raise UpdateError('Download exceeds its declared size.')
-                        dst.write(chunk);h.update(chunk);self.report('Downloading SST update…',2+int(65*total/size))
+                try:
+                    with open_source(location(package['url'],data['_source']),self.ca) as src,temp.open('wb') as dst:
+                        while chunk:=src.read(1024*1024):
+                            total+=len(chunk)
+                            if total>size:raise UpdateError('Download exceeds its declared size.')
+                            dst.write(chunk);h.update(chunk);self.report('Downloading SST update…',2+int(65*total/size))
+                        dst.flush();os.fsync(dst.fileno())
+                except OSError as exc:
+                    if exc.errno==errno.ENOSPC:raise
+                    raise UpdateError('The download was interrupted. Your installed build is unchanged; try Update & Play again.') from exc
                 if total!=size or h.hexdigest()!=package['sha256']:raise UpdateError('Download checksum failed. Your installed build is unchanged.')
                 os.replace(temp,archive)
             finally:temp.unlink(missing_ok=True)
@@ -305,13 +421,16 @@ class Launcher:
                     seen.add(name.casefold());members[name]=item
                 if package.get('kind','full')=='full' and set(members)!=set(files):raise UpdateError('Update archive and manifest disagree.')
                 if not set(members)<=set(files):raise UpdateError('Unexpected update file.')
+                self.require_space(sum(info.file_size for info in members.values()))
                 base=self.active_dir() if active else None
                 for index,(name,meta) in enumerate(files.items()):
                     target=stage/Path(name);target.parent.mkdir(parents=True,exist_ok=True)
                     if name in members:
                         info=members[name]
                         if info.file_size!=meta['size']:raise UpdateError('Expanded file size mismatch.')
-                        with z.open(info) as src,target.open('xb') as dst:shutil.copyfileobj(src,dst,1024*1024)
+                        # fsync before the folder is renamed into place: after power loss a
+                        # published version must never hold empty or partial files.
+                        with z.open(info) as src,target.open('xb') as dst:shutil.copyfileobj(src,dst,1024*1024);dst.flush();os.fsync(dst.fileno())
                     elif base and (base/name).is_file() and (base/name).stat().st_size==meta['size'] and digest(base/name)==meta['sha256']:
                         try:os.link(base/name,target)
                         except OSError:shutil.copy2(base/name,target)
@@ -320,16 +439,27 @@ class Launcher:
                     if os.name!='nt':target.chmod(runtime_file_mode(name,manifest['entrypoint']))
                     if index%100==0:self.report('Verifying the new version…',70+int(28*(index+1)/len(files)))
             atomic_json(stage/'installed-manifest.json',manifest)
-            if final.exists():
-                # An already prepared immutable version can be activated after validating it.
+            if final.exists() or final.is_symlink():
+                # A complete, matching folder (left by an update interrupted before its
+                # state was saved) is reused. A damaged one is moved aside and replaced.
+                try:intact=final.is_dir() and not final.is_symlink() and read_json(final/'installed-manifest.json',None)==manifest
+                except UpdateError:intact=False
                 for name,meta in files.items():
-                    if not (final/name).is_file() or digest(final/name)!=meta['sha256']:raise UpdateError('An existing version folder differs; it was preserved for inspection.')
+                    if not intact:break
+                    intact=(final/name).is_file() and digest(final/name)==meta['sha256']
+                if not intact:
+                    os.rename(final,versions/f'.damaged-{release["id"]}-{secrets.token_hex(4)}');os.rename(stage,final)
             else:os.rename(stage,final)
-            next_state={'active':{**{k:release[k] for k in ['id','sequence','protocol']},'entrypoint':manifest['entrypoint']},'previous':active}
+            previous=self.state.get('previous') if active and active['id']==release['id'] else active
+            next_state={'active':{**{k:release[k] for k in ['id','sequence','protocol']},'entrypoint':manifest['entrypoint']},'previous':previous}
             atomic_json(self.root/'launcher-state.json',next_state);self.state=next_state
-            self.report('SST is updated. Your game files, saves and settings were preserved.',100);return True
+            message='SST is updated. Your game files, saves and settings were preserved.'
+            if active and active.get('protocol')!=release['protocol']:
+                message+=f' This build uses co-op protocol {release["protocol"]} (was {active.get("protocol")}): friends must update too before you can play together.'
+            self.prune(archive)
+            self.report(message,100);return True
         finally:
-            if stage.exists():shutil.rmtree(stage)
+            if stage.exists():shutil.rmtree(stage,ignore_errors=True)
 
     def verify_entrypoint(self):
         folder=self.active_dir();manifest=read_json(folder/'installed-manifest.json',None)
@@ -457,7 +587,7 @@ class Launcher:
             with self.install_lock():
                 if self.online and action in {'update','update-play','rollback','setup'}:raise UpdateError('Leave the online room before updating or changing the runtime.')
                 self.state=read_json(self.root/'launcher-state.json',self.state)
-                if action=='check':self.check();self.report('Update channel checked.',100)
+                if action=='check':self.report(self.check_summary(self.check()),100)
                 elif action in {'update','update-play'}:
                     self.update()
                     if action=='update-play':self.play()
@@ -573,9 +703,10 @@ def main():
             if not app.running_processes():
                 source=location(app.config['feed'],str(app.root/'launcher-config.json'))
                 candidate=fetch_json(source,app.ca,timeout=4)
-                if candidate.get('app')==APP_ID and candidate.get('schema')==1 and upgrade_launcher(app.root,candidate,source,app.ca):
+                if isinstance(candidate,dict) and candidate.get('app')==APP_ID and candidate.get('schema')==1 and upgrade_launcher(app.root,candidate,source,app.ca):
                     os.execv(sys.executable,[sys.executable,'-I',str(app.root/'sst_launcher.py'),'--app-dir',str(app.root)])
-        except (OSError,ValueError,UpdateError):pass
+        # A launcher self-update is optional: no channel problem may stop offline play.
+        except Exception:pass
     previous=read_json(app.root/'launcher-session.json',{})
     try:
         old_url=previous.get('url','');old=urllib.parse.urlparse(old_url)
