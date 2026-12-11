@@ -29,13 +29,15 @@ Disconnecting the host ends the session. Guests can reconnect while the host is 
 ## First internet session checklist
 
 Ports: **TCP 7623 is required** (join, progress, rewards, and movement when UDP is off). **UDP 7623
-is optional** and only smooths movement with the in-game host. The Node relay uses TCP only.
+is optional** and only smooths movement, with the in-game host and the Node relay alike: forward the
+UDP port too when the relay hosts.
 
 Host, before inviting anyone:
 
 1. Both PCs run the same SST build (protocol 47). Set both to 60 FPS.
 2. Close the game, then run `node server/relay.js --selftest` on the host PC (needs Node 18+). It binds
-   TCP and UDP 7623, completes a local handshake and prints the LAN address plus what to forward.
+   TCP and UDP 7623, completes a local handshake, has the relay answer a UDP movement probe and prints
+   the LAN address plus what to forward.
    `RESULT: PASS` means this PC can host on that port. Under WSL it checks WSL's ports, not Windows'.
    Without Node, skip this step: **Host game** reports the same port problems in the Multiplayer tab.
 3. On the router, forward TCP 7623 (and UDP 7623) to the LAN address it printed, and allow the game
@@ -58,7 +60,7 @@ such as `Co-op join failed: ... Retrying...` or `Co-op join rejected: ...`):
 | `Room does not match the host` / `Team must match the host` | Room and Team are case-sensitive and must match the host. Blank Room equals `public`. Final. |
 | `Session full (4 players)` | Four players are connected, or a crashed guest's old slot is still being freed. Keeps retrying (with **Reconnect automatically**, the default) and joins once a slot frees. |
 | `relay stopped answering` / `relay closed the connection` | The link dropped after joining (the wording is the same for the host and the relay). The game reconnects automatically. |
-| `Movement: TCP` while **Use UDP for movement** is on | UDP is blocked or not forwarded. Play continues over TCP. The checker says whether UDP is `blocked` (forward UDP 7623) or not `offered` (a relay, or the host's UDP port is busy). |
+| `Movement: TCP` while **Use UDP for movement** is on | UDP is blocked or not forwarded. Play continues over TCP. The checker says whether UDP is `blocked` (forward UDP 7623) or not `offered` (the host's or relay's UDP port is busy, or an older TCP-only relay). |
 
 Through the Node relay, a wrong Room or Team cannot be rejected, because any name opens a new
 room. The guest shows **Online** with zero other players. The relay console then prints a `note:` line
@@ -121,14 +123,18 @@ never launches the game:
 The original Node relay remains available for development and compatibility:
 
 ```sh
-node server/relay.js            # TCP port 7623
-PORT=9000 node server/relay.js  # another port
+node server/relay.js            # TCP and UDP port 7623
+PORT=9000 node server/relay.js  # another port (TCP and UDP 9000)
 ```
 
 Enter its address with **Join game**. The four-player limit applies to the built-in host and the
 relay alike: the relay admits four players per Room and Team (a fifth gets `Session full (4 players)`
-and keeps retrying), while one Room may still hold several Teams. The relay uses TCP even when the
-UDP option is on.
+and keeps retrying), while one Room may still hold several Teams. Like the in-game host, the relay
+offers optional UDP movement on the **same port number**: forward **TCP and UDP** (for example 7623)
+to the relay machine and allow node through its firewall for both. Its startup line says
+`UDP movement on udp://...` when UDP is bound, or `TCP only: UDP port unavailable` (then movement
+uses TCP). UDP movement only reaches teammates; another Team in the same area still sees the reliable
+10 Hz pose copy over TCP.
 `node server/relay.js --selftest [PORT]` checks the port binding and prints what to forward (see the checklist above). Neither transport currently provides encryption or account
 authentication. Room names separate groups; they are not passwords.
 

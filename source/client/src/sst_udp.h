@@ -20,7 +20,7 @@ enum { SST_UDP_OFFER = 8, SST_UDP_READY = 9, SST_UDP_SCENE = 10 };
 typedef enum {
     SST_UDP_STATE_OFF,         // UDP option off, or not online
     SST_UDP_STATE_WAITING,     // online, the host's UDP offer has not arrived yet
-    SST_UDP_STATE_NOT_OFFERED, // the host/relay offers no UDP (Node relay, or host UDP port busy)
+    SST_UDP_STATE_NOT_OFFERED, // the host/relay offers no UDP (its UDP port busy, or an older TCP-only relay)
     SST_UDP_STATE_PROBING,     // probes sent, none answered yet
     SST_UDP_STATE_ACTIVE,      // movement travels over UDP
     SST_UDP_STATE_BLOCKED,     // SST_UDP_BLOCKED_PROBES probes, no answer: NAT/firewall drops UDP
@@ -38,7 +38,7 @@ static inline const char *sst_udp_state_text(SstUdpState s) {
     switch (s) {
     case SST_UDP_STATE_OFF: return "UDP movement is off; movement uses TCP.";
     case SST_UDP_STATE_WAITING: return "Waiting for the host's UDP offer.";
-    case SST_UDP_STATE_NOT_OFFERED: return "The host or relay offered no UDP (the Node relay is TCP-only, or the host's UDP port is in use). Movement uses TCP.";
+    case SST_UDP_STATE_NOT_OFFERED: return "The host or relay offered no UDP (its UDP port is in use, or an older TCP-only relay). Movement uses TCP.";
     case SST_UDP_STATE_PROBING: return "Testing UDP to the host...";
     case SST_UDP_STATE_ACTIVE: return "UDP works both ways; movement uses UDP.";
     case SST_UDP_STATE_BLOCKED: return "UDP is blocked: the host never answered. Movement uses TCP. Host: allow and forward UDP on the same port as TCP.";

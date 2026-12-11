@@ -345,6 +345,13 @@ bool sst_chest_confirm(SstChests *s, const SstChestReward *r) {
     s->claimed[r->index] = false;
     return sst_chest_learn(s, r);
 }
+bool sst_chest_pickup_shared(uint16_t item) { return item == 94 || item == 48; }
+bool sst_chest_confirm_pickup(SstChests *s, unsigned index) {
+    bool scene;
+    if (!s || !sst_chest_location(index, &scene, NULL, NULL) || !scene) return false;
+    SstChestReward native = {.index = index, .item = s->pickup[index - SST_TBOX_CHESTS]};
+    return sst_chest_pickup_shared(native.item) && sst_chest_confirm(s, &native);
+}
 bool sst_chest_pickup(uint32_t params, uint16_t placed, uint16_t item, unsigned table, SstChestReward *out) {
     unsigned flag = (params >> 10) & 255;
     if (placed == 0xffff || !item || item >= 511 || (params & 511) != item ||

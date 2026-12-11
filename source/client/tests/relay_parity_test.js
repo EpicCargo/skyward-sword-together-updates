@@ -6,22 +6,28 @@
 // (sender IDs are mapped to player names). The same holds for FLAG merging, CHEST/FLAG/POSE
 // world replay order, PICKUP 0x33 receipts, reconnect/rejoin state and fatal ERROR replies.
 // Backpressure is compared by property, since both thresholds sit behind kernel socket buffers.
+// Optional UDP movement (0x08/0x09/0x0a and SSU1 datagrams) runs the same way: offer, probe/ready,
+// epochs, area scope, rejected datagrams, NAT rebinding and token replacement must give every
+// receiver the same datagrams (sequence numbers included) and TCP frames; budget starvation and
+// its TCP spills are compared by property.
 // Usage: node tests/relay_parity_test.js build/host_fixture
 // SST_PARITY_ONLY=<name part> runs matching scenarios only; SST_PARITY_TRACE=1 prints the host traces.
 'use strict';
 const assert = require('assert');
 const net = require('net');
+const dgram = require('dgram');
 const path = require('path');
 const { spawn } = require('child_process');
 // SST_RELAY_JS lets a reviewer point the same script at another relay build.
-const { createRelay, PROTO, frame, strBuf } = require(process.env.SST_RELAY_JS ? path.resolve(process.env.SST_RELAY_JS) : path.join(__dirname, '../../server/relay.js'));
+const { createRelay, PROTO, frame, strBuf, udpPack, udpCrc } = require(process.env.SST_RELAY_JS ? path.resolve(process.env.SST_RELAY_JS) : path.join(__dirname, '../../server/relay.js'));
 
 const HELLO = 0x01, WELCOME = 0x02, JOIN = 0x03, LEAVE = 0x04, ERROR = 0x05, PING = 0x06, PONG = 0x07, SCENE = 0x10, POSE = 0x11,
   SKEL = 0x12, FLAG = 0x20, WORLD_REQUEST = 0x21, RESYNC = 0x22, CHEST = 0x23, WORLD_DONE = 0x24, ENEMY = 0x30,
   MOTION = 0x31, PROP = 0x32, PICKUP = 0x33, PROPS_ALL = 0x34, ANIM = 0x35, PROP_EVENT = 0x36;
+const UDP_OFFER = 0x08, UDP_READY = 0x09, UDP_SCENE = 0x0a;
 const COMPARED = new Set([ERROR, SKEL, PROP, PROPS_ALL, ANIM, PROP_EVENT]);
 // PICKUP and WORLD_DONE are host-originated without a sender ID prefix.
-const FORWARDED = new Set([SCENE, POSE, SKEL, FLAG, RESYNC, CHEST, ENEMY, MOTION, PROP, PROPS_ALL, ANIM, PROP_EVENT]);
+const FORWARDED = new Set([UDP_SCENE, SCENE, POSE, SKEL, FLAG, RESYNC, CHEST, ENEMY, MOTION, PROP, PROPS_ALL, ANIM, PROP_EVENT]);
 const ROOM = 'room', TEAM = 'team';
 const fixture = process.argv[2] ? path.resolve(process.argv[2]) : path.join(__dirname, '../build/host_fixture');
 const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -51,9 +57,13 @@ function startHost(room = ROOM) {
   });
 }
 async function startRelay() {
-  const { server } = createRelay();
-  await new Promise(r => server.listen(0, '127.0.0.1', r));
-  return { name: 'Node relay', port: server.address().port, async stop() { await new Promise(r => server.close(r)); } };
+  // Port 0 picks a free TCP port; retry until its UDP twin is free too, like the host normally gets.
+  for (let attempt = 0; ; attempt++) {
+    const relay = createRelay();
+    const { port, udp } = await relay.listen(0, '127.0.0.1');
+    if (!udp && attempt < 16) { await new Promise(r => relay.server.close(r)); continue; }
+    return { name: 'Node relay', port, async stop() { await new Promise(r => relay.server.close(r)); } };
+  }
 }
 
 // ---- raw protocol peers
@@ -243,8 +253,93 @@ class Session {
     return out;
   }
   ids() { return Object.fromEntries([...this.peers].map(([n, c]) => [n, c.id])); }
-  close() { for (const c of this.peers.values()) c.sock.destroy(); }
+  close() { for (const c of this.peers.values()) { c.sock.destroy(); for (const u of c.udps || []) u.close(); } }
+
+  // ---- optional UDP movement, driven like sst_net.c (one tx sequence for probes and movement)
+  async udpUp(name) { // the private offer, a probe answered on this socket, then UDP_READY over TCP
+    const c = this.peer(name);
+    await offer(c);
+    c.udp = await udpOpen(c);
+    const nonce = await this.probe(name);
+    assert.ok(nonce, `${this.backend.name}: ${name} got no probe answer`);
+    await this.send(name, UDP_READY, u32(nonce));
+  }
+  // A probe from `sock` (default: the current socket). Resolves to the nonce once answered, or 0.
+  async probe(name, { sock, token, gap = true, answer = true } = {}) {
+    const c = this.peer(name);
+    if (gap) await wait(Math.max(0, 120 - (Date.now() - (c.probeAt || 0)))); // host: >= 100 ms apart
+    const nonce = c.nonce = (c.nonce || 0) + 1, from = sock || c.udp;
+    const heard = answer ? udpUntil(c, d => d.type === 0 && d.sock === from && d.body.readUInt32LE(0) === nonce, 1500).then(() => nonce, () => 0)
+      : Promise.resolve(0);
+    c.probeAt = Date.now();
+    await udpWrite(this.backend.port, from, udpPack(token || c.token, ++c.useq, 0, u32(nonce)));
+    return heard;
+  }
+  async udpScene(name) { // UDP_SCENE barrier: the reply carries this player's epoch
+    const c = this.peer(name), cookie = c.cookie = (c.cookie || 0) + 1;
+    const reply = until(c, f => f.type === UDP_SCENE && f.body.readUInt16LE(0) === c.id && f.body.readUInt32LE(2) === cookie);
+    c.sock.write(frame(UDP_SCENE, u32(cookie)));
+    c.epoch = (await reply).body.readUInt32LE(6);
+    await this.sync();
+  }
+  // A movement datagram: u32 sender epoch + POSE/MOTION body. Returns the bytes sent.
+  async udpMove(name, type, body, { epoch, sock, token, seq, settle = true } = {}) {
+    const c = this.peer(name);
+    const bytes = udpPack(token || c.token, seq ?? ++c.useq, type, Buffer.concat([u32(epoch ?? c.epoch), body]));
+    await udpWrite(this.backend.port, sock || c.udp, bytes);
+    if (settle) await this.flush();
+    return bytes;
+  }
+  async udpRaw(name, bytes, sock) { await udpWrite(this.backend.port, sock || this.peer(name).udp, bytes); await this.flush(); }
+  // UDP has no in-band barrier: TCP pings settle the backend, a short wait the loopback datagrams.
+  async flush() { await this.sync(); await wait(25); await this.sync(); }
+  udpTrace() {
+    const out = {};
+    for (const [name, c] of this.peers) {
+      if (!c.dgrams) continue;
+      out[name] = c.dgrams.map(d => {
+        const where = d.sock === c.udp ? '' : ` sock=${c.udps.indexOf(d.sock)}`;
+        if (!d.type) return `0 seq=${d.seq}${where} ${d.body.toString('hex')}`;
+        const from = this.byId.get(d.body.readUInt16LE(0)) ?? `#${d.body.readUInt16LE(0)}`;
+        return `${d.type.toString(16)} seq=${d.seq}${where} from=${from} ${d.body.subarray(2).toString('hex')}`;
+      });
+      out[name].push(`rejected=${c.rejected}`);
+    }
+    return out;
+  }
 }
+const u32 = v => { const b = Buffer.alloc(4); b.writeUInt32LE(v >>> 0); return b; };
+async function offer(c) {
+  const f = c.frames.find(x => x.type === UDP_OFFER) || await until(c, x => x.type === UDP_OFFER, 2000);
+  assert.strictEqual(f.body.length, 16);
+  c.token = f.body; c.useq = c.useq || 0;
+  return f.body;
+}
+// A client datagram socket. Only datagrams carrying this connection's token and a valid CRC count;
+// anything else is tallied as rejected (it would be a reflection or a corrupt answer).
+function udpOpen(c, address = '127.0.0.1') {
+  return new Promise((resolve, reject) => {
+    const u = dgram.createSocket('udp4');
+    c.dgrams = c.dgrams || []; c.udps = c.udps || []; c.udpWaiters = c.udpWaiters || []; c.rejected = c.rejected || 0;
+    u.on('message', m => {
+      if (m.length < 29 || m.length > 192 || m.toString('latin1', 0, 4) !== 'SSU1' || !m.subarray(4, 20).equals(c.token) ||
+        m.readUInt32LE(25) !== udpCrc(m)) { c.rejected++; return; }
+      const d = { sock: u, type: m[24], seq: m.readUInt32LE(20), body: Buffer.from(m.subarray(29)) };
+      c.dgrams.push(d);
+      c.udpWaiters = c.udpWaiters.filter(w => !w(d));
+    });
+    u.on('error', reject);
+    u.bind(0, address, () => { c.udps.push(u); resolve(u); });
+  });
+}
+function udpUntil(c, match, ms = 2000) {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`${c.name}: no datagram`)), ms);
+    c.udpWaiters.push(d => { if (!match(d)) return false; clearTimeout(t); resolve(d); return true; });
+  });
+}
+const udpWrite = (port, sock, bytes) => new Promise(r => sock.send(bytes, port, '127.0.0.1', () => r()));
+const udpCount = (lines, type, from) => lines.filter(l => l.startsWith(`${type.toString(16)} seq=`) && (!from || l.includes(` from=${from} `))).length;
 const count = (lines, type, from) => lines.filter(l => l.startsWith(`${type.toString(16)} `) && (!from || l.includes(` from=${from} `))).length;
 const phaseOf = line => { // phase byte of a forwarded prop body in a trace line
   const hex = line.split(' ')[2], b = Buffer.from(hex, 'hex');
@@ -676,6 +771,112 @@ const scenarios = [
     for (const n of ['A', 'B', 'D', 'E'])            // each of the four sees the three others' poses
       for (const o of ['A', 'B', 'D', 'E']) if (o !== n) assert.strictEqual(count(t[n], POSE, o), 1, `${n} from ${o}`);
   } },
+  { name: 'UDP movement: offer, probe/ready, epochs, area scope, TCP receivers, rejected datagrams',
+    compare: new Set([POSE, MOTION, UDP_SCENE]), async run(s) {
+    await s.join('A', 'B', 'C', 'D');
+    for (const n of ['A', 'B', 'C']) await s.udpUp(n);          // D stays TCP-only
+    await s.place('A', 'D100', 2, 0); await s.place('B', 'D100', 2, 0, 4);
+    await s.place('C', 'D100', 3, 0); await s.place('D', 'D100', 2, 0);
+    for (const n of ['A', 'B', 'C', 'D']) await s.pose(n, { tick: 100 });
+    await s.udpMove('A', POSE, pose({ tick: 150 }));             // pending scene barrier: dropped
+    for (const n of ['A', 'B', 'C']) await s.udpScene(n);
+    await s.udpMove('A', POSE, pose({ tick: 200 }));             // B by UDP, D over TCP, C other room
+    await s.udpMove('A', POSE, pose({ tick: 199 }));             // older tick: dropped
+    await s.pose('A', { tick: 201 });                            // TCP copy stays TCP for everyone
+    await s.udpMove('A', MOTION, motion());                      // owner: B by UDP, D over TCP
+    await s.udpMove('B', MOTION, motion({ seq: 2 }));            // not the owner
+    await s.send('A', MOTION, motion({ seq: 3 }));               // TCP MOTION still goes by UDP to B
+    await s.udpMove('C', POSE, pose({ tick: 300 }));             // alone in its room
+    // Rejected: bad CRC, foreign token, replayed sequence, oversize, short, stale epoch, a socket
+    // that never probed, NaN position, malformed MOTION, unknown type. None may reach anyone.
+    const good = await s.udpMove('A', POSE, pose({ tick: 210 }));
+    const crc = Buffer.from(udpPack(s.peer('A').token, ++s.peer('A').useq, POSE, Buffer.concat([u32(s.peer('A').epoch), pose({ tick: 211 })])));
+    crc[40] ^= 1; await s.udpRaw('A', crc);
+    await s.udpMove('A', POSE, pose({ tick: 212 }), { token: Buffer.alloc(16, 0x5a) });
+    await s.udpRaw('A', good);                                   // exact replay
+    await s.udpMove('A', POSE, pose({ tick: 213 }), { seq: good.readUInt32LE(20) }); // new body, used sequence
+    const big = Buffer.alloc(193); good.copy(big); big.writeUInt32LE(++s.peer('A').useq, 20); big.writeUInt32LE(udpCrc(big), 25);
+    await s.udpRaw('A', big);
+    await s.udpRaw('A', good.subarray(0, 28));
+    await s.udpMove('A', POSE, pose({ tick: 214 }), { epoch: s.peer('A').epoch - 1 });
+    const stranger = await udpOpen(s.peer('A'));
+    await s.udpMove('A', POSE, pose({ tick: 215 }), { sock: stranger });
+    const nan = pose({ tick: 216 }); nan.writeFloatLE(NaN, 4); await s.udpMove('A', POSE, nan);
+    await s.udpMove('A', MOTION, motion().subarray(0, 40));
+    await s.udpMove('A', SKEL, skel(36, 1));
+    await s.udpMove('A', POSE, pose({ tick: 220 }));             // the sentinel arrives
+    // A new SCENE (same area) retires the epoch until the next UDP_SCENE barrier.
+    await s.place('A', 'D100', 2, 0);
+    await s.pose('A', { tick: 230 });
+    await s.udpMove('A', POSE, pose({ tick: 231 }));             // old epoch: dropped
+    await s.udpScene('A');
+    await s.udpMove('A', POSE, pose({ tick: 232 }));
+    await s.flush();
+  }, check(t, u) {
+    assert.strictEqual(udpCount(u.B, POSE, 'A'), 4);             // 200, 210, 220, 232
+    assert.strictEqual(udpCount(u.B, MOTION, 'A'), 2);
+    assert.strictEqual(count(t.D, POSE, 'A'), 3 + 4);            // TCP 100, 201, 230; UDP 200, 210, 220, 232 over TCP
+    assert.strictEqual(count(t.D, MOTION, 'A'), 2);
+    assert.strictEqual(udpCount(u.C, POSE) + udpCount(u.C, MOTION) + count(t.C, POSE, 'A') + udpCount(u.A, POSE), 0);
+    assert.ok(u.A.every(l => l.startsWith('0 seq=') || l.startsWith('rejected=')), u.A.join('\n'));
+    for (const n of ['A', 'B', 'C']) assert.strictEqual(u[n].at(-1), 'rejected=0');
+    assert.strictEqual(t.D.filter(l => l.startsWith('a ')).length, 4); // every epoch reply (D is in the room)
+  } },
+  { name: 'UDP endpoint: probe rate limit, READY gate, NAT rebinding, foreign address, token after rejoin',
+    compare: new Set([POSE, UDP_SCENE]), async run(s) {
+    await s.join('A', 'B');
+    for (const n of ['A', 'B']) await s.udpUp(n);
+    for (const n of ['A', 'B']) await s.place(n, 'F001r', 1, 1);
+    for (const n of ['A', 'B']) await s.udpScene(n);
+    await s.pose('A', { tick: 10 }); await s.pose('B', { tick: 10 });
+    // Two probes 0 ms apart: one answer (the host's 100 ms probe gap).
+    await s.probe('A'); await s.probe('A', { gap: false, answer: false }); await s.flush();
+    // UDP_READY for a probe never sent leaves A not ready: B's UDP pose reaches A over TCP.
+    await s.send('A', UDP_READY, u32(999));
+    await s.udpMove('B', POSE, pose({ tick: 11 }));
+    await s.send('A', UDP_READY, u32(0));                        // explicit TCP fallback
+    await s.udpMove('B', POSE, pose({ tick: 12 }));
+    await s.send('A', UDP_READY, u32(s.peer('A').nonce - 1));     // the answered probe: UDP again
+    await s.udpMove('B', POSE, pose({ tick: 13 }));
+    // NAT rebinding: an authenticated probe from a new port moves A's endpoint there.
+    const a = s.peer('A'), moved = await udpOpen(a);
+    assert.ok(await s.probe('A', { sock: moved }), `${s.backend.name}: no answer on the new port`);
+    await s.udpMove('B', POSE, pose({ tick: 14 }));               // to the new port
+    await s.udpMove('A', POSE, pose({ tick: 20 }));               // from the old port: dropped
+    await s.udpMove('A', POSE, pose({ tick: 21 }), { sock: moved });
+    // A valid token and fresh sequence from another address (127.0.0.2): no answer, no move.
+    const foreign = await udpOpen(a, '127.0.0.2');
+    await s.probe('A', { sock: foreign, answer: false }); await s.flush();
+    // A probe with a foreign token from A's own address: no answer.
+    await s.probe('A', { sock: moved, token: Buffer.alloc(16, 7), answer: false }); await s.flush();
+    await s.probe('A', { sock: moved });                         // keep the endpoint fresh
+    await s.udpMove('B', POSE, pose({ tick: 15 }));               // still the new port
+    // Rejoin: the new connection gets a new token; the old one stops working.
+    const oldToken = a.token;
+    await s.rejoin('A', 'A0');
+    await s.place('A', 'F001r', 1, 1);
+    await offer(s.peer('A')); s.peer('A').useq = 0;
+    assert.ok(!s.peer('A').token.equals(oldToken), 'rejoin reused the UDP token');
+    s.peer('A').udp = await udpOpen(s.peer('A'));
+    const stale = await udpOpen(s.peer('A'));
+    s.peer('A').useq = a.useq;
+    await s.probe('A', { sock: stale, token: oldToken, answer: false }); await s.flush();
+    s.peer('A').useq = 0;
+    await s.udpUp('A'); await s.udpScene('A');
+    await s.pose('A', { tick: 30 });
+    await s.udpMove('B', POSE, pose({ tick: 16 }));
+    await s.udpMove('A', POSE, pose({ tick: 31 }));
+    await s.flush();
+  }, check(t, u) {
+    assert.strictEqual(count(t.A0, POSE, 'B'), 1 + 2);           // B's TCP pose, then 11 and 12 over TCP
+    assert.strictEqual(count(t.A, POSE, 'B'), 1);               // the rejoin's fresh-pose replay
+    assert.strictEqual(udpCount(u.A0, POSE, 'B'), 3);            // 13 (old port), 14 and 15 (new port)
+    assert.strictEqual(u.A0.filter(l => l.includes(' sock=1 ') && l.startsWith('11 ')).length, 2);
+    assert.strictEqual(udpCount(u.A, POSE, 'B'), 1);             // the rejoined connection: 16
+    assert.strictEqual(udpCount(u.B, POSE, 'A0') + udpCount(u.B, POSE, 'A'), 2); // 21 (new port) and 31
+    assert.strictEqual(u.A0.filter(l => l.startsWith('0 ') && l.includes(' sock=2 ')).length, 0); // 127.0.0.2: nothing
+    for (const n of ['A', 'A0', 'B']) assert.strictEqual(u[n].at(-1), 'rejected=0');
+  } },
   { name: 'empty room and "public" are one room', room: 'public', compare: new Set([POSE]), async run(s) {
     await s.joinRoom('A', ''); await s.joinRoom('B', 'public');
     for (const n of ['A', 'B']) await s.place(n, 'F001r', 1, 1);
@@ -721,6 +922,64 @@ async function backpressure(backend) {
     assert.ok(!s.peer('A').closed && !b.closed, `${backend.name}: peer disconnected under backpressure`);
     return skels;
   } finally { s.close(); }
+}
+
+// ---- UDP budget starvation, compared by property (the refill depends on how long a burst takes):
+// B's downlink bucket carries three UDP senders (sst_udp_spend_share), so a 120-pose burst from A
+// fills it (cap 6500 * 3 / 4 bytes, 75 bytes a datagram), then at most one POSE per 100 ms spills
+// to TCP. MOTION needs the 400-byte pose reserve on top: a starved burst of distinct actors
+// trickles over TCP at one per 100 ms instead of converting every sample.
+async function udpStarvation(backend) {
+  const s = new Session(backend);
+  try {
+    await s.join('A', 'B', 'C', 'D');
+    for (const n of ['A', 'B', 'C', 'D']) { await s.udpUp(n); await s.place(n, 'D100', 2, 0); }
+    for (const n of ['A', 'B', 'C', 'D']) { await s.udpScene(n); await s.pose(n, { tick: 100 }); }
+    const b = s.peer('B'), a = s.peer('A');
+    const fromA = (list, type) => list.filter(f => f.type === type && f.body.readUInt16LE(0) === a.id).length;
+    const tcp0 = fromA(b.frames, POSE), started = Date.now();
+    for (let i = 0; i < 120; i++) await s.udpMove('A', POSE, pose({ tick: 1000 + i }), { settle: false });
+    const poseMs = Date.now() - started;
+    // Straight after the poses, while the bucket is still empty: 20 distinct actors.
+    for (let i = 0; i < 20; i++) {
+      const m = motion({ seq: 10 + i }); m.writeUInt16LE(100 + i, 1 + m[0] + 2);
+      await s.udpMove('A', MOTION, m, { settle: false });
+    }
+    const burstMs = Date.now() - started;
+    await s.flush();
+    const udpPoses = fromA(b.dgrams, POSE), spills = fromA(b.frames, POSE) - tcp0;
+    assert.ok(udpPoses >= 65 && udpPoses <= 65 + Math.ceil(poseMs * 19.5 / 75) + 1,
+      `${backend.name}: ${udpPoses} UDP poses in a ${poseMs} ms burst (bucket 4875 bytes)`);
+    assert.ok(spills >= 1 && spills <= 1 + Math.floor(poseMs / 100), `${backend.name}: ${spills} POSE spills in ${poseMs} ms`);
+    const udpMotions = fromA(b.dgrams, MOTION), motionSpills = fromA(b.frames, MOTION);
+    // A MOTION datagram (90 bytes) needs 490 bytes of credit: about 25 ms of refill.
+    assert.ok(motionSpills >= 1 && motionSpills <= 1 + Math.floor(burstMs / 100) && udpMotions <= Math.ceil(burstMs / 25),
+      `${backend.name}: MOTION ${udpMotions} by UDP and ${motionSpills} spilled to TCP in ${burstMs} ms`);
+    assert.ok(!a.closed && !b.closed);
+    return { udpPoses, spills, udpMotions, motionSpills };
+  } finally { s.close(); }
+}
+
+// ---- relay-only: a relay room may hold several teams. UDP movement is team scoped: another team
+// in the same area gets neither the datagrams nor TCP conversions of them, only the sender's
+// reliable TCP pose copy (as before UDP); teammates there do not count toward its budget share.
+async function relayUdpTeams() {
+  const backend = await startRelay();
+  const s = new Session(backend);
+  try {
+    await s.join('A', 'B');
+    const x = await connect(backend.port, 'X', 99, 'other'); s.peers.set('X', x); s.byId.set(x.id, 'X');
+    for (const n of ['A', 'B', 'X']) { await s.udpUp(n); await s.place(n, 'F001r', 1, 1); }
+    for (const n of ['A', 'B', 'X']) { await s.udpScene(n); }
+    await s.pose('A', { tick: 10 });
+    await s.udpMove('A', POSE, pose({ tick: 11 }));
+    await s.udpMove('X', POSE, pose({ tick: 12 }));
+    const t = s.trace(new Set([POSE])), u = s.udpTrace();
+    assert.strictEqual(count(t.X, POSE, 'A'), 1, t.X.join('\n'));      // the TCP copy only
+    assert.strictEqual(udpCount(u.X, POSE), 0);
+    assert.strictEqual(udpCount(u.B, POSE, 'A'), 1);
+    assert.strictEqual(udpCount(u.A, POSE) + udpCount(u.B, POSE, 'X') + count(t.A, POSE, 'X') + count(t.B, POSE, 'X'), 0);
+  } finally { s.close(); await backend.stop(); }
 }
 
 // ---- relay-only: the relay never disconnects for a malformed optional object message
@@ -866,7 +1125,7 @@ async function versionGate(backend) {
       const s = new Session(backend);
       try {
         await sc.run(s);
-        traces.push({ name: backend.name, ids: s.ids(), trace: s.trace(sc.compare) });
+        traces.push({ name: backend.name, ids: s.ids(), trace: s.trace(sc.compare), udp: s.udpTrace() });
       } catch (e) { traces.push({ name: backend.name, error: e }); } finally { s.close(); await backend.stop(); }
     }
     const [host, relay] = traces;
@@ -875,9 +1134,13 @@ async function versionGate(backend) {
       assert.deepStrictEqual(relay.ids, host.ids, 'player IDs differ');
       for (const peer of Object.keys(host.trace))
         assert.deepStrictEqual(relay.trace[peer], host.trace[peer], `receiver ${peer} differs`);
-      if (process.env.SST_PARITY_TRACE) console.log(JSON.stringify(host.trace, null, 1));
-      sc.check(host.trace);
-      const frames = Object.values(host.trace).reduce((n, l) => n + l.length - 1, 0);
+      assert.deepStrictEqual(Object.keys(relay.udp), Object.keys(host.udp), 'UDP receivers differ');
+      for (const peer of Object.keys(host.udp))
+        assert.deepStrictEqual(relay.udp[peer], host.udp[peer], `UDP receiver ${peer} differs`);
+      if (process.env.SST_PARITY_TRACE) console.log(JSON.stringify({ tcp: host.trace, udp: host.udp }, null, 1));
+      sc.check(host.trace, host.udp);
+      const frames = Object.values(host.trace).reduce((n, l) => n + l.length - 1, 0) +
+        Object.values(host.udp).reduce((n, l) => n + l.length - 1, 0);
       console.log(`parity ok: ${sc.name} (${frames} compared frames)`);
     } catch (e) {
       failures++;
@@ -899,10 +1162,19 @@ async function versionGate(backend) {
     }
     catch (e) { failures++; console.error(`VERSION GATE FAIL: ${backend.name}: ${e.message}`); } finally { await backend.stop(); }
   }
+  for (const start of [startHost, startRelay]) {
+    const backend = await start();
+    try {
+      const r = await udpStarvation(backend);
+      console.log(`UDP starvation ok: ${backend.name} ${r.udpPoses} UDP + ${r.spills} spilled POSE, ${r.udpMotions} UDP + ${r.motionSpills} spilled MOTION`);
+    } catch (e) { failures++; console.error(`UDP STARVATION FAIL: ${e.message}`); } finally { await backend.stop(); }
+  }
+  try { await relayUdpTeams(); console.log('relay UDP teams ok: datagrams stay within the team; other teams keep the TCP pose copy'); }
+  catch (e) { failures++; console.error(`RELAY UDP TEAMS FAIL: ${e.message}`); }
   try { await relayOnly(); console.log('relay-only ok: malformed 0x32/0x34 ignored without disconnect, team scoping, per-team four-player cap'); }
   catch (e) { failures++; console.error(`RELAY-ONLY FAIL: ${e.message}`); }
   try { await relaySlowReader(); console.log('relay slow reader ok: released at 128 KiB, seat freed, large replay paced to WORLD_DONE'); }
   catch (e) { failures++; console.error(`RELAY SLOW READER FAIL: ${e.message}`); }
   if (failures) { console.error(`relay parity: ${failures} failure(s)`); process.exit(1); }
-  console.log('relay parity PASS: C host and Node relay agree on 0x12/0x32/0x33/0x34/0x35/0x36, FLAG/CHEST/world replay, reconnect and ERROR delivery');
+  console.log('relay parity PASS: C host and Node relay agree on 0x12/0x32/0x33/0x34/0x35/0x36, UDP movement, FLAG/CHEST/world replay, reconnect and ERROR delivery');
 })().catch(e => { console.error(e); process.exit(1); });

@@ -1,15 +1,23 @@
-// server/relay.js for tests/soak4_test.py: prints its port, then answers "stats" on stdin with the
-// largest send queue (socket writableLength) any player had since the previous answer and the heap.
+// server/relay.js for tests/soak4_test.py: prints its port (TCP and UDP bound on it), then answers
+// "stats" on stdin with the largest send queue (socket writableLength) any player had since the
+// previous answer and the heap.
 'use strict';
 const path = require('path');
 const { createRelay } = require(process.env.SST_RELAY_JS ? path.resolve(process.env.SST_RELAY_JS) : path.join(__dirname, '../../server/relay.js'));
-const { server, rooms } = createRelay();
-let queueMax = 0;
-setInterval(() => {
-  for (const r of rooms.values()) for (const p of r.players.values())
-    if (p.sock && p.sock.writableLength > queueMax) queueMax = p.sock.writableLength;
-}, 2).unref();
-server.listen(0, '127.0.0.1', () => {
+(async () => {
+  // Port 0 picks the TCP port; retry until its UDP twin is free too, so UDP faults reach the relay.
+  let relay;
+  for (let attempt = 0; attempt < 32; attempt++) {
+    relay = createRelay();
+    if ((await relay.listen(0, '127.0.0.1')).udp) break;
+    await new Promise(r => relay.server.close(r));
+  }
+  const { server, rooms } = relay;
+  let queueMax = 0;
+  setInterval(() => {
+    for (const r of rooms.values()) for (const p of r.players.values())
+      if (p.sock && p.sock.writableLength > queueMax) queueMax = p.sock.writableLength;
+  }, 2).unref();
   console.log(server.address().port);
   let buf = '';
   process.stdin.on('data', d => {
@@ -21,4 +29,4 @@ server.listen(0, '127.0.0.1', () => {
       }
   });
   process.stdin.on('end', () => server.close(() => process.exit(0)));
-});
+})().catch(e => { console.error(e); process.exit(1); });

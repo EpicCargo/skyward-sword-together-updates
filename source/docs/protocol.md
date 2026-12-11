@@ -1,4 +1,4 @@
-# Wire protocol (version 45)
+# Wire protocol (version 47)
 
 Written from scratch for Skyward Sword Together. The *design* follows Twili-Together's relay model
 (rooms, teams, presence scoped to the same area, team world state cached for catch-up). Twili-Together
@@ -7,8 +7,8 @@ has no license, so none of its code is reused.
 ## Transport
 
 TCP carries all session control, scene changes, flags, rewards, damage and recovery. The built-in
-host also supports optional UDP for POSE and MOTION, with automatic TCP fallback. The standalone
-Node relay is TCP-only. Every TCP frame is:
+host and the standalone Node relay also support optional UDP for POSE and MOTION on the same port
+number, with the same wire format and automatic TCP fallback. Every TCP frame is:
 
 ```
 u32 length (little endian, counts type + body, 1 .. 65536)
@@ -35,7 +35,7 @@ When the relay forwards a frame from a client it inserts the sender's `u16 playe
 | 0x05 | ERROR | s→c | `str message` (then the relay closes) | reply |
 | 0x06 | PING | c→s | `u32 token` | answered with PONG |
 | 0x07 | PONG | s→c | `u32 token` | reply |
-| 0x08 | UDP_OFFER | s→c | `u8[16] random_token` | private per TCP connection, built-in host only |
+| 0x08 | UDP_OFFER | s→c | `u8[16] random_token` | private per TCP connection; host and relay when their UDP port is bound |
 | 0x09 | UDP_READY | c→s | `u32 acknowledged_probe`, or zero to fall back | private; host verifies recent probe |
 | 0x0a | UDP_SCENE | c→s / s→c | request: `u32 local_cookie`; reply: `u16 source_id, u32 local_cookie, u32 host_scene_epoch` | reliable scene barrier; reply broadcast |
 | 0x10 | SCENE | c→s→c | `str stage`, `u8 room`, `u8 layer`, `u8 entrance` | room (everyone, for map markers) |
@@ -53,6 +53,9 @@ When the relay forwards a frame from a client it inserts the sender's `u16 playe
 
 Clients use the same resolved address and numeric port as their TCP connection. The built-in host
 binds IPv4 UDP alongside TCP (default 7623); failure to bind UDP leaves TCP hosting operational.
+`server/relay.js` binds UDP on its TCP port and address the same way (an IPv6 listener gets a
+dual-stack UDP socket; `::ffff:` peers compare as IPv4) and sends UDP_OFFER only when that bind
+succeeded. Everything below applies to the relay exactly as to the host; see "Relay rooms and teams".
 `sst_use_udp = 1` enables the movement channel and is the default game setting. Zero forces TCP.
 All four players must use protocol 47; mixed UDP/TCP players are supported.
 
@@ -99,8 +102,23 @@ successful probes grow it by 500 B/s. The host adapts its recipient budget from 
 The client retains at most one pose and 256 enemy samples, coalesces by actor and gives the pose
 priority, limits poses to 10 Hz at the lowest budgets and rotates the enemy send order so later
 actors are not starved. Fresh unsent updates remain in the fixed queue until budget is available; each actor retains only its latest sample, and samples expire after 500 ms without observation. Age comparison tolerates a producer timestamp just newer than the network poll and 32-bit clock wrap. The cursor advances after successful sends, independently of producer timing and empty network polls. Excess distinct actors beyond the bridge limit drop instead of accumulating or spilling into TCP. While UDP stays active but the budget cannot fit MOTION above the pose reserve (always the case at the 1.5 kB/s floor), the client and the host (per recipient) send at most one MOTION per 100 ms over TCP, rotating through actors, so the elected owner keeps its incumbency and followers keep receiving corrections. A budget-starved POSE likewise spills to TCP at most once per 100 ms: per sender on the client, and per sender and recipient on the host (the reliable 10 Hz TCP pose copy is not a spill). The host processes
-at most 64 datagrams per poll. This is a conservative initial pacing mechanism; broader internet
-congestion/quality tuning is still pending. UDP adds no NAT traversal, relay service or host migration.
+at most 64 datagrams per poll (the relay handles each datagram as one event, after constant-time
+size, magic and token-table checks). This is a conservative initial pacing mechanism; broader internet
+congestion/quality tuning is still pending. UDP adds no NAT traversal or host migration.
+
+Relay rooms and teams. A relay room may hold several teams. Epochs come from one relay-wide counter
+(like the host's), and UDP_SCENE replies go to every player in the sender's room. UDP movement is
+team scoped: a datagram is forwarded, by UDP or as the host's TCP conversion for a receiver without
+live UDP, only to teammates in the exact stage/room/layer, and only teammates there count toward a
+receiver's budget share. Another team in the same area still receives the sender's reliable TCP
+POSE copy (as before UDP), never the UDP stream. A reconnect with the same session gets a new token
+and fresh sequence, endpoint, budget and spill state, like a new host connection; the old token stops
+matching at once. Security properties are the host's: a datagram is considered only if its token
+belongs to a live TCP connection and its source IPv4 address equals that connection's peer address;
+only an authenticated probe (fresh probe sequence, non-zero nonce, at most one per 100 ms) sets or
+moves the endpoint (NAT rebinding), its answer is the same size, and movement is sent only to that
+endpoint after the client confirmed the probe over TCP. Malformed datagrams are dropped silently,
+never answered or turned into TCP errors.
 
 ### POSE body (36 bytes)
 
@@ -172,7 +190,10 @@ conflicting variants 29/483/692 and dungeon chests the catalogue does not list) 
 plausible reward classes above, but their wire item is advisory only. A receiver records just
 "a teammate opened this identity" and never grants, conflicts or protects anything from it. The
 reward becomes grantable only when the receiver's own loaded TBox, wardrobe or dig-spot actor at
-that identity supplies native item metadata, and the native item is what gets granted. A forged or
+that identity supplies native item metadata, and the native item is what gets granted. A placed
+Item 0x281 pickup confirms from the receiver's own retained pickup metadata (kept after native
+deletion), and only for the shared pickup reward heart piece 94 (off-list crystals are already
+invalid); rupee, heart, material and other placed pickups stay personal and never confirm. A forged or
 buggy first claim therefore cannot inject an item, cannot block the real reward, and is never
 re-announced. Uncatalogued rewards consequently wait for an area visit.
 

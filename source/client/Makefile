@@ -178,6 +178,10 @@ $(B)/spawn_test: tests/spawn_test.c $(LIB) $(HDR) | $(B)
 
 $(B)/chest_test: tests/chest_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/chest_test.c $(LIB) $(LDLIBS)
+# Engine chest_rewards replica (runtime/hle/sst_world.c): freestanding 0x281 claims confirm from own metadata.
+$(B)/chest_rewards_test: tests/chest_rewards_test.c $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/chest_rewards_test.c $(LIB) $(LDLIBS)
+test: $(B)/chest_rewards_test
 
 $(B)/diagnostics_test: tests/diagnostics_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/diagnostics_test.c $(LIB) $(LDLIBS)
@@ -284,6 +288,7 @@ test: $(B)/prop_roster_test $(B)/origin_test $(B)/geometry_only_test $(B)/phase_
 	./$(B)/defeat_test
 	./$(B)/motion_test
 	./$(B)/chest_test
+	./$(B)/chest_rewards_test
 	./$(B)/diagnostics_test
 	./$(B)/rejoin_test
 	./$(B)/host_id_wrap_test
@@ -310,6 +315,7 @@ test: $(B)/prop_roster_test $(B)/origin_test $(B)/geometry_only_test $(B)/phase_
 	python3 tests/udp_fallback_test.py
 	python3 tests/udp_checker_test.py
 	python3 tests/udp_e2e.py
+	SST_UDP_RESULTS=$(B)/udp-network-relay SST_TEST_HOST_COMMAND='["node","tests/relay_fixture.js"]' python3 tests/udp_e2e.py
 
 .PHONY: enemy-anim-test test
 

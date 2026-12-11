@@ -1,0 +1,41 @@
+From 7905563741553572340ce4bc3f11dcebc7c012e9 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Fri, 11 Dec 2026 10:50:54 -0500
+Subject: [PATCH] World bridge: confirm a teammate's uncatalogued freestanding
+ heart-piece claim from this player's own retained pickup metadata
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/hle/sst_world.c | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index 6c92ce6..6358797 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -1534,7 +1534,7 @@ static void chest_rewards(Cpu *c, uint64_t fm, bool apply, bool announce) {
+     // a chest opening animation is not proof that the player accepted its reward.
+     for (unsigned i = 0; i < chest_count; i++) {
+         uint64_t a = chest_actors[i]; unsigned index = actor_chest_index(a, table, scene_table);
+-        if (r16(a + 0x10) == 0x281) continue; // remembered below, including after native deletion
++        if (r16(a + 0x10) == 0x281) continue; // remembered, confirmed and learned below, after deletion too
+         if (index >= SST_CHESTS) continue; // temporary/zone flags cannot be durable receipts
+         SstChestReward r = {.index = index, .item = chest_item(a)};
+         if (chests.item[r.index] && chests.item[r.index] != r.item) {
+@@ -1559,7 +1559,12 @@ static void chest_rewards(Cpu *c, uint64_t fm, bool apply, bool announce) {
+             SstChestReward known = {.index = index, .item = known_item};
+             sst_chest_remember_pickup(&chests, &known);
+         }
+-        if (chests.pickup[sc] != 94 && chests.pickup[sc] != 48) continue;
++        // A teammate's uncatalogued heart-piece claim is confirmed only by this player's own
++        // retained Item metadata at that identity (live or already deleted), like a loaded chest.
++        // The native item is what becomes grantable; personal pickups (rupees etc.) never qualify.
++        if (sst_chest_confirm_pickup(&chests, index))
++            LOG("[sst-chest] confirmed pickup index=%u item=%u\n", index, chests.item[index]);
++        if (!sst_chest_pickup_shared(chests.pickup[sc])) continue;
+         SstChestReward r = {.index = index, .item = chests.pickup[sc]};
+         ChestReceipt receipt;
+         if (chest_receipt(fm, r.index, &receipt) && receipt_opened(&receipt) &&
+-- 
+2.43.0
+

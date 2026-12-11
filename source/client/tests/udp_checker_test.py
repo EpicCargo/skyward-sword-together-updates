@@ -8,9 +8,22 @@ import threading
 from udp_e2e import Process, ROOT
 
 
+RELAY_FIXTURE = ["node", str(ROOT / "client/tests/relay_fixture.js")]
+
+
 def main():
     host_command = json.loads(os.environ.get("SST_TEST_HOST_COMMAND", "null")) or [str(ROOT / "client/build/host_fixture")]
+    relay_command = json.loads(os.environ.get("SST_TEST_RELAY_COMMAND", "null")) or RELAY_FIXTURE
     checker = json.loads(os.environ.get("SST_CHECKER_COMMAND", "null")) or [str(ROOT / "client/build/network_check")]
+    # The Node relay offers the same optional UDP movement path as the built-in host. It cannot
+    # reject a wrong Room (any name opens a room), so only the host gets the wrong-room check.
+    for name, command, rejects_room in [("host", host_command, True), ("relay", relay_command, False)]:
+        check_backend(name, command, checker, rejects_room)
+    refused(checker)
+    print("UDP checker PASS: UDP works / not offered / blocked (built-in host and Node relay), refused and wrong room reported specifically")
+
+
+def check_backend(name, command, checker, rejects_room):
     for blocked in [False, True]:
         # A free UDP port may still be occupied by a TCP connection or TIME_WAIT.
         for attempt in range(100):
@@ -28,24 +41,24 @@ def main():
             raise AssertionError("No free TCP/UDP test port")
         if not blocked:
             blocker.close()
-        host = Process(host_command+[str(port)])
+        host = Process(command+[str(port)])
         try:
-            assert int(host.line()) == port
+            assert int(host.line()) == port, name
             result = subprocess.run(checker+[f"127.0.0.1:{port}","coop","team","--udp"],
                                     capture_output=True,text=True,timeout=15)
-            assert result.returncode == 0 and "PASS: host accepted" in result.stdout, result
-            assert ("UDP unavailable" if blocked else "UDP PASS") in result.stdout, result
+            assert result.returncode == 0 and "PASS: host accepted" in result.stdout, (name, result)
+            assert ("UDP unavailable" if blocked else "UDP PASS") in result.stdout, (name, result)
             if blocked:
-                assert "offered no UDP" in result.stdout, result
-            assert f"Host needs: TCP {port} (required) and UDP {port} (optional)" in result.stdout, result
+                assert "offered no UDP" in result.stdout, (name, result)
+            assert f"Host needs: TCP {port} (required) and UDP {port} (optional)" in result.stdout, (name, result)
             if not blocked:
                 udp_blocked_by_nat(checker, port)
-                wrong_room(checker, port)
+                if rejects_room:
+                    wrong_room(checker, port)
         finally:
             host.close()
             blocker.close()
-    refused(checker)
-    print("UDP checker PASS: UDP works / not offered / blocked, refused and wrong room reported specifically")
+    print(f"UDP checker {name}: UDP PASS when bound, 'offered no UDP' when its UDP port is busy, blocked behind a TCP-only forward")
 
 
 def udp_blocked_by_nat(checker, host_port):

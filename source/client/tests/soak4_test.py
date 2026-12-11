@@ -4,8 +4,8 @@
 Four real C clients (tests/soak4_agent.c, one process each because sst_net is a process
 singleton) plus a fifth contending for a slot ("Session full") play through a fault proxy:
 TCP cuts, stalls (black hole both ways) and slow readers on every connection, and UDP loss,
-reorder, duplication and one-way partitions (vendored Co-op Anything chaos relay; the Node relay
-is TCP-only, so UDP faults apply to the C host only). The seeded schedule joins, quits, kills and
+reorder, duplication and one-way partitions (vendored Co-op Anything chaos relay, in front of the
+C host and the Node relay alike: both offer UDP movement). The seeded schedule joins, quits, kills and
 rejoins players, changes areas, dies, enters cutscenes, races pickups (including a full area,
 refused with PICKUP direction 3), contends for carried objects (carry/throw/drop/place/break),
 streams enemy MOTION through owner handoffs, and sends story/scene/item flags and chest receipts,
@@ -22,6 +22,7 @@ bounded settle time:
     pickups; a flood past 256 receipts in one area is refused (direction 3) and retired;
   * one enemy-motion owner per occupied area, agreed by everyone there, and movement only from it;
   * bounded heap and send queues (clients, host heap; relay heap, RSS and per-player send queue);
+  * UDP movement is actually used: some player reports UDP active during the session;
   * no false "joined" notice: per observer, never more for a player than the backend admitted it
     (WELCOMEs seen by the proxy, including ones a fault kept from the client).
 
@@ -435,14 +436,14 @@ class Soak:
         else:
             self.backend_proc = Child(["node", str(RELAY_WRAPPER)], "relay", env)
             port = int(self.backend_proc.line())
-        self.udp, self.tcp = start_proxy(("127.0.0.1", port), self.backend == "host")
+        self.udp, self.tcp = start_proxy(("127.0.0.1", port), True)
         log(f"{self.backend} on {port}, proxy on {self.tcp.port}")
 
     def name(self, slot):
         return f"Soak {slot + 1}"
 
     def join(self, slot):
-        a = Child([str(AGENT), str(self.tcp.port), self.name(slot), "1" if self.backend == "host" else "0"], self.name(slot))
+        a = Child([str(AGENT), str(self.tcp.port), self.name(slot), "1"], self.name(slot))
         if a.line() != "ready":
             raise RuntimeError("agent did not start")
         a.area = self.rng.randrange(2)  # agents start in area 0; move most to the shared areas
@@ -460,6 +461,8 @@ class Soak:
         a.last = s
         if s["online"]:
             self.ever_online[slot] = True
+        if s.get("udp"):
+            self.count("udp_active_samples")
         return s
 
     def leave(self, slot, how):
@@ -830,6 +833,8 @@ class Soak:
                 self.drain_check()
                 if len(self.violations) > 40:
                     break
+            if not self.events.get("udp_active_samples"):
+                self.violation(f"no player ever reported UDP movement active through the {self.backend}")
         finally:
             self.shutdown()
         return not self.violations

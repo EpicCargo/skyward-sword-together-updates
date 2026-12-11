@@ -1,6 +1,8 @@
 // Skyward Sword Together relay. Protocol: docs/protocol.md. No dependencies (Node >= 18).
 'use strict';
 const net = require('node:net');
+const dgram = require('node:dgram');
+const crypto = require('node:crypto');
 
 const PROTO = 47; // keep equal to SST_PROTO in client/src/sst_net.h
 const trialRewards = new Map([[206,68],[207,138],[208,20],[209,180]]);
@@ -395,6 +397,59 @@ function strBuf(s, max = 255) {
   return Buffer.concat([Buffer.from([b.length]), b]);
 }
 function u16(v) { const b = Buffer.alloc(2); b.writeUInt16LE(v); return b; }
+function u32(v) { const b = Buffer.alloc(4); b.writeUInt32LE(v >>> 0); return b; }
+
+// ---- optional UDP movement: a port of client/src/sst_udp.h and the sst_host.c UDP path (same
+// wire format, token/sequence/CRC checks, epochs, per-receiver budget and TCP spill limits).
+const UDP = { OFFER: 0x08, READY: 0x09, SCENE: 0x0a, HEADER: 29, MAX: 192, TIMEOUT: 1500, POSE_RESERVE: 400,
+  MOTION_SPILL_MS: 100, POSE_SPILL_MS: 100, PROBE_GAP_MS: 100 };
+const MAGIC = Buffer.from('SSU1');
+const CRC_TABLE = Int32Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c;
+});
+// sst_udp_crc: IEEE CRC-32 of the datagram with the CRC field (bytes 25..28) skipped.
+function udpCrc(b) {
+  let crc = -1;
+  for (let i = 0; i < b.length; i++) if (i < 25 || i >= 29) crc = CRC_TABLE[(crc ^ b[i]) & 0xff] ^ (crc >>> 8);
+  return (crc ^ -1) >>> 0;
+}
+function udpPack(token, seq, type, body) { // sst_udp_pack
+  if (body.length > UDP.MAX - UDP.HEADER) return null;
+  const out = Buffer.alloc(UDP.HEADER + body.length);
+  MAGIC.copy(out, 0); token.copy(out, 4); out.writeUInt32LE(seq >>> 0, 20); out[24] = type; body.copy(out, 29);
+  out.writeUInt32LE(udpCrc(out), 25);
+  return out;
+}
+// sst_udp_valid, minus the token (the caller found the player by it): size, magic, newer sequence, CRC.
+const udpNewer = (seq, last) => ((seq - last) | 0) > 0;
+function udpValid(b, last) {
+  return b.length >= UDP.HEADER && b.length <= UDP.MAX && udpNewer(b.readUInt32LE(20), last) && b.readUInt32LE(25) === udpCrc(b);
+}
+// SstUdpBudget token bucket: sst_udp_feedback and sst_udp_spend_share with C unsigned arithmetic.
+const udpBudget = () => ({ at: 0, credit: 0, rate: 0 });
+function udpFeedback(b, good) {
+  if (!b.rate) b.rate = 6000;
+  b.rate = good ? (b.rate < 23500 ? b.rate + 500 : 24000) : (b.rate > 3000 ? Math.floor(b.rate / 2) : 1500);
+  if (b.credit > Math.floor(b.rate / 4)) b.credit = Math.floor(b.rate / 4);
+}
+function udpSpendShare(b, now, bytes, reserve, share) {
+  if (!share) share = 1;
+  if (!b.rate) { b.rate = 6000; b.credit = 1500 * share; b.at = now; }
+  const rate = b.rate * share, cap = Math.floor(rate / 4), add = Math.floor((now - b.at) * rate / 1000);
+  if (add) { b.credit = add + b.credit > cap ? cap : add + b.credit; b.at = now; }
+  if (bytes + reserve > b.credit) return false;
+  b.credit -= bytes;
+  return true;
+}
+function udpPoseValid(pose) { // sst_udp_pose_valid
+  if (pose.length !== 36) return false;
+  for (const off of [4, 8, 12, 24]) { const v = pose.readFloatLE(off); if (!Number.isFinite(v) || Math.abs(v) > 1000000) return false; }
+  return true;
+}
+// An IPv4 peer of a dual-stack socket appears as ::ffff:a.b.c.d; compare the plain form.
+const plainAddress = a => (typeof a === 'string' && a.startsWith('::ffff:') ? a.slice(7) : a || '');
 function frame(type, ...parts) {
   const body = Buffer.concat(parts);
   const head = Buffer.alloc(5);
@@ -403,11 +458,14 @@ function frame(type, ...parts) {
   return Buffer.concat([head, body]);
 }
 
-function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test hook for id wraparound
+// udp: bind the optional UDP movement socket on the TCP port once the server listens (false: TCP only).
+function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // maxId: test hook for id wraparound
   const rooms = new Map();   // room name -> { players: Map<id, Player>, teams: Map<team, Map<key, Buffer>> }
   const sessions = new Map(); // session hex -> Player
   const history = [];         // sst_host.c HISTORY: the last 32 sessions keep their id for a rejoin
   let nextId = 1, nextHistory = 0;
+  const udpTokens = new Map(); // token hex -> Player holding that UDP offer (one per TCP connection)
+  let udpSock = null, udpError = null, sceneSerial = 0; // sceneSerial: sst_host.c scene_serial (UDP epochs)
 
   function room(name) {
     let r = rooms.get(name);
@@ -575,6 +633,15 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
     p.scene = { stage: '', room: 0, layer: 0, entrance: 0 }; p.sceneBody = Buffer.from([0, 0, 0, 0]);
     p.pose = null; p.poseTime = 0; p.motionAt = 0; p.propRate = null; p.lastRequest = 0; p.pickupLast = null;
     p.replay = null;
+    // sst_host.c starts every connection from a zeroed Peer: a new UDP offer, sequences, endpoint,
+    // budget and spill state. The previous connection's token stops matching at once.
+    udpForget(p);
+    p.udpOffered = p.udpReady = p.udpSceneReady = false; p.udpAddress = null;
+    p.udpRxSeq = p.udpProbeSeq = p.udpTxSeq = p.udpScene = p.udpCookie = p.udpProbe = 0;
+    p.udpAt = p.udpProbeAt = 0; p.udpBudget = udpBudget();
+    p.motionSpillAt = 0; p.motionSpillKey = 0n; p.motionSpillProbe = 0n; p.motionSpillProbing = false;
+    p.poseSpillAt = new Map(); // sender id -> last budget-starved POSE spilled to this player over TCP
+    p.tcpAddress = plainAddress(p.sock && p.sock.remoteAddress);
   }
   function onHello(sock, r) {
     // Check the version before parsing the rest so any other build (or a body too short to
@@ -633,10 +700,21 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
     const list = others(p);
     send(p, frame(T.WELCOME, u16(p.id), Buffer.from([list.length]),
       ...list.flatMap(o => [u16(o.id), strBuf(o.nameBytes, 63), strBuf(o.team, 63), o.sceneBody.subarray(0, o.sceneBody.length - 2)])));
-    // Like sst_host.c hello(): each peer's scene, then its pose if fresh (any area), so the
-    // joiner has presence before the first streamed sample or WORLD_REQUEST snapshot.
+    // sst_host.c hello(): a fresh random UDP token right after WELCOME, private to this connection.
+    if (udpSock) {
+      let token = null;
+      try { token = crypto.randomBytes(16); } catch { /* no secure randomness: no UDP offer */ }
+      if (token) {
+        p.udpToken = token; p.udpOffered = true;
+        udpTokens.set(token.toString('hex'), p);
+        send(p, frame(UDP.OFFER, token));
+      }
+    }
+    // Like sst_host.c hello(): each peer's scene (and UDP epoch), then its pose if fresh (any area),
+    // so the joiner has presence before the first streamed sample or WORLD_REQUEST snapshot.
     for (const o of list) {
       send(p, forwarded(T.SCENE, o, o.sceneBody));
+      if (o.udpSceneReady) send(p, udpContext(o));
       if (o.team === p.team && o.pose && nowMs() - o.poseTime < 1000) send(p, forwarded(T.POSE, o, o.pose));
     }
     for (const o of list) send(o, frame(T.PLAYER_JOIN, u16(p.id), strBuf(p.nameBytes, 63), strBuf(p.team, 63)));
@@ -649,11 +727,131 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
     r.players.delete(p.id);
     sessions.delete(p.session);
     p.replay = null;
+    udpForget(p);
     for (const o of r.players.values()) send(o, frame(T.PLAYER_LEAVE, u16(p.id)));
     pickupPrune(r, p.team);
     r.props.release(p.id);
     propPrune(r);
     log(`leave #${p.id} ${p.name}`);
+  }
+
+  // ---- optional UDP movement (sst_host.c receive_udp/forward). TCP stays the authority: identity,
+  // scenes, liveness and every reliable event; UDP only carries replaceable POSE/MOTION samples.
+  const alive = p => !!(p.sock && !p.sock.destroyed && !p.sock.writableEnded);
+  function udpForget(p) {
+    if (p.udpToken && udpTokens.get(p.udpToken.toString('hex')) === p) udpTokens.delete(p.udpToken.toString('hex'));
+    p.udpToken = null; p.udpOffered = false;
+  }
+  function udpContext(o) { return frame(UDP.SCENE, u16(o.id), u32(o.udpCookie), u32(o.udpScene)); }
+  // sst_host.c udp_live: probed endpoint, confirmed over TCP, current epoch, heard within 1.5 s.
+  function udpLive(p, now) {
+    return p.udpReady && p.udpSceneReady && !!p.udpAddress && now - p.udpAt < UDP.TIMEOUT && alive(p);
+  }
+  // Only ever to the endpoint a token-bearing probe from the TCP peer's address established.
+  function udpSend(to, type, body) {
+    to.udpTxSeq = (to.udpTxSeq + 1) >>> 0;
+    const out = udpPack(to.udpToken, to.udpTxSeq, type, body);
+    if (!out || !udpSock || !to.udpAddress) return false;
+    udpSock.send(out, to.udpAddress.port, to.udpAddress.address, () => {});
+    return true;
+  }
+  // sst_host.c udp_share: the senders sharing `to`'s downlink bucket (teammates in its area whose
+  // movement can arrive by UDP), at least 1. See sst_udp_spend_share.
+  function udpShare(to) {
+    let k = 0;
+    for (const o of room(to.room).players.values())
+      if (o !== to && alive(o) && o.team === to.team && o.udpSceneReady && sameArea(o.scene, to.scene)) k++;
+    return k || 1;
+  }
+  // sst_host.c pose_spill: a starved budget spills one POSE per sender per SST_UDP_POSE_SPILL_MS to TCP.
+  function poseSpill(to, from, now) {
+    const at = to.poseSpillAt.get(from) || 0;
+    if (at && now >= at && now - at < UDP.POSE_SPILL_MS) return false;
+    if (to.poseSpillAt.size >= 64 && !to.poseSpillAt.has(from)) to.poseSpillAt.clear(); // bounded
+    to.poseSpillAt.set(from, now);
+    return true;
+  }
+  // sst_host.c motion_spill: one MOTION per SST_UDP_MOTION_SPILL_MS, rotating through actor keys.
+  function motionSpill(to, body, now) {
+    const off = 1 + body[0] + 2;
+    if (!body.length || off + 8 > body.length || now < to.motionSpillAt || now - to.motionSpillAt < UDP.MOTION_SPILL_MS) return false;
+    const key = BigInt(body.readUInt32LE(off)) | BigInt(body.readUInt32LE(off + 4)) << 32n;
+    if (key <= to.motionSpillKey) {
+      if (!to.motionSpillProbing) { to.motionSpillProbing = true; to.motionSpillProbe = key; return false; }
+      if (key !== to.motionSpillProbe) return false;
+    }
+    to.motionSpillAt = now; to.motionSpillKey = key; to.motionSpillProbing = false;
+    return true;
+  }
+  // sst_host.c forward() for POSE/MOTION. `receivers` are the TCP recipients. A sample goes by UDP
+  // to a UDP-live teammate unless it is a POSE that arrived over TCP (the sender's reliable 10 Hz
+  // copy stays reliable); a starved budget falls back to the bounded spills, never to every sample.
+  function forwardMovement(p, type, body, reliable, receivers) {
+    const now = nowMs(), tcp = forwarded(type, p, body);
+    for (const o of receivers) {
+      if ((type === T.MOTION || !reliable) && p.udpSceneReady && o.team === p.team && udpLive(o, now)) {
+        const live = Buffer.concat([u16(p.id), u32(p.udpScene), u32(o.udpScene), body]);
+        if (udpSpendShare(o.udpBudget, now, UDP.HEADER + live.length, type === T.MOTION ? UDP.POSE_RESERVE : 0, udpShare(o))) {
+          if (udpSend(o, type, live) && type === T.MOTION) o.motionSpillAt = now; // UDP still carries some
+        } else if (type === T.POSE && o.sock.writableLength < TX_MAX / 4 && poseSpill(o, p.id, now)) send(o, tcp);
+        else if (type === T.MOTION && o.sock.writableLength < TX_MAX / 4 && motionSpill(o, body, now)) send(o, tcp);
+      } else send(o, tcp);
+    }
+  }
+  function onPose(p, body, reliable) {
+    if (body.length !== 36) throw new Fatal(FATAL[T.POSE]);
+    p.pose = body; p.poseTime = nowMs();
+    // Exact stage+room+layer like sst_host.c forward(); entrance is not area identity. A TCP pose
+    // reaches every team in the area as before; a UDP pose (relay rooms may hold several teams)
+    // reaches teammates only, so other teams still get the reliable copy and no converted stream.
+    forwardMovement(p, T.POSE, body, reliable,
+      others(p).filter(o => sameArea(o.scene, p.scene) && (reliable || o.team === p.team)));
+  }
+  function onMotion(p, body, reliable) {
+    const r = new Reader(body);
+    const area = { stage: r.hstr().toString('latin1'), room: r.u8(), layer: r.u8() };
+    if (body.length - r.o !== 44) throw new Fatal(FATAL[T.MOTION]);
+    const data = r.bytes(44), profile = data.readUInt16LE(12);
+    if (!regularEnemies.has(profile) || data.readUInt16LE(2) !== profile ||
+      data.readUInt16LE(0) === 0xffff || !/^[DF][^]{0,6}$/.test(area.stage) || // sst_motion_valid
+      ['F403', 'F406'].includes(area.stage) || !sameArea(p.scene, area) || !motionEligible(p)) return;
+    for (const offset of [14, 18, 22, 32, 36, 40]) {
+      const v = data.readFloatLE(offset);
+      if (!Number.isFinite(v) || Math.abs(v) > (offset >= 32 ? 1000 : 1e6)) return;
+    }
+    if (motionOwner(p, area, others(p)) !== p.id) return;
+    p.motionAt = nowMs();
+    // sst_host.c: a receiver with a 64 KiB TCP backlog misses MOTION unless UDP can carry it.
+    const now = nowMs();
+    forwardMovement(p, T.MOTION, body, reliable, others(p).filter(o => o.team === p.team && sameArea(o.scene, area) &&
+      (o.sock.writableLength < 65536 || udpLive(o, now))));
+  }
+  // sst_host.c receive_udp. Cheap checks first (size, magic, token lookup, TCP peer address), then
+  // sequence and CRC; nothing is logged or remembered for a datagram that fails them, and only a
+  // probe answer (same size as the probe) ever goes back. Malformed movement is dropped, never fatal.
+  function onDatagram(b, rinfo) {
+    if (b.length < UDP.HEADER || b.length > UDP.MAX || b.compare(MAGIC, 0, 4, 0, 4) !== 0) return;
+    const p = udpTokens.get(b.toString('hex', 4, 20));
+    if (!p || !p.udpOffered || !alive(p) || plainAddress(rinfo.address) !== p.tcpAddress) return;
+    const type = b[24];
+    if (!udpValid(b, type ? p.udpRxSeq : p.udpProbeSeq)) return;
+    const body = b.subarray(UDP.HEADER), now = nowMs();
+    if (!type) {
+      if (body.length !== 4 || !body.readUInt32LE(0) || now - p.udpProbeAt < UDP.PROBE_GAP_MS) return;
+      // An authenticated probe (re)establishes the endpoint: NAT rebinding moves it to the new port.
+      p.udpProbeSeq = b.readUInt32LE(20); p.udpProbeAt = now; p.udpAt = now;
+      p.udpAddress = { address: rinfo.address, port: rinfo.port }; p.udpProbe = body.readUInt32LE(0);
+      udpSend(p, 0, Buffer.from(body));
+    } else if ((type === T.POSE || type === T.MOTION) && p.udpSceneReady && body.length >= 4 &&
+      body.readUInt32LE(0) === p.udpScene && p.udpAddress && rinfo.port === p.udpAddress.port) {
+      const payload = Buffer.from(body.subarray(4));
+      if (type === T.POSE && (!udpPoseValid(payload) ||
+        (p.pose && ((payload.readUInt32LE(0) - p.pose.readUInt32LE(0)) | 0) <= 0))) return;
+      if (type === T.MOTION && (payload.length < 1 || payload[0] >= 64 || payload.length !== payload[0] + 47 ||
+        payload.subarray(1, 1 + payload[0]).includes(0))) return;
+      p.udpRxSeq = b.readUInt32LE(20); p.udpAt = now;
+      try { if (type === T.POSE) onPose(p, payload, false); else onMotion(p, payload, false); } catch { /* never fatal */ }
+    }
   }
 
   function onFrame(state, type, body) {
@@ -668,12 +866,28 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
       case T.PING:
         if (body.length !== 4) throw new Fatal(FATAL[T.PING]);
         send(p, frame(T.PONG, body)); break;
+      case UDP.READY: // the client heard probe echo `probe` (one of the last four), or 0: TCP fallback
+        if (body.length === 4 && p.udpOffered) {
+          const probe = body.readUInt32LE(0), behind = (p.udpProbe - probe) >>> 0;
+          p.udpReady = !!probe && behind < 4 && nowMs() - p.udpAt < UDP.TIMEOUT;
+          udpFeedback(p.udpBudget, p.udpReady);
+        }
+        break;
+      case UDP.SCENE: // the sender's scene barrier: publish its epoch and cookie to the room, itself included
+        if (body.length === 4 && p.udpOffered) {
+          p.udpCookie = body.readUInt32LE(0); p.udpSceneReady = true;
+          const context = udpContext(p);
+          for (const o of room(p.room).players.values()) if (o.sock) send(o, context);
+        }
+        break;
       case T.SCENE: {
         p.scene = { stage: r.hstr().toString('latin1'), room: r.u8(), layer: r.u8(), entrance: r.u8() };
         if (r.o !== body.length) throw new Fatal(FATAL[T.SCENE]);
         p.sceneBody = Buffer.from(body);
         p.pose = null; p.motionAt = 0;
         p.propRate = null;
+        // A new UDP epoch: movement datagrams from the previous scene can no longer enter.
+        p.udpScene = sceneSerial = (sceneSerial + 1) >>> 0; p.udpSceneReady = false;
         for (const o of others(p)) send(o, forwarded(T.SCENE, p, body));
         const here = room(p.room);
         // sst_host.c order: prune empty pickup areas, then this area's receipts as snapshots.
@@ -688,12 +902,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
           for (const snap of here.props.snapshots(p.team, p.scene)) send(p, forwarded(T.PROP_EVENT, { id: 0 }, snap));
         break;
       }
-      case T.POSE:
-        if (body.length !== 36) throw new Fatal(FATAL[T.POSE]);
-        p.pose = body; p.poseTime = nowMs();
-        // Exact stage+room+layer like sst_host.c forward(); entrance is not area identity.
-        for (const o of others(p)) if (sameArea(o.scene, p.scene)) send(o, forwarded(T.POSE, p, body));
-        break;
+      case T.POSE: onPose(p, body, true); break;
       case T.SKEL: // optional streamed skeleton segment, opaque; same area, dropped under backpressure
         if (body.length < 7 || body.length > 510 || !p.pose) break;
         for (const o of others(p)) if (sameArea(o.scene, p.scene) && o.sock.writableLength < 6144) send(o, forwarded(T.SKEL, p, body));
@@ -763,24 +972,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
           o.scene.room === areaRoom && o.scene.layer === layer) send(o, forwarded(type, p, body));
         break;
       }
-      case T.MOTION: {
-        const area = { stage: r.hstr().toString('latin1'), room: r.u8(), layer: r.u8() };
-        if (body.length - r.o !== 44) throw new Fatal(FATAL[T.MOTION]);
-        const data = r.bytes(44), profile = data.readUInt16LE(12);
-        if (!regularEnemies.has(profile) || data.readUInt16LE(2) !== profile ||
-          data.readUInt16LE(0) === 0xffff || !/^[DF][^]{0,6}$/.test(area.stage) || // sst_motion_valid
-          ['F403', 'F406'].includes(area.stage) || !sameArea(p.scene, area) || !motionEligible(p)) break;
-        let valid = true;
-        for (const offset of [14, 18, 22, 32, 36, 40]) {
-          const v = data.readFloatLE(offset);
-          if (!Number.isFinite(v) || Math.abs(v) > (offset >= 32 ? 1000 : 1e6)) valid = false;
-        }
-        if (!valid || motionOwner(p, area, others(p)) !== p.id) break;
-        p.motionAt = nowMs();
-        for (const o of others(p)) if (o.team === p.team && sameArea(o.scene, area) && o.sock.writableLength < 65536)
-          send(o, forwarded(T.MOTION, p, body));
-        break;
-      }
+      case T.MOTION: onMotion(p, body, true); break;
       case T.ANIM: { // optional enemy animation state (docs/enemy-animation-sync.md); never fatal
         const n = body.length ? body[0] : 0;
         if (n < 1 || n > 7 || body.length !== 1 + n + 2 + 41) break;
@@ -857,7 +1049,52 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
     sock.on('close', () => { if (state.p && state.p.sock === sock) { state.p.sock = null; leave(state.p); } });
     sock.on('error', () => {});
   });
-  return { server, rooms };
+  // The UDP movement socket shares the TCP port and address. It is optional like the C host's: when
+  // it cannot bind, no UDP_OFFER goes out and every player moves over TCP.
+  let udpSettled = Promise.resolve(false);
+  server.on('listening', () => {
+    if (!udp) return;
+    const { port, address, family } = server.address();
+    udpSettled = new Promise(resolve => {
+      const s = dgram.createSocket(family === 'IPv6' ? 'udp6' : 'udp4');
+      s.once('error', e => {
+        udpError = e;
+        log(`UDP ${port} unavailable (${e.code || e.message}); movement uses TCP`);
+        try { s.close(); } catch { /* not bound */ }
+        resolve(false);
+      });
+      s.bind(port, address, () => {
+        s.removeAllListeners('error');
+        s.on('error', () => {}); // a send to a vanished endpoint must not stop the relay
+        s.on('message', onDatagram);
+        s.unref();               // TCP keeps the relay alive; UDP never holds it open alone
+        if (!server.listening) { s.close(); resolve(false); return; }
+        udpSock = s; udpError = null;
+        resolve(true);
+      });
+    });
+  });
+  server.on('close', () => {
+    if (udpSock) { try { udpSock.close(); } catch { /* already closed */ } udpSock = null; }
+  });
+  return {
+    server, rooms,
+    // Resolves once the UDP socket bound (true) or failed (false); clients connecting earlier get no offer.
+    get udpReady() { return udpSettled; },
+    get udpError() { return udpError; },
+    get udpPort() { return udpSock ? udpSock.address().port : 0; },
+    // server.listen plus the UDP bind: resolves { port, udp } once both are settled.
+    listen(port = 0, host = '0.0.0.0') {
+      return new Promise((resolve, reject) => {
+        const fail = e => reject(e);
+        server.once('error', fail);
+        server.listen(port, host, () => {
+          server.removeListener('error', fail);
+          udpSettled.then(ok => resolve({ port: server.address().port, udp: ok }));
+        });
+      });
+    },
+  };
 }
 
 // ---- first-session connectivity self-check (`node server/relay.js --selftest [PORT]`).
@@ -877,57 +1114,70 @@ function bindError(kind, port, e) {
   return `${kind} port ${port} could not be opened: ${e.message}`;
 }
 async function selftest({ port = 7623, host = '0.0.0.0', out = console.log, timeoutMs = 2000 } = {}) {
-  const dgram = require('node:dgram');
   const results = { tcp: false, udp: false, port };
   const relay = createRelay();
   const target = host === '0.0.0.0' ? '127.0.0.1' : host;
   out(`SST connectivity self-check (protocol ${PROTO}). Nothing leaves this PC.`);
+  let bound;
   try {
-    await new Promise((resolve, reject) => { relay.server.once('error', reject); relay.server.listen(port, host, resolve); });
+    bound = await relay.listen(port, host);
   } catch (e) {
     out(`FAIL TCP: ${bindError('TCP', port, e)}`);
     return results;
   }
-  port = results.port = relay.server.address().port;
-  const udp = dgram.createSocket('udp4');
+  port = results.port = bound.port;
+  const probe = dgram.createSocket('udp4');
   try {
-    const tcpOk = await new Promise(resolve => {
+    // A real co-op join: WELCOME over TCP, and with UDP bound the relay's private UDP_OFFER token.
+    const join = await new Promise(resolve => {
       const hello = Buffer.alloc(2); hello.writeUInt16LE(PROTO);
-      const sock = net.connect(port, target, () =>
-        sock.write(frame(T.HELLO, hello, strBuf('selftest'), strBuf('selftest'), strBuf(''), require('node:crypto').randomBytes(16))));
+      const got = { welcome: false, token: null, sock: null };
+      const sock = got.sock = net.connect(port, target, () =>
+        sock.write(frame(T.HELLO, hello, strBuf('selftest'), strBuf('selftest'), strBuf(''), crypto.randomBytes(16))));
       let buf = Buffer.alloc(0);
-      const done = ok => { clearTimeout(timer); sock.destroy(); resolve(ok); };
-      const timer = setTimeout(() => done(false), timeoutMs);
-      sock.on('data', d => { buf = Buffer.concat([buf, d]); if (buf.length >= 5) done(buf[4] === T.WELCOME); });
-      sock.on('error', () => done(false));
-    });
-    results.tcp = tcpOk;
-    out(tcpOk ? `PASS TCP ${port}: listening on ${host} and a co-op handshake completed over ${target}.`
-      : `FAIL TCP ${port}: listening, but a local connection got no co-op welcome. A local firewall or security tool may block it.`);
-    let udpError = null;
-    await new Promise(resolve => { udp.once('error', e => { udpError = e; resolve(); }); udp.bind(port, host, resolve); });
-    if (udpError) out(`WARN UDP: ${bindError('UDP', port, udpError)}`);
-    else {
-      udp.on('message', (m, from) => udp.send(m, from.port, from.address)); // echo
-      const probe = dgram.createSocket('udp4');
-      results.udp = await new Promise(resolve => {
-        const timer = setTimeout(() => { probe.close(); resolve(false); }, timeoutMs);
-        probe.on('message', m => { clearTimeout(timer); probe.close(); resolve(m.toString() === 'sst-selftest'); });
-        probe.on('error', () => { clearTimeout(timer); probe.close(); resolve(false); });
-        probe.send('sst-selftest', port, target);
+      const done = () => { clearTimeout(timer); resolve(got); };
+      const timer = setTimeout(done, timeoutMs);
+      sock.on('data', d => {
+        buf = Buffer.concat([buf, d]);
+        while (buf.length >= 5 && buf.length >= 4 + buf.readUInt32LE(0)) {
+          const len = buf.readUInt32LE(0), type = buf[4], body = buf.subarray(5, 4 + len);
+          buf = buf.subarray(4 + len);
+          if (type === T.WELCOME) got.welcome = true;
+          if (type === UDP.OFFER && body.length === 16) got.token = Buffer.from(body);
+          if (got.welcome && (got.token || !bound.udp)) return done();
+        }
       });
-      out(results.udp ? `PASS UDP ${port}: the port opens and datagrams loop back on this PC.`
-        : `WARN UDP ${port}: bound, but no local datagram came back. A local firewall may drop UDP; movement would use TCP.`);
+      sock.on('error', done);
+    });
+    results.tcp = join.welcome;
+    out(results.tcp ? `PASS TCP ${port}: listening on ${host} and a co-op handshake completed over ${target}.`
+      : `FAIL TCP ${port}: listening, but a local connection got no co-op welcome. A local firewall or security tool may block it.`);
+    if (!bound.udp) out(`WARN UDP: ${bindError('UDP', port, relay.udpError || new Error('not bound'))}`);
+    else {
+      // The relay's own movement path: an authenticated probe must come back as its same-size answer.
+      const nonce = crypto.randomBytes(4).readUInt32LE(0) || 1, body = u32(nonce);
+      results.udp = !!join.token && await new Promise(resolve => {
+        const timer = setTimeout(() => { resolve(false); }, timeoutMs);
+        probe.on('message', m => {
+          if (m.length === UDP.HEADER + 4 && m[24] === 0 && m.subarray(4, 20).equals(join.token) &&
+            m.readUInt32LE(25) === udpCrc(m) && m.readUInt32LE(UDP.HEADER) === nonce) { clearTimeout(timer); resolve(true); }
+        });
+        probe.on('error', () => { clearTimeout(timer); resolve(false); });
+        probe.send(udpPack(join.token, 1, 0, body), port, target);
+      });
+      out(results.udp ? `PASS UDP ${port}: the relay answered a movement probe on this PC.`
+        : `WARN UDP ${port}: bound, but no local probe answer came back. A local firewall may drop UDP; movement would use TCP.`);
     }
+    if (join.sock) join.sock.destroy();
   } finally {
-    try { udp.close(); } catch {}
+    try { probe.close(); } catch { /* never bound */ }
     await new Promise(r => relay.server.close(r));
   }
   const lan = lanAddresses();
   out(`This PC's LAN IPv4 address${lan.length === 1 ? '' : 'es'}: ${lan.length ? lan.join(', ') : 'none found'}`);
   out('To host over the internet, on your router forward to this PC:');
   out(`  TCP ${port} (required: join, progress, rewards, and movement fallback)`);
-  out(`  UDP ${port} (optional, in-game host only: smoother movement; the Node relay uses TCP only)`);
+  out(`  UDP ${port} (optional: smoother movement, for the in-game host and this relay alike)`);
   out('Also allow the game (or node) through the PC firewall for both. Guests join PUBLIC-IP:' + port +
     ' with the same Room and Team. LAN guests use the LAN address above.');
   out('This check cannot test your router, public IP or ISP (CGNAT). Have a friend run ' +
@@ -937,12 +1187,12 @@ async function selftest({ port = 7623, host = '0.0.0.0', out = console.log, time
   return results;
 }
 
-module.exports = { createRelay, selftest, PROTO, T, frame, strBuf, COOP_PLAYERS };
+module.exports = { createRelay, selftest, PROTO, T, UDP, frame, strBuf, udpPack, udpCrc, COOP_PLAYERS };
 
 if (require.main === module) {
   const args = process.argv.slice(2);
   if (args.includes('--help') || args.includes('-h')) {
-    console.log('Usage: node server/relay.js [PORT]            run the TCP relay (default 7623, or $PORT)\n' +
+    console.log('Usage: node server/relay.js [PORT]            run the relay on TCP+UDP PORT (default 7623, or $PORT)\n' +
       '       node server/relay.js --selftest [PORT] check this PC can bind TCP+UDP PORT and print what to forward');
     process.exit(0);
   }
@@ -956,12 +1206,12 @@ if (require.main === module) {
   if (args.includes('--selftest')) {
     selftest({ port, host }).then(r => process.exit(r.tcp ? 0 : 1), e => { console.error(e); process.exit(1); });
   } else {
-    const { server } = createRelay({ log: m => console.log(new Date().toISOString(), m) });
-    server.on('error', e => { console.error(bindError('TCP', port, e)); process.exit(1); });
-    server.listen(port, host, () => {
-      const bound = server.address().port;
-      console.log(`Skyward Sword Together relay on tcp://${host}:${bound} (protocol ${PROTO}, TCP only)`);
-      console.log(`Guests join this PC's address:${bound}. Over the internet, forward TCP ${bound}; the relay does not use UDP.`);
-    });
+    const relay = createRelay({ log: m => console.log(new Date().toISOString(), m) });
+    relay.listen(port, host).then(({ port: bound, udp }) => {
+      console.log(`Skyward Sword Together relay on tcp://${host}:${bound} (protocol ${PROTO}, ` +
+        (udp ? `UDP movement on udp://${host}:${bound})` : 'TCP only: UDP port unavailable)'));
+      console.log(`Guests join this PC's address:${bound}. Over the internet, forward TCP ${bound}` +
+        (udp ? ` and UDP ${bound} (optional; without it movement uses TCP).` : '.'));
+    }, e => { console.error(bindError('TCP', port, e)); process.exit(1); });
   }
 }

@@ -120,7 +120,15 @@ bool sst_chest_learn(SstChests *state, const SstChestReward *reward);
 // A teammate's CHEST. Known identities learn their exact pair. Uncatalogued identities only record
 // a claim: never a grant, conflict or scene-switch protection, so forged/bad first claims are inert.
 bool sst_chest_receive(SstChests *state, const SstChestReward *reward);
-// Native metadata of a loaded TBox/wardrobe/dig-spot actor promotes a teammate claim to that
-// native item (whatever item the claim carried). Returns true when the reward became grantable.
+// Native metadata of a loaded TBox/wardrobe/dig-spot actor (placed Item pickups: see
+// sst_chest_confirm_pickup) promotes a teammate claim to that native item (whatever item the claim
+// carried). Returns true when the reward became grantable.
 bool sst_chest_confirm(SstChests *state, const SstChestReward *native);
+// Freestanding placed pickups (Item 0x281) share only heart pieces (94) and single crystals (48);
+// rupees, hearts, bugs, materials and other placed pickups stay personal (collector-only pickups).
+bool sst_chest_pickup_shared(uint16_t item);
+// The same promotion for a placed pickup, from this player's own retained 0x281 metadata
+// (sst_chest_remember_pickup; it outlives the actor's native deletion). Only shared pickup items
+// qualify, so a claim at a rupee/heart/material pickup never grants anything.
+bool sst_chest_confirm_pickup(SstChests *state, unsigned index);
 void sst_chest_announce(const SstChests *state, SstChestFn send, void *user);

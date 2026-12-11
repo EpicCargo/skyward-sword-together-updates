@@ -7,10 +7,17 @@ from udp_e2e import Process, ROOT, wait_for
 
 
 def main():
+    host_command = json.loads(os.environ.get("SST_TEST_HOST_COMMAND", "null")) or [str(ROOT / "client/build/host_fixture")]
+    relay_command = json.loads(os.environ.get("SST_TEST_RELAY_COMMAND", "null")) or [
+        "node", str(ROOT / "client/tests/relay_fixture.js")]
+    for name, command in [("host", host_command), ("relay", relay_command)]:
+        fallback(name, command)
+
+
+def fallback(name, host_command):
     blocker = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     blocker.bind(("0.0.0.0", 0))
     port = blocker.getsockname()[1]
-    host_command = json.loads(os.environ.get("SST_TEST_HOST_COMMAND", "null")) or [str(ROOT / "client/build/host_fixture")]
     client_command = json.loads(os.environ.get("SST_UDP_CLIENT_COMMAND", "null")) or [str(ROOT / "client/build/udp_fixture")]
     host = Process(host_command+[str(port)])
     peers = []
@@ -24,7 +31,7 @@ def main():
         peers[0].command("flag 1")
         peers[0].command("reward")
         wait_for(peers, lambda s: s[1]["flag"] == 1 and s[1]["rewards"] == 1 and s[1]["motions"] > 0)
-        print("UDP fallback PASS: occupied UDP port, TCP movement/enemies/progress/rewards with UDP enabled at clients")
+        print(f"UDP fallback PASS ({name}): occupied UDP port, TCP movement/enemies/progress/rewards with UDP enabled at clients")
     finally:
         for peer in reversed(peers):
             peer.close()
