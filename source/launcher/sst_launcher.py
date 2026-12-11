@@ -757,7 +757,7 @@ class Launcher:
         # (zip folder, base folder, exact names or None for the newest *.log at the top of base)
         sources=[('launcher',self.root,['launcher.log','launcher.log.1','launcher-error.log']),
                  ('logs/launcher-root',self.root,['game-launch.log']),
-                 ('logs/runtime',runtime,None),('logs/data',data,['skyrecomp.log'])]
+                 ('logs/runtime',runtime,None),('logs/data',data,['skyrecomp.log','sst-netdiag.log','sst-netdiag.log.1'])]
         for zdir,base,names in sources:
             if base is None:notes.append(f'{zdir}: no folder (no runtime installed or no data folder set)');continue
             if not base.is_dir():notes.append(f'{zdir}: folder not found: {redact(str(base))}');continue
@@ -799,7 +799,7 @@ class Launcher:
                  f'Runtime: {active["id"] if active else "none installed"}; co-op protocol {version["protocol"] if version["protocol"] is not None else "unknown"}',
                  'Redacted: home folders (~), emails, room codes, IP addresses (last octet kept), session tokens.',
                  'Never included: saves, sst-backups, game files (romfs/exefs), game libraries (skygame*), skyrecomp.ini.',
-                 'Network diagnostics are not stored on disk; add the ESC -> Developer "Copy diagnostics" text if asked.','',
+                 'Network state changes are in logs/data/sst-netdiag.log; add the ESC -> Developer "Copy diagnostics" text for a live snapshot if asked.','',
                  'Included:',*('  '+name for name in sorted(files)),'','Notes:',*('  '+redact(n) for n in notes or ['none'])]
         files['summary.txt']=redact('\n'.join(summary)+'\n')
         for name in files:

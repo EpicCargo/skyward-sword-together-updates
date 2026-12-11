@@ -9,6 +9,7 @@
 #include "sst_pickup.h"
 #include "sst_debug.h"
 #include "sst_rig.h"
+#include "sst_netdiag.h"
 
 #include <errno.h>
 #include <stdatomic.h>
@@ -166,12 +167,39 @@ uint64_t sst_now_ms(void) {
 #endif
 }
 
+// ---- sst-netdiag.log (sst_netdiag.h): one line per state transition, never names or addresses.
+static unsigned failure_serial; // advances with every failure, so a repeated class is logged again. Guarded by mu.
+// Caller holds mu.
+static void netdiag_note_locked(void) {
+    uint64_t now = sst_now_ms();
+    SstNetDiagSnap s = {.status = (uint8_t)status, .phase = (uint8_t)phase, .failure = (uint8_t)failure,
+                        .auto_reconnect = cfg.auto_reconnect, .failure_serial = failure_serial, .attempts = attempts};
+    s.udp_state = (uint8_t)sst_udp_state(cfg.use_udp, status == SST_ONLINE,
+                                         handshakes && now >= handshake_at ? now - handshake_at : 0,
+                                         udp_offered, udp_active, udp_probes_sent, udp_probes_acked);
+    // Classified here so the host's free text never reaches the file.
+    if (failure == SST_FAIL_REJECTED)
+        s.reject = !strncmp(last_error, "Session full", 12) ? SST_NETDIAG_REJECT_FULL
+                 : strstr(last_error, "protocol") ? SST_NETDIAG_REJECT_PROTOCOL : SST_NETDIAG_REJECT_OTHER;
+    if (phase == SST_PHASE_BACKOFF && retry_at > now) s.retry_in_s = (unsigned)((retry_at - now + 999) / 1000);
+    for (int i = 0; i < SST_MAX_PLAYERS; i++) s.roster += players[i].active;
+    sst_netdiag_note(&s, now);
+}
+static void netdiag_note(void) { pthread_mutex_lock(&mu); netdiag_note_locked(); pthread_mutex_unlock(&mu); }
+// Network thread: notice slow transitions (UDP, roster, RTT window) and append pending lines.
+static void netdiag_poll(uint64_t now) {
+    static uint64_t at;
+    if (now - at < 100) return;
+    at = now; netdiag_note(); sst_netdiag_flush(now, false);
+}
+
 static void set_error(SstNetFailure kind, const char *fmt, ...) {
     pthread_mutex_lock(&mu);
     va_list ap; va_start(ap, fmt);
     vsnprintf(last_error, sizeof last_error, fmt, ap);
     va_end(ap);
-    failure = kind;
+    failure = kind; failure_serial++;
+    netdiag_note_locked();
     pthread_mutex_unlock(&mu);
     // Exportable ring: omit endpoint, room, player name and received free text.
     sst_debug_log(SST_DBG_NET,"connection failure class %u",(unsigned)kind);
@@ -223,7 +251,7 @@ static bool queue_bytes(uint8_t type, const uint8_t *bytes, size_t count) {
         uint8_t *next=realloc(sendbuf,capacity);
         if(!next) {
             // Caller owns mu: never recurse through set_error or discard queued bytes.
-            failure=SST_FAIL_SOCKET; send_queue_failed=true;
+            failure=SST_FAIL_SOCKET; failure_serial++; send_queue_failed=true;
             snprintf(last_error,sizeof last_error,"Network send queue allocation failed");
             sst_debug_log(SST_DBG_NET,"send queue allocation failed; existing bytes retained");
             return false;
@@ -640,7 +668,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
             getstr(&check,text,sizeof text);get8(&check);
         }
         if(invalid || check.bad || check.o!=n) {
-            snprintf(last_error,sizeof last_error,"Invalid co-op welcome");failure=SST_FAIL_REJECTED;status=SST_FAILED;
+            snprintf(last_error,sizeof last_error,"Invalid co-op welcome");failure=SST_FAIL_REJECTED;failure_serial++;status=SST_FAILED;
             sst_debug_log(SST_DBG_NET,"invalid co-op welcome rejected");break;
         }
         my_id = get16(&r);
@@ -664,6 +692,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
         last_error[0] = 0;
         phase=SST_PHASE_ONLINE;failure=SST_FAIL_NONE;handshakes++;consecutive_failures=0;handshake_at=packet_at;
         sst_debug_log(SST_DBG_NET,"handshake complete: player %u, protocol %d",my_id,SST_PROTO);
+        netdiag_note_locked();
         sst_debug_enemies_clear();
         // resend our state after a (re)connect, then flush flags queued while offline and catch up
         Buf b = {.n = 0};
@@ -688,6 +717,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
             packet_at >= ping_sent_at && packet_at - ping_sent_at <= 20000) {
             round_trip_ms = (unsigned)(packet_at - ping_sent_at);
             have_rtt = true; ping_pending = false;
+            sst_netdiag_rtt(round_trip_ms);
         }
         break;
     }
@@ -740,6 +770,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
         // (protocol, room, team, malformed traffic) stay final.
         if (!strncmp(reason, "Session full", 12)) rejected_retry = true;
         else status = SST_FAILED;
+        failure_serial++; netdiag_note_locked();
         break;
     }
     case T_SCENE: {
@@ -970,10 +1001,11 @@ static SstSocket dial(void) {
     snprintf(port, sizeof port, "%u", cfg.port);
     struct addrinfo hints = {.ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM}, *res = NULL;
     phase=SST_PHASE_RESOLVE;
+    netdiag_note();
     int err = getaddrinfo(cfg.host, port, &hints, &res);
     if (err) { set_error(SST_FAIL_RESOLVE,"%s: %s", cfg.host, gai_strerror(err)); return SST_INVALID_SOCKET; }
     phase=SST_PHASE_TCP_CONNECT;
-    pthread_mutex_lock(&mu);unsigned attempt=++attempts;pthread_mutex_unlock(&mu);
+    pthread_mutex_lock(&mu);unsigned attempt=++attempts;netdiag_note_locked();pthread_mutex_unlock(&mu);
     sst_debug_log(SST_DBG_NET,"TCP connect attempt %u (%u ms limit)",attempt,connect_timeout_ms);
     SstSocket fd = SST_INVALID_SOCKET;
     for (struct addrinfo *a = res; a && running; a = a->ai_next) {
@@ -1082,6 +1114,7 @@ static void run_connection(SstSocket fd) {
     queue_frame(T_HELLO, &b);
     phase=SST_PHASE_HANDSHAKE;
     sst_debug_log(SST_DBG_NET,"TCP connected; HELLO queued (protocol %d)",SST_PROTO);
+    netdiag_note_locked();
     pthread_mutex_unlock(&mu);
 
     static uint8_t rbuf[MAX_FRAME + 8];
@@ -1095,6 +1128,7 @@ static void run_connection(SstSocket fd) {
             break;
         }
         udp_tick(now);
+        netdiag_poll(now);
         if (now - last_ping > 5000) {
             pthread_mutex_lock(&mu);
             ping_sent_at = now; ping_token = (uint32_t)now; ping_pending = true;
@@ -1199,12 +1233,15 @@ static void *net_main(void *arg) {
         int wait = backoff_s[attempt < 5 ? attempt : 5];
         attempt++;
         phase=SST_PHASE_BACKOFF;
-        pthread_mutex_lock(&mu);retry_at=sst_now_ms()+(uint64_t)wait*1000;pthread_mutex_unlock(&mu);
+        pthread_mutex_lock(&mu);retry_at=sst_now_ms()+(uint64_t)wait*1000;netdiag_note_locked();pthread_mutex_unlock(&mu);
         sst_debug_log(SST_DBG_NET,"retrying in %d s",wait);
-        for (int i = 0; i < wait * 10 && running; i++) usleep(100000);
+        for (int i = 0; i < wait * 10 && running; i++) { usleep(100000); sst_netdiag_flush(sst_now_ms(), false); }
     }
     phase=SST_PHASE_IDLE;
     if (!running) status = SST_OFFLINE;
+    netdiag_note();
+    if (!running) sst_netdiag_event("networking stopped");
+    sst_netdiag_flush(sst_now_ms(), true);
     return NULL;
 }
 
@@ -1254,6 +1291,11 @@ void sst_net_start(const SstConfig *c) {
     status = SST_CONNECTING;
     phase=SST_PHASE_RESOLVE;
     sst_debug_log(SST_DBG_NET,"joining (protocol %d, UDP %s, reconnect %s)",SST_PROTO,c->use_udp?"on":"off",c->auto_reconnect?"on":"off");
+    // The address itself never reaches the file (it may be a home IP); only that one was given.
+    sst_netdiag_session();
+    sst_netdiag_event("join: protocol %d, host set, port %u, UDP %s, reconnect %s",SST_PROTO,(unsigned)c->port,
+                      c->use_udp?"on":"off",c->auto_reconnect?"on":"off");
+    netdiag_note();
     running = true;
     int err = pthread_create(&thread, NULL, net_main, NULL);
     if (err) { running = false;phase=SST_PHASE_IDLE;set_error(SST_FAIL_SOCKET,"Could not start networking: %s", strerror(err)); status = SST_FAILED; }

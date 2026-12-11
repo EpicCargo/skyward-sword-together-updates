@@ -3,9 +3,11 @@ CFLAGS ?= -O2 -g -Wall -Wextra -std=c11 -D_GNU_SOURCE
 # Keep the builder's home folder out of binaries (debug info, __FILE__).
 override CFLAGS += $(if $(HOME),-ffile-prefix-map=$(HOME)=~)
 B := build
-LIB := src/sst_origin.c src/sst_net.c src/sst_host.c src/sst_pose_buffer.c src/sst_remote.c src/sst_avatar.c src/sst_hand.c src/sst_animation.c src/sst_pose_probe.c src/sst_resource_pose.c src/sst_resource_model.c src/sst_resource_world.c src/sst_skeleton.c src/sst_rig.c src/sst_flags.c src/sst_backup.c src/sst_world.c src/sst_enemy_motion.c src/sst_enemy_anim.c src/sst_chest.c src/sst_game.c src/sst_scene_history.c src/sst_props.c src/sst_pickup.c src/sst_census.c src/sst_debug.c src/sst_dev_tools.c src/sst_destinations.c src/sst_teleport.c
+LIB := src/sst_origin.c src/sst_net.c src/sst_host.c src/sst_pose_buffer.c src/sst_remote.c src/sst_avatar.c src/sst_hand.c src/sst_animation.c src/sst_pose_probe.c src/sst_resource_pose.c src/sst_resource_model.c src/sst_resource_world.c src/sst_skeleton.c src/sst_rig.c src/sst_flags.c src/sst_backup.c src/sst_world.c src/sst_enemy_motion.c src/sst_enemy_anim.c src/sst_chest.c src/sst_game.c src/sst_scene_history.c src/sst_props.c src/sst_pickup.c src/sst_census.c src/sst_debug.c src/sst_dev_tools.c src/sst_destinations.c src/sst_teleport.c src/sst_netdiag.c
 HDR := $(wildcard src/*.h) $(wildcard src/*.inc)
 LDLIBS ?= -lpthread -lm
+# Test clients must not drop sst-netdiag.log into the working folder; netdiag_test sets its own path.
+export SST_NETDIAG_LOG := off
 
 $(B)/net_e2e: tests/net_e2e.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -o $@ tests/net_e2e.c $(LIB) $(LDLIBS)
@@ -195,6 +197,11 @@ $(B)/udp_fixture: tests/udp_fixture.c $(LIB) $(HDR) | $(B)
 $(B)/udp_queue_test: tests/udp_queue_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/udp_queue_test.c $(filter-out src/sst_net.c,$(LIB)) $(LDLIBS)
 
+# sst-netdiag.log: transitions once, RTT summary, rotation, write failure, no names/addresses.
+$(B)/netdiag_test: tests/netdiag_test.c $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/netdiag_test.c $(LIB) $(LDLIBS)
+test: $(B)/netdiag_test
+
 $(B)/rejoin_test: tests/rejoin_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/rejoin_test.c $(LIB) $(LDLIBS)
 
@@ -290,6 +297,7 @@ test: $(B)/prop_roster_test $(B)/origin_test $(B)/geometry_only_test $(B)/phase_
 	./$(B)/chest_test
 	./$(B)/chest_rewards_test
 	./$(B)/diagnostics_test
+	./$(B)/netdiag_test
 	./$(B)/rejoin_test
 	./$(B)/host_id_wrap_test
 	./$(B)/host_slow_reader_test

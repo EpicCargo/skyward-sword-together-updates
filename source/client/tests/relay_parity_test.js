@@ -822,6 +822,44 @@ const scenarios = [
     for (const n of ['A', 'B', 'C']) assert.strictEqual(u[n].at(-1), 'rejected=0');
     assert.strictEqual(t.D.filter(l => l.startsWith('a ')).length, 4); // every epoch reply (D is in the room)
   } },
+  // udp_e2e.py's startup race, ordered deterministically: all four peers join at once and the
+  // highest ID's first POSE+MOTION (by UDP) reaches the host before the lower IDs have posed. It is
+  // the only eligible candidate, so it is accepted, and the sticky incumbency (SST_MOTION_INCUMBENT_MS)
+  // then keeps it as owner over the lower IDs, whether their MOTION comes by UDP or TCP. Lowest-ID
+  // election resumes only after the incumbent has been silent for over a second.
+  { name: 'MOTION incumbency: a higher ID that claims before the lower IDs pose keeps the enemies',
+    compare: new Set([MOTION]), async run(s) {
+    await s.join('A', 'B', 'C', 'D');
+    for (const n of ['A', 'B', 'C']) await s.udpUp(n);          // D stays TCP-only
+    for (const n of ['A', 'B', 'C', 'D']) await s.place(n, 'D100', 2, 0);
+    for (const n of ['A', 'B', 'C']) await s.udpScene(n);
+    await s.udpMove('C', POSE, pose({ tick: 100 }));             // C first: alone among the eligible
+    await s.udpMove('C', MOTION, motion());                      // accepted, C is the incumbent
+    await s.udpMove('A', POSE, pose({ tick: 100 }));
+    await s.pose('B', { tick: 100 }); await s.pose('D', { tick: 100 });
+    await s.udpMove('A', MOTION, motion({ seq: 2 }));            // lowest ID, by UDP: dropped
+    await s.send('A', MOTION, motion({ seq: 3 }));               // lowest ID, by TCP: dropped
+    await s.udpMove('B', MOTION, motion({ seq: 4 }));            // dropped
+    await s.send('C', MOTION, motion({ seq: 5 }));               // the incumbent by TCP: forwarded
+    await s.udpMove('C', MOTION, motion({ seq: 6 }));            // and by UDP
+    await wait(1100);                                            // C falls silent past the incumbency window
+    for (const n of ['A', 'B', 'C', 'D']) await s.pose(n, { tick: 200 });
+    await s.udpMove('C', MOTION, motion({ seq: 7 }));            // no longer the owner: dropped
+    await s.udpMove('A', MOTION, motion({ seq: 8 }));            // lowest eligible ID owns again
+    await s.flush();
+  }, check(t, u) {
+    // MOTION sequence numbers per sender; a datagram body starts with the two u32 epochs.
+    const seqs = (lines, from) => lines.filter(l => l.startsWith('31 ') && l.includes(` from=${from} `)).map(l => {
+      const b = Buffer.from(l.split(' ').at(-1), 'hex'), at = l.startsWith('31 seq=') ? 8 : 0;
+      return b.readUInt32LE(at + b[at] + 3 + 8);
+    });
+    for (const n of ['A', 'B']) assert.deepStrictEqual(seqs(u[n], 'C'), [1, 5, 6], `${n} by UDP from C`);
+    assert.deepStrictEqual(seqs(t.D, 'C'), [1, 5, 6]);           // the TCP-only peer gets the same stream
+    assert.deepStrictEqual(seqs(u.B, 'A'), [8]); assert.deepStrictEqual(seqs(u.C, 'A'), [8]);
+    assert.deepStrictEqual(seqs(t.D, 'A'), [8]);
+    assert.strictEqual(udpCount(u.C, MOTION, 'B') + udpCount(u.A, MOTION, 'B') + count(t.D, MOTION, 'B'), 0);
+    assert.strictEqual(count(t.A, MOTION) + count(t.B, MOTION) + count(t.C, MOTION), 0); // UDP-live: none spilled
+  } },
   { name: 'UDP endpoint: probe rate limit, READY gate, NAT rebinding, foreign address, token after rejoin',
     compare: new Set([POSE, UDP_SCENE]), async run(s) {
     await s.join('A', 'B');

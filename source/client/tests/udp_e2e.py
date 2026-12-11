@@ -185,8 +185,12 @@ def main():
             assert p.line() == "ready"
         results["four_players"] = wait_for(peers, lambda s: all(x["online"] and x["players"] == 3 for x in s)
             and all(x["udp"] for x in s[:3]) and not s[3]["udp"] and all(x["tick"] > 5 for x in s))
-        owner = min(results["four_players"], key=lambda s: s["id"])["id"]
-        results["enemy_motion"] = wait_for(peers, lambda s: all(x["motions"] > 0 for x in s if x["id"] != owner))
+        # One elected owner streams enemy movement to the other three. It is not always the lowest
+        # ID: the peers start together, and a higher ID whose first POSE+MOTION reaches the host
+        # before the lower IDs have posed is the only eligible candidate, so the sticky incumbency
+        # keeps it (relay_parity_test.js "MOTION incumbency"). The owner never receives its own.
+        results["enemy_motion"] = wait_for(peers, lambda s: sum(x["motions"] > 0 for x in s) >= len(s) - 1)
+        results["motion_owner"] = [x["id"] for x in results["enemy_motion"] if not x["motions"]]
         # Retain loss/reorder/duplicate deterministically, increase rates to exercise rejection.
         relay.set_profile("bad_wifi", seed=2401)
         relay.set_params({"loss": .12, "reorder": .3, "duplicate": .15, "corrupt": .03})

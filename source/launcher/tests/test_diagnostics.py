@@ -84,6 +84,32 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertIn('save folder ~/sst-data/save',files['logs/data/skyrecomp.log.txt'])
         status=json.loads(files['launcher/status.json']);self.assertEqual(status['config']['data_dir'],'~/sst-data');self.assertEqual(status['online']['code'],'<room>')
 
+    def test_netdiag_log_from_data_folder_top_level_only(self):
+        """sst-netdiag.log (client/src/sst_netdiag.c) ships from the data folder, redacted; copies elsewhere never do."""
+        self.install()
+        lines=['2026-12-11 17:12:47Z join: protocol 47, host set, port 7623, UDP on, reconnect on',
+               '2026-12-11 17:12:47Z phase: TCP connect (attempt 1)','2026-12-11 17:12:47Z status: online',
+               '2026-12-11 17:12:47Z roster: 2 remote players','2026-12-11 17:13:17Z rtt last 30 s: 6 samples, min 21 avg 25 max 40 ms',
+               '2026-12-11 17:13:20Z failure: rejected by host (session full), retrying',
+               # The client never writes these; redaction still covers the file if an older build did.
+               '2026-12-11 17:13:21Z legacy: connect 203.0.113.45:7623 refused',f'2026-12-11 17:13:22Z legacy: Room {LIVE_ROOM} joined']
+        (self.data/'sst-netdiag.log').write_text('\n'.join(lines)+'\n')
+        (self.data/'sst-netdiag.log.1').write_text('2026-12-11 16:00:00Z status: connecting\n')
+        (self.data/'save/sst-netdiag.log').write_text('SAVE FOLDER NETDIAG MUST NOT SHIP\n')
+        (self.data/'logs').mkdir();(self.data/'logs/sst-netdiag.log').write_text('NESTED NETDIAG MUST NOT SHIP\n')
+        files=self.members(self.save()['path']);everything='\n'.join(files.values())
+        log=files['logs/data/sst-netdiag.log.txt']
+        for kept in lines[:6]:self.assertIn(kept,log)
+        self.assertIn('connect x.x.x.45:7623 refused',log);self.assertIn('Room <room> joined',log)
+        self.assertIn('status: connecting',files['logs/data/sst-netdiag.log.1.txt'])
+        for secret in ['203.0.113',LIVE_ROOM,'SAVE FOLDER NETDIAG','NESTED NETDIAG']:self.assertNotIn(secret,everything,secret)
+        self.assertNotIn('not stored on disk',files['summary.txt']);self.assertIn('sst-netdiag.log',files['summary.txt'])
+        self.assertFalse(m.diagnostics_excluded('sst-netdiag.log'))
+
+    def test_netdiag_log_missing_still_saves(self):
+        self.install();files=self.members(self.save()['path'])
+        self.assertIn('logs/data/skyrecomp.log.txt',files);self.assertFalse([n for n in files if 'netdiag' in n])
+
     def test_saves_backups_game_files_and_skygame_never_included(self):
         self.install();result=self.save();raw=Path(result['path']).read_bytes()
         with zipfile.ZipFile(result['path']) as z:names=z.namelist();text=b''.join(z.read(n) for n in names)

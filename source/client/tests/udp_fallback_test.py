@@ -30,7 +30,9 @@ def fallback(name, host_command):
         wait_for(peers, lambda s: all(x["online"] and not x["available"] and not x["udp"] and x["tick"] > 5 for x in s))
         peers[0].command("flag 1")
         peers[0].command("reward")
-        wait_for(peers, lambda s: s[1]["flag"] == 1 and s[1]["rewards"] == 1 and s[1]["motions"] > 0)
+        # Either peer may hold the enemies (the first to pose claims them, then keeps them: see the
+        # "MOTION incumbency" scenario in relay_parity_test.js); the other must receive its movement.
+        wait_for(peers, lambda s: s[1]["flag"] == 1 and s[1]["rewards"] == 1 and any(x["motions"] > 0 for x in s))
         print(f"UDP fallback PASS ({name}): occupied UDP port, TCP movement/enemies/progress/rewards with UDP enabled at clients")
     finally:
         for peer in reversed(peers):
