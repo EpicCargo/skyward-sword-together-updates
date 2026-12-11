@@ -103,7 +103,14 @@ $(B)/follow_lookup_test: tests/follow_lookup_test.c $(LIB) $(HDR) | $(B)
 $(B)/follow_lookup_bench: tests/follow_lookup_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -o $@ tests/follow_lookup_test.c $(LIB) $(LDLIBS)
 
-test: $(B)/resource_pose_test $(B)/resource_model_test $(B)/resource_world_test $(B)/rig_test $(B)/rig_bench_test $(B)/rig_bench_libm_test $(B)/frame_bench_test $(B)/motion_reconcile_test $(B)/follow_lookup_test
+# Engine enemy animation selection replica (runtime/hle/sst_world.c enemy_anim): old pairwise vs O(n) pass.
+# ./build/anim_lookup_bench [repeats] for timings.
+$(B)/anim_lookup_test: tests/anim_lookup_test.c $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/anim_lookup_test.c $(LIB) $(LDLIBS)
+$(B)/anim_lookup_bench: tests/anim_lookup_test.c $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -o $@ tests/anim_lookup_test.c $(LIB) $(LDLIBS)
+
+test: $(B)/resource_pose_test $(B)/resource_model_test $(B)/resource_world_test $(B)/rig_test $(B)/rig_bench_test $(B)/rig_bench_libm_test $(B)/frame_bench_test $(B)/motion_reconcile_test $(B)/follow_lookup_test $(B)/anim_lookup_test
 
 # Optional ENEMY_ANIM 0x35 (docs/enemy-animation-sync.md): policy/codec, client queue, embedded host, Node relay.
 $(B)/enemy_anim_test: tests/enemy_anim_test.c $(LIB) $(HDR) | $(B)
@@ -222,6 +229,7 @@ test: $(B)/prop_roster_test $(B)/origin_test $(B)/geometry_only_test $(B)/phase_
 	./$(B)/rig_bench_libm_test 20
 	./$(B)/frame_bench_test 1
 	./$(B)/follow_lookup_test 20
+	./$(B)/anim_lookup_test 20
 	./$(B)/motion_reconcile_test
 	./$(B)/enemy_anim_test
 	./$(B)/anim_net_test

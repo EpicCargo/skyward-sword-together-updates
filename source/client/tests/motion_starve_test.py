@@ -144,8 +144,12 @@ def host_downlink():
 
 
 class Server:
-    """Scripted host for the real C client: acknowledges every `ack_every`-th UDP probe."""
-    def __init__(self, ack_every=1, peer=False):
+    """Scripted host for the real C client: acknowledges every `ack_every`-th UDP probe.
+
+    With `ack_late` the acknowledgement is held until the client's next probe arrives, so it
+    lands after the client has already penalised the probe as lost. Ordered by probe arrival,
+    not by wall-clock delays, so CPU load cannot shift it."""
+    def __init__(self, ack_every=1, peer=False, ack_late=False):
         self.tcp = socket.socket()
         self.tcp.bind(("127.0.0.1", 0))
         self.port = self.tcp.getsockname()[1]
@@ -153,7 +157,9 @@ class Server:
         self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.udp.bind(("127.0.0.1", self.port))
         self.token = os.urandom(16)
-        self.ack_every, self.peer = ack_every, peer
+        self.ack_every, self.peer, self.ack_late = ack_every, peer, ack_late
+        self.held = None  # (probe body, address) whose ack waits for the next probe
+        self.probe_times = []
         self.lock = threading.RLock()
         self.stop = threading.Event()
         self.probes = self.sequence = 0
@@ -203,14 +209,24 @@ class Server:
                     data, self.address = self.udp.recvfrom(193)
                     if len(data) >= 33 and data[24] == 0:
                         self.probes += 1
+                        self.probe_times.append(now)
+                        held, self.held = self.held, None
+                        if held:
+                            self.ack(*held)
                         if self.probes % self.ack_every == 0:
-                            with self.lock:
-                                self.sequence += 1
-                                self.udp.sendto(datagram(self.token, self.sequence, 0, data[29:]), self.address)
+                            if self.ack_late:
+                                self.held = (data[29:], self.address)
+                            else:
+                                self.ack(data[29:], self.address)
                     elif len(data) >= 34 and data[24] == MOTION:
                         self.motions.append((now, "udp", motion_key(data[33:])))
         except Exception as error:
             self.errors.append(repr(error))
+
+    def ack(self, nonce, address):
+        with self.lock:
+            self.sequence += 1
+            self.udp.sendto(datagram(self.token, self.sequence, 0, nonce), address)
 
     def recent(self, since):
         return [m for m in list(self.motions) if m[0] >= since]
@@ -226,13 +242,19 @@ class Server:
 
 
 def client_uplink():
-    server = Server(ack_every=2)
+    # Every other probe is lost and the other is acknowledged only after the client's next probe,
+    # i.e. after its loss penalty. The budget then spends each second half at its 1500 B/s floor
+    # (credit cap 375 < reserve + MOTION: no MOTION fits) and half at 2000 B/s (a few fit), while
+    # an ack per second keeps UDP active. Promptly acknowledged probes (the old setup) put the
+    # budget back at 2000 B/s within a round trip, so UDP carried MOTION almost every 100 ms and
+    # the spill only filled jitter gaps: under CPU load sometimes none in the whole window.
+    server = Server(ack_every=2, ack_late=True)
     client = Process(CLIENT + [str(server.port), "1", "Starved Owner"])
     try:
         assert client.line() == "ready"
         client.command("actors 4")
         wait_for([client], lambda s: s[0]["udp"])
-        time.sleep(2)  # half the probes lost: the budget sits at its 1500-2000 B/s floor
+        time.sleep(2)  # the budget settles into its 1500/2000 B/s cycle
         before = client.stats()
         start = time.monotonic()
         time.sleep(2.5)
@@ -244,7 +266,10 @@ def client_uplink():
         # The sole player owns the area; with UDP still active the old client sent no MOTION by
         # TCP at all, so the host never heard from its owner.
         assert len(got) >= 10 and len(set(a for _, _, a in got)) == 4, got
-        assert tcp and len(tcp) <= elapsed * 1000 / 100 + 2, ("no or unbounded TCP spill", len(tcp), elapsed)
+        # At least two starved half-seconds fall inside 2.5 s, each spilling several MOTIONs
+        # (one per 100 ms, about 4 per phase): rotating through the actors, never faster.
+        assert len(tcp) >= 4 and len(set(tcp)) >= 3, ("starved MOTION did not spill to TCP", tcp, elapsed)
+        assert len(tcp) <= elapsed * 1000 / 100 + 2, ("unbounded TCP spill", len(tcp), elapsed)
         return {"motions": len(got), "tcp": len(tcp)}
     finally:
         client.close()

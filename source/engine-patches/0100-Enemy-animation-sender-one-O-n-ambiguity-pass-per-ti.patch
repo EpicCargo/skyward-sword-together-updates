@@ -1,0 +1,61 @@
+From 16a65c5d417245709c00e544c5540b1f7a868461 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Fri, 11 Dec 2026 06:20:15 -0500
+Subject: [PATCH] Enemy animation sender: one O(n) ambiguity pass per tick
+ instead of a pairwise scan per actor
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/hle/sst_world.c | 16 +++++++++-------
+ 1 file changed, 9 insertions(+), 7 deletions(-)
+
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index 5de3143..6c92ce6 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -2426,10 +2426,12 @@ static bool anim_owner_live(uint16_t owner, const SstScene *scene, uint64_t now)
+     }
+     return false;
+ }
+-static bool anim_actor_unique(unsigned i) {
+-    for (unsigned j = 0; j < actor_count; j++)
+-        if (j != i && actors[j].key == actors[i].key && actors[j].profile == actors[i].profile) return false;
+-    return true;
++// No other discovered actor (live or not) shares actors[i]'s key and profile: !actors_ambiguous.
++// actors[] cannot change during one enemy_anim pass (tick_mu + in_tick block re-entry from the
++// guest calls), so the O(n) pass runs once, on the first actor that needs it.
++static bool anim_actor_unique(unsigned i, bool ambiguous[SST_ENEMIES], bool *marked) {
++    if (!*marked) { actors_ambiguous(ambiguous); *marked = true; }
++    return !ambiguous[i];
+ }
+ static bool anim_world_quiet(void) {
+     return !(sst_now_ms() < paused_until || boss_latch || event_active() || native_paused() || !reloader_idle() ||
+@@ -2509,14 +2511,14 @@ static void enemy_anim(Cpu *c, const SstLocal *l, uint32_t load, uint64_t now) {
+     if (!anim_env_enabled() || actor_overflow) { anim_clear(); sst_net_poll_anim(NULL, NULL); return; }
+     anim_rx.policy = anim_env_policy();
+     uint16_t mine = sst_net_my_id(), owner = sst_net_motion_owner(&l->scene, l->pose.health > 0);
+-    bool dry = anim_env_dryrun();
++    bool dry = anim_env_dryrun(), ambiguous[SST_ENEMIES], marked = false;
+     if (owner && owner == mine) {
+         sst_anim_sender_begin(&anim_tx, &l->scene, load);
+         sst_net_poll_anim(NULL, NULL);
+         for (unsigned i = 0; i < actor_count; i++) {
+             const Actor *a = &actors[i];
+             AnimRead r; SstEnemyAnim m;
+-            if (!sst_anim_layout(a->profile) || !motion_actor_live(a, l->scene.room) || !anim_actor_unique(i)) continue;
++            if (!sst_anim_layout(a->profile) || !motion_actor_live(a, l->scene.room) || !anim_actor_unique(i, ambiguous, &marked)) continue;
+             if (!anim_read(a, &r)) { anim_stats.read_fail++; continue; }
+             anim_stats.reads++;
+             if (sst_anim_sender_observe(&anim_tx, a->key, a->instance, a->profile, &r.n, now, &m)) {
+@@ -2531,7 +2533,7 @@ static void enemy_anim(Cpu *c, const SstLocal *l, uint32_t load, uint64_t now) {
+         if (anim_world_quiet() && anim_owner_live(owner, &l->scene, now))
+             for (unsigned i = 0; i < actor_count; i++) {
+                 const Actor *a = &actors[i];
+-                if (!sst_anim_layout(a->profile) || !motion_actor_live(a, l->scene.room) || !anim_actor_unique(i)) continue;
++                if (!sst_anim_layout(a->profile) || !motion_actor_live(a, l->scene.room) || !anim_actor_unique(i, ambiguous, &marked)) continue;
+                 anim_follow_actor(c, a, &l->scene, dry, now);
+             }
+     } else { anim_clear(); sst_net_poll_anim(NULL, NULL); }
+-- 
+2.43.0
+
