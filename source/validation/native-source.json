@@ -8,7 +8,7 @@
     "client/src/sst_animation.h": "9a45eb9edb4f93dad5aaf5f7718a7bba52df9ff8faeed2dac72d5b9e74ed7dde",
     "client/src/sst_avatar.c": "1975c25019362194b4ab29d075852763de71a0e89d6d59001df1f71f74a29234",
     "client/src/sst_avatar.h": "b2eac7cfe18a19573b4250bccff94016cb329e237e94b40330766807531710dc",
-    "client/src/sst_backup.c": "7ea17d31dd8f6a8c68919335c971e151cd1ffb68d24ad2b8489d6166504fca64",
+    "client/src/sst_backup.c": "4582a59b80e0de803dfe442d867143f34edb99e779dbf6e16d8516c0042f02e7",
     "client/src/sst_backup.h": "10879ead39afb8478de0d0721bd3fecfa8ebf8358107d6f46235f32b24351ff7",
     "client/src/sst_census.c": "0a2bcedc80094f08e5edd7e4f50de2ec5fcd6e3c2bfbc83e5379222e82157c46",
     "client/src/sst_census.h": "faf07a4de9cc2ccc9f65df5083f48b375265591449da8c333480e56f3e9930b8",

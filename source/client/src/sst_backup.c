@@ -214,6 +214,7 @@ bool sst_backup_saves_extra(const char *save_dir, const char *backup_root, int k
     char stamp[32], name[40], dest[PATH_CAP];
     time_t t = time(NULL);
     struct tm *tm = localtime(&t);
+    int now_dst = tm ? tm->tm_isdst : -1; // copy: later localtime/mktime calls may reuse the static buffer
     if (!tm || !strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", tm)) {
         closedir(d); return fail(why, why_size, "no local time for the backup name");
     }
@@ -231,7 +232,10 @@ bool sst_backup_saves_extra(const char *save_dir, const char *backup_root, int k
             sscanf(newest, "%4d%2d%2d-%2d%2d%2d", &nt.tm_year, &nt.tm_mon, &nt.tm_mday, &nt.tm_hour, &nt.tm_min, &nt.tm_sec) == 6) {
             nt.tm_year -= 1900; nt.tm_mon -= 1; nt.tm_isdst = -1;
             time_t ahead = mktime(&nt);
-            if (ahead != (time_t)-1 && ahead - t > 0 && ahead - t <= 600) snprintf(stamp, sizeof stamp, "%s", newest);
+            // A daylight-saving fall-back repeats an hour of local names: allow it when DST flipped.
+            bool fall_back = nt.tm_isdst > 0 && now_dst == 0;
+            double window = fall_back ? 3600 + 600 : 600;
+            if (ahead != (time_t)-1 && ahead - t > 0 && (double)(ahead - t) <= window) snprintf(stamp, sizeof stamp, "%s", newest);
         }
     }
     // Take the suffix after the highest one already used this second, never a freed lower one:
