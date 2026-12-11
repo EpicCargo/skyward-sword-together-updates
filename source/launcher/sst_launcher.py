@@ -168,7 +168,7 @@ _ROOM_PATH = re.compile(r'(/r/)(['+_ROOM+r']{6})(?![A-Za-z0-9])')
 _TOKEN_FIELD = re.compile(r'''((?i:\b[\w-]*(?:token|secret|password|passwd|authorization|api[_-]?key)\b)["']?\s*[:=]\s*["']?(?i:bearer\s+)?)[A-Za-z0-9._~+/=-]{6,}''')
 _TOKEN_BEARER = re.compile(r'(?i)(\bbearer\s+)[A-Za-z0-9._~+/=-]{6,}')
 _LEASE = re.compile(r'sst-[0-9a-f]{32}\.lease')
-_HOME_PATH = re.compile(r'''(?i)(?:/home/|/Users/|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/))[^\\/\r\n"'<>|:*?]{1,64}''')
+_HOME_PATH = re.compile(r'''(?i)(?:/home/|/Users/|[A-Za-z]:(?:\\+|/)Users(?:\\+|/))[^\\/\r\n"'<>|:*?]{1,64}''')  # \\+: JSON of a repr doubles twice
 _EMAIL = re.compile(r'(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})*\.[A-Za-z]{2,24}(?![A-Za-z0-9-])')
 _IPV4 = re.compile(r'(?<![\w.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\w]|\.\d|-[A-Za-z])')  # not kernel/version strings such as 6.1.2.3-generic
 _IPV6 = re.compile(r'(?<![\w:.])([0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7})(?![\w:])')
@@ -183,8 +183,10 @@ class Redactor:
             if not home:continue
             home=str(home).rstrip('/\\')
             if len(home)<3:continue
-            for v in (home,home.replace('\\','/'),home.replace('/','\\'),home.replace('\\','\\\\'),home.replace('/','\\\\')):variants.add(v)
-        self.homes=[re.compile(re.escape(v)+r'(?![^\\/\r\n"\'<>|:*?])',re.I) for v in sorted(variants,key=len,reverse=True)]
+            # Any separator spelling and escaping depth (str(OSError) then json.dumps gives four backslashes).
+            parts=[re.escape(x) for x in re.split(r'[\\/]+',home) if x]
+            if parts:variants.add((r'(?:\\+|/)' if home[0] in '\\/' else '')+r'(?:\\+|/)'.join(parts))
+        self.homes=[re.compile(v+r'(?![^\\/\r\n"\'<>|:*?])',re.I) for v in sorted(variants,key=len,reverse=True)]
     @staticmethod
     def _ipv4(match):
         octets=[int(x) for x in match.groups()]

@@ -106,6 +106,16 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertNotIn('not stored on disk',files['summary.txt']);self.assertIn('sst-netdiag.log',files['summary.txt'])
         self.assertFalse(m.diagnostics_excluded('sst-netdiag.log'))
 
+    def test_error_path_escaped_twice_is_redacted(self):
+        """str(OSError) doubles backslashes and json.dumps doubles them again in status.json."""
+        self.install();profile='\\'.join(['D:','Profiles',USER])
+        err=str(PermissionError(13,'Access is denied',WIN_HOME+'\\SST\\versions\\v2'))+' / '+str(OSError(2,'missing',profile+'\\x'))
+        self.app.status.update(error=err,message=err)
+        with mock.patch.dict(os.environ,{'USERPROFILE':profile}):files=self.members(self.save()['path'])
+        status=files['launcher/status.json']
+        for secret in ['Hylia Knight',USER]:self.assertNotIn(secret,status,secret)
+        self.assertIn('~\\\\\\\\AppData',status);self.assertEqual(m.Redactor()('C:\\\\\\\\Users\\\\\\\\x y\\\\\\\\z'),'~\\\\\\\\z')
+
     def test_netdiag_log_missing_still_saves(self):
         self.install();files=self.members(self.save()['path'])
         self.assertIn('logs/data/skyrecomp.log.txt',files);self.assertFalse([n for n in files if 'netdiag' in n])

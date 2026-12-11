@@ -692,7 +692,7 @@ static void receive_udp(Host *h) {
         uint8_t b[SST_UDP_MAX+1]; struct sockaddr_in address={0}; SstSocklen len=sizeof address;
         ptrdiff_t n=sst_socket_recvfrom(h->udp,b,sizeof b,(void *)&address,&len);
         if (n<0) { if (sst_socket_datagram_skippable(errno)) continue; break; }
-        if (n<SST_UDP_HEADER || n>SST_UDP_MAX || len!=sizeof address) continue;
+        if (n<SST_UDP_HEADER || n>SST_UDP_MAX || len!=sizeof address || !address.sin_port) continue; // port 0: never a reply target
         Peer *p=NULL;
         for (int i=0;i<CONNECTIONS;i++) {
             Peer *candidate=&h->peer[i];

@@ -88,7 +88,7 @@ KNOWN_KEY = re.compile(
 RIGHTS_ID = re.compile(rb'^[0-9A-Fa-f]{32}$')
 
 # Personal info. Build-farm and placeholder account names are not personal.
-HOME_PATH = re.compile(rb'(?:/home/|/Users/|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/))([A-Za-z0-9][A-Za-z0-9._-]{0,63})(?![A-Za-z0-9._-])', re.I)
+HOME_PATH = re.compile(rb'(?:/home/|/Users/|[A-Za-z]:(?:\\+|/)Users(?:\\+|/))([A-Za-z0-9][A-Za-z0-9._-]{0,63})(?![A-Za-z0-9._-])', re.I)
 GENERIC_USERS = {
     'runner', 'runneradmin', 'user', 'username', 'users', 'builder', 'build', 'builduser', 'abuild',
     'mockbuild', 'buildbot', 'jenkins', 'travis', 'circleci', 'appveyor', 'vsts', 'cloudtest',

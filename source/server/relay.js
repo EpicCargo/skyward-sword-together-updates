@@ -752,7 +752,8 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
     to.udpTxSeq = (to.udpTxSeq + 1) >>> 0;
     const out = udpPack(to.udpToken, to.udpTxSeq, type, body);
     if (!out || !udpSock || !to.udpAddress) return false;
-    udpSock.send(out, to.udpAddress.port, to.udpAddress.address, () => {});
+    // dgram send throws synchronously (bad port, closed socket); a throw here must never stop the relay.
+    try { udpSock.send(out, to.udpAddress.port, to.udpAddress.address, () => {}); } catch { return false; }
     return true;
   }
   // sst_host.c udp_share: the senders sharing `to`'s downlink bucket (teammates in its area whose
@@ -830,6 +831,8 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
   // sequence and CRC; nothing is logged or remembered for a datagram that fails them, and only a
   // probe answer (same size as the probe) ever goes back. Malformed movement is dropped, never fatal.
   function onDatagram(b, rinfo) {
+    // Source port 0 cannot be answered (dgram send rejects it): drop before any state is written.
+    if (!rinfo || !rinfo.port) return;
     if (b.length < UDP.HEADER || b.length > UDP.MAX || b.compare(MAGIC, 0, 4, 0, 4) !== 0) return;
     const p = udpTokens.get(b.toString('hex', 4, 20));
     if (!p || !p.udpOffered || !alive(p) || plainAddress(rinfo.address) !== p.tcpAddress) return;
