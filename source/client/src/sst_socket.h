@@ -97,6 +97,24 @@ static inline int sst_socket_poll(SstPoll *p, unsigned count, int ms) { return p
 #endif
 #endif
 
+// Text for the errno values sst_socket_code produces. The Windows CRT's strerror only knows the
+// classic C errno range and prints "Unknown error" for ECONNREFUSED, ETIMEDOUT and friends, which
+// is exactly what a guest needs to read. Same wording as glibc, so messages match on every platform.
+static inline const char *sst_socket_strerror(int code) {
+    switch (code) {
+    case ECONNREFUSED: return "Connection refused";
+    case ETIMEDOUT: return "Connection timed out";
+    case ENETUNREACH: return "Network is unreachable";
+    case EHOSTUNREACH: return "No route to host";
+    case ECONNRESET: return "Connection reset by peer";
+    case ECONNABORTED: return "Software caused connection abort";
+    case EADDRINUSE: return "Address already in use";
+    case EADDRNOTAVAIL: return "Cannot assign requested address";
+    case EACCES: return "Permission denied";
+    default: return strerror(code);
+    }
+}
+
 static inline SstSocket sst_socket_open(int family, int type, int protocol) {
 #ifdef SOCK_CLOEXEC
     type |= SOCK_CLOEXEC;

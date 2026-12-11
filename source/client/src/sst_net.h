@@ -109,6 +109,7 @@ typedef struct {
     unsigned enemy_events, motion_updates;
     bool has_enemy_rx, has_motion_rx;
     uint64_t enemy_rx_age_ms, motion_rx_age_ms;
+    unsigned udp_state; // SstUdpState (sst_udp.h); sst_udp_state_text() explains it
 } SstNetDiag;
 SstNetDiag sst_net_diag(void);
 const char *sst_net_phase_name(SstNetPhase phase);

@@ -11,6 +11,41 @@ enum { SST_UDP_OFFER = 8, SST_UDP_READY = 9, SST_UDP_SCENE = 10 };
 #define SST_UDP_MAX 192
 #define SST_UDP_TIMEOUT 1500
 #define SST_UDP_PROBE_MS 500
+// Probes unanswered before the guest calls UDP blocked (3 s at SST_UDP_PROBE_MS).
+#define SST_UDP_BLOCKED_PROBES 6
+// How long after the co-op welcome a missing UDP offer still counts as "waiting".
+#define SST_UDP_OFFER_GRACE_MS 3000
+
+// Plain-language movement-transport verdict for diagnostics, notices and the network checker.
+typedef enum {
+    SST_UDP_STATE_OFF,         // UDP option off, or not online
+    SST_UDP_STATE_WAITING,     // online, the host's UDP offer has not arrived yet
+    SST_UDP_STATE_NOT_OFFERED, // the host/relay offers no UDP (Node relay, or host UDP port busy)
+    SST_UDP_STATE_PROBING,     // probes sent, none answered yet
+    SST_UDP_STATE_ACTIVE,      // movement travels over UDP
+    SST_UDP_STATE_BLOCKED,     // SST_UDP_BLOCKED_PROBES probes, no answer: NAT/firewall drops UDP
+    SST_UDP_STATE_LOST,        // UDP worked earlier, now silent: TCP fallback, retrying
+} SstUdpState;
+static inline SstUdpState sst_udp_state(bool use_udp, bool online, uint64_t since_welcome_ms, bool offered,
+                                        bool active, unsigned probes_sent, unsigned probes_acked) {
+    if (!use_udp || !online) return SST_UDP_STATE_OFF;
+    if (active) return SST_UDP_STATE_ACTIVE;
+    if (!offered) return since_welcome_ms < SST_UDP_OFFER_GRACE_MS ? SST_UDP_STATE_WAITING : SST_UDP_STATE_NOT_OFFERED;
+    if (probes_acked) return SST_UDP_STATE_LOST;
+    return probes_sent >= SST_UDP_BLOCKED_PROBES ? SST_UDP_STATE_BLOCKED : SST_UDP_STATE_PROBING;
+}
+static inline const char *sst_udp_state_text(SstUdpState s) {
+    switch (s) {
+    case SST_UDP_STATE_OFF: return "UDP movement is off; movement uses TCP.";
+    case SST_UDP_STATE_WAITING: return "Waiting for the host's UDP offer.";
+    case SST_UDP_STATE_NOT_OFFERED: return "The host or relay offered no UDP (the Node relay is TCP-only, or the host's UDP port is in use). Movement uses TCP.";
+    case SST_UDP_STATE_PROBING: return "Testing UDP to the host...";
+    case SST_UDP_STATE_ACTIVE: return "UDP works both ways; movement uses UDP.";
+    case SST_UDP_STATE_BLOCKED: return "UDP is blocked: the host never answered. Movement uses TCP. Host: allow and forward UDP on the same port as TCP.";
+    case SST_UDP_STATE_LOST: return "UDP stopped answering. Movement uses TCP and UDP is retried automatically.";
+    }
+    return "";
+}
 
 static inline bool sst_udp_pose_valid(const uint8_t *p, size_t n) {
     if (n!=36) return false;

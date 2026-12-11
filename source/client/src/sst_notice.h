@@ -26,6 +26,8 @@ typedef enum {
     SST_NOTICE_RECONNECTED,   // handshake completed again after an announced loss
     SST_NOTICE_PEER_JOINED,
     SST_NOTICE_PEER_LEFT,
+    SST_NOTICE_JOIN_FAILED,   // a join that never reached ONLINE failed (retrying, or rejected for good)
+    SST_NOTICE_UDP_BLOCKED,   // online, but the host never answered UDP: movement uses TCP
 } SstNoticeKind;
 
 typedef struct { uint16_t id; char name[SST_STR]; } SstNoticePeer;
@@ -45,6 +47,7 @@ typedef struct {
     SstNoticePeer peers[SST_MAX_PLAYERS];
     bool in_game;             // gameplay is running (not title/file select/loading); menu state ignored
     bool drawable;            // in_game, notices enabled and the menu is closed
+    unsigned udp_state;       // optional: sst_net_diag().udp_state (SstUdpState); 0 = off/unknown
 } SstNoticeSample;
 
 typedef struct {
@@ -59,6 +62,8 @@ typedef struct {
     SstStatus status;
     uint32_t generation;
     bool lost;                // a loss was announced; the next handshake says "reconnected"
+    SstNetFailure join_failure; // failure class last announced for a join that has not reached ONLINE
+    bool udp_noticed;         // UDP_BLOCKED already announced for this handshake generation
     int peer_count;
     SstNoticePeer peers[SST_MAX_PLAYERS];
     struct { SstNoticePeer peer; uint64_t at_ms; bool used; } leaving[SST_MAX_PLAYERS];

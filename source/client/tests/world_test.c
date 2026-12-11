@@ -294,6 +294,20 @@ int main(void) {
     assert(!sst_world_flag_allowed(SST_WORLD_STORY, 511));
     assert(!sst_world_receive(&w, SST_WORLD_STORY, 511, 1));
     assert(sst_world_flag_allowed(SST_WORLD_STORY, 512)); // Hylian Shield travels by receipt 5378
+    // Policy "local" (2026-12-11 later-game audit): per-player allowances, NPC payouts held
+    // until a live check, their follow-up states, UI settings and a counter never travel.
+    for (unsigned i = 0; i < 10; i++) {
+        unsigned id = (unsigned[]){292,294,296,368,399,581,688,840,846,1087}[i];
+        assert(!sst_world_flag_allowed(SST_WORLD_STORY, id));
+        assert(!sst_world_receive(&w, SST_WORLD_STORY, id, 1));
+        assert(!sst_world_learn(&w, SST_WORLD_STORY, id)); // never announced either
+    }
+    // Class (c) guard: later-game path gates both players need stay shared (Thunderhead,
+    // Sandship dowsing/visibility, Fire Sanctuary water basin).
+    for (unsigned i = 0; i < 4; i++) {
+        unsigned id = (unsigned[]){194,271,272,677}[i];
+        assert(sst_world_flag_allowed(SST_WORLD_STORY, id));
+    }
     for (unsigned id = 206; id <= 210; id++) {
         assert(sst_chest_trial_reserved(id));
         assert(!sst_world_receive(&w, SST_WORLD_STORY, id, 1));

@@ -1,11 +1,25 @@
 // See sst_notice.h. Pure C11: no sockets, threads, game memory or UI.
 #include "sst_notice.h"
+#include "sst_udp.h"
 
 #include <stdio.h>
 #include <string.h>
 
 static bool link_kind(SstNoticeKind k) {
-    return k == SST_NOTICE_LINK_LOST || k == SST_NOTICE_RECONNECTING || k == SST_NOTICE_RECONNECTED;
+    return k == SST_NOTICE_LINK_LOST || k == SST_NOTICE_RECONNECTING || k == SST_NOTICE_RECONNECTED ||
+        k == SST_NOTICE_JOIN_FAILED;
+}
+
+// One short next step per first-join failure class; the full hint stays in the Multiplayer tab.
+static const char *join_hint(SstNetFailure f) {
+    switch (f) {
+    case SST_FAIL_RESOLVE: return "Check the host address. ";
+    case SST_FAIL_CONNECT_TIMEOUT: return "Check the address and the host's TCP port forward. ";
+    case SST_FAIL_CONNECT_REFUSED: return "Is the host hosting on that port? ";
+    case SST_FAIL_CONNECT_UNREACHABLE: return "Check your network or VPN. ";
+    case SST_FAIL_HANDSHAKE_TIMEOUT: return "Is that an SST host or relay? ";
+    default: return "";
+    }
 }
 
 static void drop_at(SstNoticeState *s, int i) {
@@ -89,8 +103,12 @@ static void diff_roster(SstNoticeState *s, const SstNoticeSample *in, uint64_t n
 void sst_notice_observe(SstNoticeState *s, const SstNoticeSample *in, uint64_t now) {
     for (int i = s->count - 1; i >= 0; i--) {
         const SstNotice *n = &s->notices[i];
-        if (n->shown_ms ? now - n->shown_ms >= SST_NOTICE_SHOW_MS : now - n->born_ms >= SST_NOTICE_UNSHOWN_MS)
+        if (n->shown_ms ? now - n->shown_ms >= SST_NOTICE_SHOW_MS : now - n->born_ms >= SST_NOTICE_UNSHOWN_MS) {
+            // Ongoing problems are not stale like roster news: re-announce once gameplay can show them.
+            if (!n->shown_ms && n->kind == SST_NOTICE_JOIN_FAILED) s->join_failure = SST_FAIL_NONE;
+            if (!n->shown_ms && n->kind == SST_NOTICE_UDP_BLOCKED) s->udp_noticed = false;
             drop_at(s, i);
+        }
     }
     s->drawable = in->drawable;
     s->in_game = in->in_game;
@@ -104,7 +122,11 @@ void sst_notice_observe(SstNoticeState *s, const SstNoticeSample *in, uint64_t n
                 // A handshake completed: its WELCOME roster is the new baseline, not news.
                 if (s->lost) snprintf(push(s, SST_NOTICE_RECONNECTED, 0, now)->text, SST_NOTICE_TEXT,
                                       "Co-op link restored.");
+                else if (s->join_failure != SST_FAIL_NONE)
+                    snprintf(push(s, SST_NOTICE_RECONNECTED, 0, now)->text, SST_NOTICE_TEXT, "Co-op connected.");
                 s->lost = false;
+                s->join_failure = SST_FAIL_NONE;
+                s->udp_noticed = false;
                 clear_leaving(s);
                 baseline(s, in);
                 s->status = SST_ONLINE; s->generation = in->generation;
@@ -114,10 +136,28 @@ void sst_notice_observe(SstNoticeState *s, const SstNoticeSample *in, uint64_t n
                 diff_roster(s, in, now);
             }
         }
+        if (in->failure == SST_FAIL_NONE && in->udp_state == SST_UDP_STATE_BLOCKED && !s->udp_noticed) {
+            s->udp_noticed = true;
+            snprintf(push(s, SST_NOTICE_UDP_BLOCKED, 0, now)->text, SST_NOTICE_TEXT,
+                     "Co-op movement uses TCP: the host never answered UDP. Host: allow and forward UDP on the game port.");
+        }
     } else {
         char why[160];
         reason(in->why, why, sizeof why);
         clear_leaving(s);
+        // Stopped, or a fresh sst_net_start (it clears the failure): the next problem is news again.
+        if (in->status == SST_OFFLINE || in->failure == SST_FAIL_NONE) s->join_failure = SST_FAIL_NONE;
+        else if (s->status != SST_ONLINE && !s->lost && why[0] && in->failure != SST_FAIL_NONE &&
+                 in->failure != s->join_failure) {
+            // A join that has never reached ONLINE: once per failure class, not on every backoff retry.
+            s->join_failure = in->failure;
+            SstNotice *n = push(s, SST_NOTICE_JOIN_FAILED, 0, now);
+            if (in->status == SST_CONNECTING)
+                snprintf(n->text, SST_NOTICE_TEXT, "Co-op join failed: %.110s. %sRetrying...", why, join_hint(in->failure));
+            else
+                snprintf(n->text, SST_NOTICE_TEXT, "Co-op join %s: %.150s.",
+                         in->failure == SST_FAIL_REJECTED ? "rejected" : "failed", why);
+        }
         if (s->status == SST_ONLINE && why[0]) {
             s->lost = true;
             if (in->status == SST_CONNECTING)
@@ -136,6 +176,7 @@ void sst_notice_observe(SstNoticeState *s, const SstNoticeSample *in, uint64_t n
             else
                 for (int i = s->count - 1; i >= 0; i--) if (link_kind(s->notices[i].kind)) drop_at(s, i);
             s->lost = false;
+            s->join_failure = in->failure; // already explained by "reconnect stopped": no second join notice
         }
         // An intentional Disconnect while online sets no reason: silent, nothing to "restore" later.
         s->status = in->status; s->generation = in->generation;

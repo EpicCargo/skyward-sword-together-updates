@@ -5,7 +5,9 @@ docs/story-sync-policy.tsv columns: id, description, policy, reason.
   shared           generic story flag; compiled into the runtime bitmap.
   reserved-reward  never shared as a generic flag: sst_chest_quest_reserved refuses it and the
                    personal reward transaction owns it. Kept for review, not compiled.
-Both lists are cross-checked against the reserved IDs parsed from client/src/sst_chest.c.
+  local            reviewed and deliberately never shared (per-player allowance, UI state, counter,
+                   or held until a live check). The reason must start with "local:". Not compiled.
+All lists are cross-checked against the reserved IDs parsed from client/src/sst_chest.c.
 """
 import csv
 import re
@@ -13,7 +15,7 @@ import sys
 from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
-POLICIES = {"shared", "reserved-reward"}
+POLICIES = {"shared", "reserved-reward", "local"}
 
 
 def function_body(source, name):
@@ -46,7 +48,7 @@ def code_reserved():
 
 quest_reserved, trial_reserved = code_reserved()
 bitmap = bytearray(151)
-seen, shared = set(), set()
+seen, shared, local = set(), set(), set()
 with (root / "docs/story-sync-policy.tsv").open() as source:
     for entry in csv.DictReader(source, delimiter="\t"):
         flag, policy = int(entry["id"]), entry["policy"]
@@ -60,6 +62,13 @@ with (root / "docs/story-sync-policy.tsv").open() as source:
                 raise SystemExit(f"Story flag {flag} is reserved-reward but sst_chest_quest_reserved allows it")
             if "sst_chest_quest_reserved" not in entry["reason"]:
                 raise SystemExit(f"Story flag {flag} reserved-reward reason must cite sst_chest_quest_reserved")
+            continue
+        if policy == "local":
+            if flag in quest_reserved or flag in trial_reserved:
+                raise SystemExit(f"Story flag {flag} is reserved in client/src/sst_chest.c; mark it reserved-reward")
+            if not entry["reason"].startswith("local:"):
+                raise SystemExit(f"Story flag {flag} local reason must start with 'local:'")
+            local.add(flag)
             continue
         if flag in quest_reserved or flag in trial_reserved:
             raise SystemExit(f"Story flag {flag} is shared in the TSV but reserved in client/src/sst_chest.c")
@@ -77,5 +86,6 @@ if "--check" in sys.argv:
         raise SystemExit("Story policy bitmap is stale; run scripts/update-story-policy.py")
 else:
     target.write_text(text)
-print(f"Story policy: {len(shared)} shared, {len(seen) - len(shared)} reserved-reward of {len(seen)} reviewed IDs; "
+print(f"Story policy: {len(shared)} shared, {len(seen) - len(shared) - len(local)} reserved-reward, "
+      f"{len(local)} local of {len(seen)} reviewed IDs; "
       "runtime definition checks still apply")

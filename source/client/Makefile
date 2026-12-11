@@ -200,6 +200,7 @@ test: $(B)/prop_roster_test $(B)/origin_test $(B)/geometry_only_test $(B)/phase_
 	./$(B)/anim_host_test
 	node tests/relay_anim_test.js
 	node tests/relay_id_wrap_test.js
+	node tests/relay_selftest_test.js
 	node tests/relay_parity_test.js $(B)/host_fixture
 	./$(B)/probe_tracks_test
 	python3 -c 'import subprocess,tempfile; d=tempfile.TemporaryDirectory(prefix="sst-probe-"); subprocess.run(["./$(B)/pose_probe_test",d.name],check=True); d.cleanup()'
@@ -249,6 +250,8 @@ test: $(B)/prop_roster_test $(B)/origin_test $(B)/geometry_only_test $(B)/phase_
 	./$(B)/host_id_wrap_test
 	./$(B)/host_slow_reader_test
 	./$(B)/skel_host_test
+	./$(B)/fuzz_net_test
+	./$(B)/fuzz_host_test
 	./$(B)/lifecycle_soak_test --quiet --seconds 30
 	./$(B)/udp_queue_test
 	python3 tests/queue_e2e.py
@@ -426,3 +429,15 @@ test: $(B)/notice_net_test
 
 $(B)/notice_net_test: tests/notice_net_test.c src/sst_notice.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ tests/notice_net_test.c src/sst_notice.c $(LIB) $(LDLIBS)
+
+# Seeded wire fuzz (internet play: hostile peers/relays). Every inbound parser on the client
+# (TCP frames, UDP movement, stream framing, notices) and the embedded host, under ASan/UBSan.
+# Fixed seed and a few seconds each; pass `./build/fuzz_net_test <seed> <cases>` to explore.
+FUZZ_FLAGS := -fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all
+test: $(B)/fuzz_net_test $(B)/fuzz_host_test
+
+$(B)/fuzz_net_test: tests/fuzz_net_test.c tests/fuzz_util.h src/sst_notice.c $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) $(FUZZ_FLAGS) -o $@ tests/fuzz_net_test.c src/sst_notice.c $(filter-out src/sst_net.c,$(LIB)) $(LDLIBS)
+
+$(B)/fuzz_host_test: tests/fuzz_host_test.c tests/fuzz_util.h $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) $(FUZZ_FLAGS) -o $@ tests/fuzz_host_test.c $(filter-out src/sst_host.c,$(LIB)) $(LDLIBS)

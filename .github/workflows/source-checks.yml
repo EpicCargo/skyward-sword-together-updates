@@ -14,7 +14,7 @@ permissions:
 jobs:
   source-tests:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: source
@@ -79,6 +79,7 @@ jobs:
           for check in net_regress_test host_id_wrap_test host_slow_reader_test skel_host_test; do "client/build/$check"; done
           node client/tests/relay_anim_test.js
           node client/tests/relay_id_wrap_test.js
+          node client/tests/relay_selftest_test.js
           node client/tests/relay_parity_test.js client/build/host_fixture
           client/build/lifecycle_soak_test --seconds 30 --quiet
           client/build/notice_net_test
@@ -91,6 +92,8 @@ jobs:
             ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 "client/build/$check"
           done
           python3 client/tests/session_host_test.py client/build/sst-session-host
+      - name: Run the complete client suite (includes the seeded wire fuzz under ASan/UBSan)
+        run: make -C client -j"$(nproc)" CC=clang test
       - name: Check the actual engine bridge and object-capacity regressions
         env:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1

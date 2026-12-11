@@ -2,6 +2,7 @@
 // disconnect cleanup and save independence of the handshake. Loopback only.
 #include "sst_test.h"
 #include "../src/sst_host.h"
+#include "../src/sst_udp.h"
 
 static bool online(void) { return sst_net_status(NULL, 0) == SST_ONLINE; }
 
@@ -265,6 +266,54 @@ static void hello_contains_no_save_state(void) {
     sst_socket_close(l);
 }
 
+// 7. First-session setup mistakes give specific text: a port already in use, a host whose UDP
+// port is taken (TCP-only, said once at Host game), and a guest with the wrong Room.
+static void setup_mistakes_are_explained(void) {
+    // Windows CRT strerror says "Unknown error" for socket errnos; guests must read the real cause.
+    CHECK(!strcmp(sst_socket_strerror(ECONNREFUSED), "Connection refused"));
+    CHECK(!strcmp(sst_socket_strerror(ETIMEDOUT), "Connection timed out"));
+    CHECK(!strcmp(sst_socket_strerror(EADDRINUSE), "Address already in use"));
+    char why[200];
+    uint16_t port; SstSocket busy = listen_loopback(&port);
+    CHECK(busy != SST_INVALID_SOCKET);
+    CHECK(!sst_host_start(port, "room", why, sizeof why));
+    CHECK(strstr(why, "Could not host on port") && strstr(why, "Another program"));
+    sst_socket_close(busy);
+
+    // UDP port taken, TCP free: hosting works and says movement uses TCP.
+    SstSocket udp = SST_INVALID_SOCKET;
+    for (int attempt = 0; attempt < 50 && udp == SST_INVALID_SOCKET; attempt++) {
+        udp = socket(AF_INET, SOCK_DGRAM, 0);
+        struct sockaddr_in a = {.sin_family = AF_INET}; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        SstSocklen len = sizeof a;
+        if (bind(udp, (void *)&a, sizeof a) || getsockname(udp, (void *)&a, &len)) { sst_socket_close(udp); udp = SST_INVALID_SOCKET; continue; }
+        port = ntohs(a.sin_port);
+        if (!sst_host_start(port, "room", why, sizeof why)) { sst_socket_close(udp); udp = SST_INVALID_SOCKET; }
+    }
+    CHECK(udp != SST_INVALID_SOCKET);
+    CHECK(strstr(why, "UDP port") && strstr(why, "movement uses TCP"));
+    SstConfig c = config(port, false); c.use_udp = true;
+    sst_net_start(&c);
+    CHECK(WAIT_UNTIL(online(), 3000));
+    CHECK(WAIT_UNTIL(sst_net_diag().udp_state == SST_UDP_STATE_NOT_OFFERED, SST_UDP_OFFER_GRACE_MS + 2000));
+    sst_net_stop();
+    sst_host_stop();
+    sst_socket_close(udp);
+
+    // Normal host: empty why (no warning), and a wrong Room is a final, named rejection.
+    CHECK(sst_host_start(0, "room", why, sizeof why));
+    CHECK(why[0] == 0);
+    c = config(sst_host_port(), true);
+    snprintf(c.room, sizeof c.room, "Room");
+    sst_net_start(&c);
+    char text[160] = "";
+    CHECK(WAIT_UNTIL(sst_net_status(text, sizeof text) == SST_FAILED, 3000));
+    CHECK(strstr(text, "Room does not match the host") != NULL);
+    CHECK(sst_net_diag().failure == SST_FAIL_REJECTED);
+    sst_net_stop();
+    sst_host_stop();
+}
+
 int main(void) {
     setvbuf(stderr, NULL, _IONBF, 0);
 #ifdef _WIN32
@@ -281,5 +330,6 @@ int main(void) {
     RUN(disconnect_cleans_up);
     RUN(full_session_retries);
     RUN(hello_contains_no_save_state);
+    RUN(setup_mistakes_are_explained);
     TEST_EXIT();
 }

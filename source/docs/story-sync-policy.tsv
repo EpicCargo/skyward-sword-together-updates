@@ -146,10 +146,10 @@ id	description	policy	reason
 289	Owlan's wooden shield	shared	
 290	set after breaking chandelier in Lumpy pumkin	shared	
 291	Set after taking first Quest from Pumm (deliver hot pumpkin soup)	shared	
-292	Set after delivering hot pumpkin soup	shared	
+292	Set after delivering hot pumpkin soup	local	local: Pumm soup delivery completion may own a personal NPC reward; held until a live check
 293	Set after 2nd Quest from Pumm (harvest Pumkins)	shared	
-294	Finish carrying pumpkins for Kina	shared	
-296	Finished last Quest for Pumm	shared	
+294	Finish carrying pumpkins for Kina	local	local: Kina pumpkin-carrying completion may own a personal NPC reward; held until a live check
+296	Finished last Quest for Pumm	local	local: last Pumm quest (harp with Kina) completion; neighbours Kina's reserved crystal pack 472/473; held until a live check
 299	Wryna asks Link for help	shared	
 300	Set when talking to Strich	shared	
 301	Kukiel screams	shared	
@@ -171,7 +171,7 @@ id	description	policy	reason
 363	Prof Owlan explains Spiral Charge on Skyloft	shared	
 364	Spiral Charge Ability	shared	
 367	conected to a disapearence of a npc in lumpy pumpkin	shared	
-368	Pumpkin Soup delivered on Rainbow Island	shared	
+368	Pumpkin Soup delivered on Rainbow Island	local	local: second soup-delivery completion of the 292 chain; sharing alone could finish the receiver's delivery without its event; held with 292
 369	Learn Song of the Hero (Waterfall Cave layer 1)	shared	
 370	Talking to past Impa after meeting Batreaux or Meeting Batreaux after talking to past Impa  (Bazaar layer 2)	shared	
 371	Accepting the Fortune Teller Crystal Sidequest	shared	
@@ -196,7 +196,7 @@ id	description	policy	reason
 396	Search for Party Wheel Crystal Quest started	shared	
 397	Set after Scrapper picks up Party Wheel	shared	
 398	Set before Fun Fun Owner gives his Crystals	reserved-reward	sst_chest_quest_reserved: gratitude crystal quest reward pack; completion travels with the personal reward transaction
-399	Sets after you get a free try at Diveing game	shared	
+399	Sets after you get a free try at Diveing game	local	local: one-time free diving-game attempt is a per-player allowance
 420	Exhausting Goddess Wall in Skykeep	shared	
 431	Reveal Goddess Wall in Sealed Grounds	shared	
 433	Reveal Goddess Wall in Skyview 2	shared	
@@ -232,6 +232,7 @@ id	description	policy	reason
 496	Talk to Skipper after Sea Chart in Skipper's Retreat	shared	
 498	Talking to Skipper after getting Ship Dowsing	shared	
 499	First Quest from Skipper given in the Sand Sea (to Skipper's Retreat)	shared	
+511	Thunder Dragon Lightning Round heart piece proof	local	local: heart piece has no reward transaction; sharing would skip the receiver's own heart piece permanently
 512	Sets after getting Hylian Shield from Thunder dragon	shared	
 519	Ancient Sea Chart activates	shared	
 520	Skipper's Text in Sand Sea after Shipyard	shared	
@@ -262,7 +263,7 @@ id	description	policy	reason
 578	Set after pipit taks to link after scolding his mom	shared	
 579	Talk to Pipit after telling him you saw him scolding his mom	shared	
 580	Talk to Marrella after you saw her getting scold by pipit	shared	
-581	Set after collecting 20 rupees from Pipit's Mom?	shared	
+581	Set after collecting 20 rupees from Pipit's Mom?	local	local: Mallara's 20-rupee step; the rupees travel in Mallara's 575 pack, so a bare flag could skip the receiver's own payout
 583	obtaining the Goddess White Sword (Unlocks 4 new dowsing slots)	shared	
 633	Start Peater's Quest to protect Peatrice	shared	
 636	5 crystals from Peatrice collected	reserved-reward	sst_chest_quest_reserved: gratitude crystal quest reward pack; completion travels with the personal reward transaction
@@ -285,7 +286,7 @@ id	description	policy	reason
 677	Water Basin Collected (Eldin Volcano, Digging Mitts Cave, FS Entrance, Volcano Summit Waterfall layer 3)	shared	
 684	Starting the Bug Wrangler game at Bug island	shared	
 687	Set after Scrapper picks up Guld	shared	
-688	Reloading somehow after Finishing Pumm's 3rd Quest (play harp with Kina) (activates the new chandelier CS)	shared	
+688	Reloading somehow after Finishing Pumm's 3rd Quest (play harp with Kina) (activates the new chandelier CS)	local	local: after-completion state of Pumm's 3rd quest (296 is local); sharing it alone would play the chandelier follow-up without the quest
 694	Sets when beeing in AC Room in Skykeep	shared	
 695	Sets when beeing in ET Room in Skykeep	shared	
 696	Sets when beeing in FS Room in Skykeep	shared	
@@ -358,11 +359,11 @@ id	description	policy	reason
 835	Talk to bug Kid after going to Beedle's Airshop	shared	
 837	Sets when going into Shed	shared	
 838	CS of Parrow asking were his Sister is	shared	
-840	UI Mode. Valid Options: 0, 1, 2)	shared	
+840	UI Mode. Valid Options: 0, 1, 2)	local	local: per-player UI setting with three values, not world state; counters/multi-value fields are excluded
 842	Set when starting a new game	shared	
 844	Asking Fi about Spiders with targeting them	shared	
 845	Asking Fi again about Spiders with targeting them	shared	
-846	Saved Disp00 Tab - Not in Spreadsheet	shared	
+846	Saved Disp00 Tab - Not in Spreadsheet	local	local: per-player saved menu tab, not world state
 849	Bug Net Purchased	shared	
 851	Sets when reaching Closed gate in long lava path in ET	shared	
 1075	Getting text from Potion lady about Air Potion	shared	
@@ -374,7 +375,7 @@ id	description	policy	reason
 1083	sets in Room 10 in Sandship	shared	
 1084	Sets near Desert intro cs	shared	
 1085	Sets in ToT area  when near Exit to Sand Oasis	shared	
-1087	Goddess Chest Count	shared	
+1087	Goddess Chest Count	local	local: goddess chest count is a counter; counters must never be OR-merged
 1089	Talking to Beedle in his shop	shared	
 1091	Talking to Batreaux after he truns human	shared	
 1092	talking to some mogma at some point	shared	

@@ -24,7 +24,7 @@ implementation.
 
 | State | Behavior |
 | --- | --- |
-| Story progress | Reviewed logical boolean IDs from [story-sync-policy.tsv](story-sync-policy.tsv). The actual HD definition must also be one bit. Native setters mark the game's manager dirty. Unknown flags, counters, temporary event states and identified boss flags are excluded. |
+| Story progress | Reviewed logical boolean IDs marked `shared` in [story-sync-policy.tsv](story-sync-policy.tsv); `reserved-reward` and `local` rows are reviewed but never sent. The actual HD definition must also be one bit. Native setters mark the game's manager dirty. Unknown flags, counters, temporary event states and identified boss flags are excluded. |
 | Permanent equipment | Selected sword, traversal, tool, tablet and other equipment ownership bits. Runtime rejects counter definitions. Pouch objects, bottles, consumables, currency, ammo, materials and health rewards require transactions rather than ownership-bit sharing. |
 | Scene switches | Permanent scene-table bits that **rise outside boss encounters while connected, or while disconnected after this save file was online** (see Offline scene catch-up). Loaded and saved copies are merged after entering the target scene table. Container receipt switches are excluded and delivered through reward transactions. Pre-existing scene tables are not bulk-announced because they can include boss flags. Temporary and zone tables stay local. |
 | Supported chests/wardrobes | Rupees, materials (IDs 161–176), small keys, heart pieces (94), dungeon maps (50) and boss keys. A completed native TBox or permanent scene receipt plus container metadata identifies the reward. Receivers call native counters or dungeon ownership setters, set applicable first-collection ownership and record their own receipt in the same guest-thread operation. Opened chests never grant twice. |
@@ -88,6 +88,7 @@ lands in ID order through the native StoryflagManager setter, after the one-time
 - 120 waits for the full personal key-piece counter.
 - 22 waits for personal Hylia completion (item 180) and Stone of Trials ownership (story 209).
 - The `reserved-reward` IDs travel only with their personal reward transactions.
+- The `local` IDs never travel (see the later-game audit below).
 
 Boss completion flags are not in the policy. There is no event-flow data in this repository, so
 nothing here shows that a particular early ID softlocks a sequence. No deferral or rate limit was
@@ -112,6 +113,47 @@ Live checks. Host: a late-game save. Joiner: a fresh file. Run with `SST_TRACE=1
 4. **Sky Keep gate.** 22 must not apply until the joiner owns item 180 and story 209 (existing gate).
 5. **Reload safety.** Save and reload after the burst. Pass: the same IDs remain set and no applied
    line repeats for them.
+
+## Later-game story policy audit (2026-12-11)
+
+Scope: Sky Keep, dungeons, Silent Realms, Thunderhead, Lanayru, Fire Sanctuary, the Hylia's
+Realm/Demise ending, goddess cubes/chests, Gratitude Crystals, Skyloft side quests and item
+upgrades. Evidence is limited to the TSV names, `sst_chest.c`, the reward catalogue and these
+docs; there is no event-flow data in the tree. Risk classes: (a) a shared flag consumes a
+per-player reward, (b) a shared flag lands without its world prerequisites, (c) an unshared flag
+blocks a path both players need.
+
+Policy `local` (reason must start with `local:`; `scripts/update-story-policy.py` rejects a
+`local` ID that `sst_chest.c` reserves, and `client/tests/world_test.c` asserts each is refused):
+
+| ID | Class | Reason |
+| --- | --- | --- |
+| 511 | a | Thunder Dragon Lightning Round heart piece proof; no reward transaction. |
+| 292, 294, 296 | a | Pumm/Kina completion steps may own personal NPC payouts; held until checked live. |
+| 368 | a | Second soup-delivery completion of the 292 chain; held with 292. |
+| 688 | b | After-completion chandelier state of Pumm's 3rd quest; 296 is local. |
+| 399 | a | One-time free diving-game attempt. |
+| 581 | a | Mallara's 20-rupee step; the rupees travel in her 575 pack. |
+| 840, 846 | — | Per-player UI mode/menu tab, not world state. |
+| 1087 | — | Goddess chest count is a counter. |
+
+Reviewed and kept `shared`: goddess cubes 227-256 and 649 (sky/Thunderhead goddess chests in
+F020/F023 are personal TBox receipts, so each player still gets one copy); tool upgrade 90 (items
+75/76/77 travel as receipt-backed gifts with prerequisite repair); sword cutscenes 350/583 (sword
+tiers travel by chest receipt); spiral charge 363/364/641/642; Thunderhead 194/195; Sandship
+271/272/259/262/263; Skipper/sea chart 265-280, 496-499, 519-521; Batreaux follow-ups 1091,
+1116, 1200 (360 travels with the Tycoon Wallet); NPC quest starts and step flags (each pack's
+reward is a personal receipt). Silent Realm completions 206-210 and Sky Keep 22 keep their gates.
+
+Needs a live check (do not change without one): Sky Keep Triforce 17/728/729/730 and room flags
+694-701/1098/1120 (b/c), Sky Keep goddess wall 420 (a), True Master Sword 350 and the
+Zelda/Demise follow-ups 349/798 (b), Sealed Grounds statue 484 (b; may be the ending statue drop,
+not the first descent), water basin 677 and escorts 743/744/706 (b), Lanayru SotH ordering 465
+(b), Life Tree 750/794 versus the personal Lightning Round 511 (a), Thunderhead 194 versus scene
+flag 2x20 (c), Pumm chain starts 290/291/293/367 (b), Beedle cage 476 and Scrapper pickups
+372/397/673/687 (a), Orielle bird 1082 (a), item-seller stock 127/809 (a), Owlan's wooden shield
+289 (a), and the Lanayru light pillar, which has no reviewed ID while Faron 46 and Eldin 47 are
+shared (c).
 
 ## Previously admitted scene history
 

@@ -392,7 +392,9 @@ void sst_connect(void) {
 bool sst_host_game(char *why, size_t cap) {
     sst_disconnect();
     if (!sst_host_start(g_sst.host_port, g_sst.room, why, cap)) {
-        sst_net_set_offline_error(SST_FAIL_SOCKET, "Could not start the local host. Check the hosting port and bind address.");
+        char text[200];
+        snprintf(text, sizeof text, "Could not start the local host: %.150s", why && cap && why[0] ? why : "unknown error");
+        sst_net_set_offline_error(SST_FAIL_SOCKET, text);
         return false;
     }
     SstConfig c = net_config();

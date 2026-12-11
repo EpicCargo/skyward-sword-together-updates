@@ -1,0 +1,60 @@
+From 5f2c4948c4f875bd35ab4329f31b93d9793d091d Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Fri, 11 Dec 2026 03:51:23 -0500
+Subject: [PATCH 95/96] Vulkan: log what pulled in the guest-heap import
+ (direct vertices or shader global memory)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/nvn/vulkan/exec.c | 15 ++++++++++++---
+ 1 file changed, 12 insertions(+), 3 deletions(-)
+
+diff --git a/runtime/nvn/vulkan/exec.c b/runtime/nvn/vulkan/exec.c
+index 91b8113..a2c714a 100644
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -2121,13 +2121,16 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
+ 
+ // Global memory (shader LDG/STG, maxwell_gmem_base = HEAP_BASE): the guest heap imported as a GPU buffer
+ // (VK_EXT_external_memory_host), zero-copy like metal.m's g_guest_buffer, so compute results land in guest
+-// memory. The import pins its pages, so it covers only the heap the game set up (SetHeapSize), made on first use.
++// memory. The import pins its pages, so it covers only the heap the game set up (SetHeapSize), made on first use:
++// by guest_direct (direct vertices) or by the first shader with LDG / STG. With copied vertices (vertex_source.h)
++// textures, uniforms and vertex / index data never read it, so a client that runs no such shader never imports.
+ // LARECOMP_VK_NO_GMEM=1: no import, reads return zero.
+ static VkBuffer gmem_buf;
+ static VkDeviceMemory gmem_mem;
+ static uint64_t gmem_size;
+ static VkDeviceAddress gmem_address;
+ static GuestMemoryBuffer gmem_zero;
++static const char *gmem_why;  // what asked for the import (log only): guest_direct sets it around its gmem_info
+ 
+ static bool gmem_import(uint64_t size) {
+     plat_commit(HEAP_BASE, size);  // An external host-memory import must cover committed pages.
+@@ -2146,7 +2149,8 @@ static bool gmem_import(uint64_t size) {
+     gmem_mem = imported.memory;
+     gmem_address = imported.address;
+     gmem_size = size;
+-    LOG("[vk] guest heap imported for shader global memory: %llu MB\n", (unsigned long long)(size >> 20));
++    LOG("[vk] guest heap imported for %s: %llu MB\n", gmem_why ? gmem_why : "shader global memory",
++        (unsigned long long)(size >> 20));
+     return true;
+ }
+ 
+@@ -2506,7 +2510,12 @@ static bool guest_direct(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSi
+         if (source == VK_VERTEX_COPY_ENV) LOG("[vk] using copied vertices (LARECOMP_VK_COPY_VERTICES)\n");
+     }
+     if (copy || addr < HEAP_BASE) return false;
+-    if (addr + size > HEAP_BASE + gmem_size && kernel_heap_size() != gmem_tried) { gmem_tried = kernel_heap_size(); gmem_info(); }
++    if (addr + size > HEAP_BASE + gmem_size && kernel_heap_size() != gmem_tried) {
++        gmem_tried = kernel_heap_size();
++        gmem_why = "direct vertices";
++        gmem_info();
++        gmem_why = NULL;
++    }
+     if (!gmem_buf || addr + size > HEAP_BASE + gmem_size) return false;
+     if (vcache_lookup(addr, size, buf, off)) return true;
+     *buf = gmem_buf;
+-- 
+2.43.0
+

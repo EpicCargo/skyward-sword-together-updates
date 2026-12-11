@@ -26,6 +26,56 @@ If UDP is blocked or stops responding, movement falls back to TCP and retries UD
 Story progress, rewards, damage and recovery always use TCP. The mod does not open router ports automatically.
 Disconnecting the host ends the session. Guests can reconnect while the host is still running.
 
+## First internet session checklist
+
+Ports: **TCP 7623 is required** (join, progress, rewards, and movement when UDP is off). **UDP 7623
+is optional** and only smooths movement with the in-game host. The Node relay uses TCP only.
+
+Host, before inviting anyone:
+
+1. Both PCs run the same SST build (protocol 47). Set both to 60 FPS.
+2. Close the game, then run `node server/relay.js --selftest` on the host PC (needs Node 18+). It binds
+   TCP and UDP 7623, completes a local handshake and prints the LAN address plus what to forward.
+   `RESULT: PASS` means this PC can host on that port. Under WSL it checks WSL's ports, not Windows'.
+   Without Node, skip this step: **Host game** reports the same port problems in the Multiplayer tab.
+3. On the router, forward TCP 7623 (and UDP 7623) to the LAN address it printed, and allow the game
+   through the PC firewall. Or use a VPN such as Tailscale and give its address instead.
+4. Press **Host game**. A line about UDP being unavailable means another program holds UDP 7623;
+   co-op still works over TCP.
+5. Your friend runs `sst-network-check.exe PUBLIC-IP:7623 "Room" "Team" --udp` (omit blank Room/Team)
+   while you host. `PASS` plus `UDP PASS` is ideal; `PASS` with `UDP unavailable` can still play.
+   The self-check cannot see your router, public IP or carrier-grade NAT; this check can.
+
+What the guest sees (Multiplayer tab status, the hint under it, and in gameplay a short notice
+such as `Co-op join failed: ... Retrying...` or `Co-op join rejected: ...`):
+
+| Message | Meaning and fix |
+| --- | --- |
+| `connect IP:PORT: Connection refused` | Nothing listens there. The host has not pressed Host game, or the port or address is wrong. Retries while **Reconnect automatically** is on (default). |
+| `connect IP:PORT: timed out` | Packets are dropped: wrong public IP, no TCP forward, a firewall, or carrier-grade NAT. Use a VPN if forwarding is impossible. |
+| `Host accepted TCP but sent no co-op welcome within 10000 ms` | Something other than SST answered on that port, or the host is frozen. |
+| `Update the mod: protocol mismatch (you N, host 47)` | Different builds. Both install the same release. Final, no retry. |
+| `Room does not match the host` / `Team must match the host` | Room and Team are case-sensitive and must match the host. Blank Room equals `public`. Final. |
+| `Session full (4 players)` | Four players are connected, or a crashed guest's old slot is still being freed. Keeps retrying (with **Reconnect automatically**, the default) and joins once a slot frees. |
+| `relay stopped answering` / `relay closed the connection` | The link dropped after joining (the wording is the same for the host and the relay). The game reconnects automatically. |
+| `Movement: TCP` while **Use UDP for movement** is on | UDP is blocked or not forwarded. Play continues over TCP. The checker says whether UDP is `blocked` (forward UDP 7623) or not `offered` (a relay, or the host's UDP port is busy). |
+
+Through the Node relay, a wrong Room or Team cannot be rejected, because any name opens a new
+room. The guest shows **Online** with zero other players. The relay console then prints a `note:` line
+naming the likely typo. A full relay answers `Session full (relay has no free player slots)`.
+
+Collecting logs to send back (both players, right after the problem):
+
+1. A screenshot of **ESC -> Multiplayer** showing the status line, its message and the hint.
+2. **ESC -> Developer**: a screenshot of the connection section and recent events (for example
+   `movement transport: UDP blocked (6 probes unanswered); using TCP`), then **Copy diagnostics**
+   pasted into a text file. That copy holds the phase and failure IDs, attempt counts and UDP
+   counters, but omits addresses, error text and event text, so the screenshots matter too.
+3. `skyrecomp.log`: on Windows it is next to the game executable, on Linux in the data folder.
+   Copy it before relaunching. Setting `SST_TRACE=1` before launch adds transport changes such as
+   `[sst] UDP blocked: no reply to 6 probes; movement uses TCP`, plus other trace lines.
+4. The full output of `sst-network-check` and, if used, `relay.js --selftest` or the relay console.
+
 The Multiplayer tab now shows whether this PC is hosting or joining and how many other
 players are present. **Online** with zero other players does not prove your friend joined
 the same host. **ESC -> Developer** shows connection and avatar diagnostics; Copy diagnostics
@@ -56,7 +106,8 @@ PORT=9000 node server/relay.js  # another port
 ```
 
 Enter its address with **Join game**. The four-player limit applies to the built-in host; the legacy
-relay retains its existing room behavior and uses TCP even when the UDP option is on. Neither transport currently provides encryption or account
+relay retains its existing room behavior and uses TCP even when the UDP option is on.
+`node server/relay.js --selftest [PORT]` checks the port binding and prints what to forward (see the checklist above). Neither transport currently provides encryption or account
 authentication. Room names separate groups; they are not passwords.
 
 
@@ -71,7 +122,7 @@ Team when blank. The optional UDP result reports bidirectional reachability or T
 these simulated peers do not play quests or prove a four-person campaign.
 
 
-Protocol37 confirms the host's cached shared progress before native resync, reload or
+Since protocol 37, the host confirms its cached shared progress before native resync, reload or
 catch-up. Use Multiplayer > Resync and reload area when stuck. Recovery waits for a
 matching acknowledgement and drained progress/reward queues, then normal gameplay.
 Full-pouch, shop and choice rewards stay queued. Close the map and return from temporary
@@ -80,5 +131,5 @@ a late reply cannot reload you; request again when the connection is stable.
 Validation:24 new controlled native cases on Linux and Windows/Wine; Linux also repeats
 137 earlier regressions (161 total). Full C,38 relay tests,21 mixed-platform network
 cases,50 patches and a six-minute four-player replay pass. Actual Windows hardware,
-full natural campaign and separate-PC internet remain unverified. Everyone needs
-protocol37. Evidence: build/verification/recovery37-batch/.
+full natural campaign and separate-PC internet remain unverified. These counts are from
+the protocol 37 validation; the current build uses protocol 47. Evidence: build/verification/recovery37-batch/.

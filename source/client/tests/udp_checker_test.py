@@ -3,6 +3,7 @@ import json
 import os
 import socket
 import subprocess
+import threading
 
 from udp_e2e import Process, ROOT
 
@@ -34,10 +35,80 @@ def main():
                                     capture_output=True,text=True,timeout=15)
             assert result.returncode == 0 and "PASS: host accepted" in result.stdout, result
             assert ("UDP unavailable" if blocked else "UDP PASS") in result.stdout, result
+            if blocked:
+                assert "offered no UDP" in result.stdout, result
+            assert f"Host needs: TCP {port} (required) and UDP {port} (optional)" in result.stdout, result
+            if not blocked:
+                udp_blocked_by_nat(checker, port)
+                wrong_room(checker, port)
         finally:
             host.close()
             blocker.close()
-    print("UDP checker PASS: bidirectional UDP and TCP-success fallback reported correctly")
+    refused(checker)
+    print("UDP checker PASS: UDP works / not offered / blocked, refused and wrong room reported specifically")
+
+
+def udp_blocked_by_nat(checker, host_port):
+    """TCP reaches the host through a forwarder, UDP to the same address is silently dropped:
+    the host offers UDP but never hears a probe, like a router with only TCP forwarded."""
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(4)
+    port = listener.getsockname()[1]
+    sink = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sink.bind(("127.0.0.1", port))  # swallow probes (no ICMP refusal), never answer
+    stop = threading.Event()
+    def pipe(a, b):
+        try:
+            while not stop.is_set():
+                data = a.recv(65536)
+                if not data:
+                    break
+                b.sendall(data)
+        except OSError:
+            pass
+        finally:
+            for s in (a, b):
+                try:
+                    s.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+    def serve():
+        while not stop.is_set():
+            try:
+                client, _ = listener.accept()
+            except OSError:
+                return
+            upstream = socket.create_connection(("127.0.0.1", host_port))
+            threading.Thread(target=pipe, args=(client, upstream), daemon=True).start()
+            threading.Thread(target=pipe, args=(upstream, client), daemon=True).start()
+    threading.Thread(target=serve, daemon=True).start()
+    try:
+        result = subprocess.run(checker+[f"127.0.0.1:{port}","coop","team","--udp"],
+                                capture_output=True,text=True,timeout=20)
+        assert result.returncode == 0 and "PASS: host accepted" in result.stdout, result
+        assert "UDP unavailable: UDP is blocked" in result.stdout, result
+        assert "forward UDP on the same port as TCP" in result.stdout, result
+    finally:
+        stop.set()
+        listener.close()
+        sink.close()
+
+
+def wrong_room(checker, port):
+    result = subprocess.run(checker+[f"127.0.0.1:{port}","Coop","team"], capture_output=True,text=True,timeout=15)
+    assert result.returncode == 1, result
+    assert "FAIL: Room does not match the host" in result.stderr, result
+    assert "Hint: The host rejected the join" in result.stderr, result
+
+
+def refused(checker):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]  # bound, never listening: connect is refused
+        result = subprocess.run(checker+[f"127.0.0.1:{port}"], capture_output=True,text=True,timeout=15)
+    assert result.returncode == 1, result
+    assert "Connection refused" in result.stderr and "Hint: The TCP connection was refused" in result.stderr, result
 
 
 if __name__ == "__main__":

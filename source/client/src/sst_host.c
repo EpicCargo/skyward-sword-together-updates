@@ -237,9 +237,14 @@ static bool motion_owner(Host *h, Peer *p) {
 }
 static bool prop_eligible(const Peer *p, const SstProp *prop, uint64_t now) {
     int32_t ticks = (int32_t)(rd32(p->pose) - prop->pose_tick);
+    // DROP only releases (the arbiter refuses it for an object someone else holds). Engine 0092
+    // sends it the tick health reaches 0, inside the death event, so the health-0/event POSE can
+    // arrive first; refusing it left the object held until freshness expiry or SCENE.
+    bool release = prop->phase == SST_PROP_DROP;
     return p->has_pose && p->id && p->fd != SST_INVALID_SOCKET && !p->closing &&
         now >= p->last_pose && now - p->last_pose <= SST_PROP_FRESH_MS &&
-        sst_udp_pose_valid(p->pose, sizeof p->pose) && rd16(p->pose + 30) > 0 && !(p->pose[34] & 0xc0) &&
+        sst_udp_pose_valid(p->pose, sizeof p->pose) && (release || rd16(p->pose + 30) > 0) &&
+        !(p->pose[34] & (release ? 0x80 : 0xc0)) &&
         ticks >= -45 && ticks <= 45 && sst_world_same_area(&p->scene, &prop->scene) &&
         !sst_world_boss_stage(prop->scene.stage);
 }
@@ -844,8 +849,9 @@ bool sst_host_start(uint16_t port, const char *room, char *why, size_t cap) {
         sst_socket_option(h->udp,SOL_SOCKET,SO_EXCLUSIVEADDRUSE,&one,sizeof one);
 #endif
     // UDP is optional: another application/firewall may leave only TCP usable.
+    int udp_code=h->udp==SST_INVALID_SOCKET ? errno : 0;
     if (h->udp!=SST_INVALID_SOCKET && sst_socket_bind(h->udp,(void *)&addr,sizeof addr)<0) {
-        sst_socket_close(h->udp); h->udp=SST_INVALID_SOCKET;
+        udp_code=errno; sst_socket_close(h->udp); h->udp=SST_INVALID_SOCKET;
     }
     for (int i = 0; i < CONNECTIONS; i++)
         h->peer[i].fd = SST_INVALID_SOCKET;
@@ -862,14 +868,20 @@ bool sst_host_start(uint16_t port, const char *room, char *why, size_t cap) {
     bound_port = ntohs(addr.sin_port);
     if(!inet_ntop(AF_INET,&addr.sin_addr,bound_address,sizeof bound_address))bound_address[0]=0;
     sst_debug_log(SST_DBG_HOST,"hosting on TCP port %u; UDP %s",bound_port,h->udp!=SST_INVALID_SOCKET?"available":"unavailable");
-    if (cap)
+    // Success; why carries a warning only when UDP movement cannot work on this host.
+    if (cap && h->udp==SST_INVALID_SOCKET)
+        snprintf(why,cap,"Hosting on TCP port %u, but UDP port %u is unavailable (%s). Co-op works; movement uses TCP.",
+                 bound_port,bound_port,sst_socket_strerror(udp_code));
+    else if (cap)
         why[0] = 0;
     return true;
 error:
     code=errno;
     sst_debug_log(SST_DBG_HOST,"host listener setup failed");
     if (cap)
-        snprintf(why, cap, "Could not host on port %u: %s", port, strerror(code));
+        snprintf(why, cap, "Could not host on port %u: %s%s", port, sst_socket_strerror(code),
+                 code==EADDRINUSE ? ". Another program (a second game or the Node relay) already uses that port" :
+                 code==EACCES ? ". The port is reserved or needs other permissions; try another port" : "");
     if (h->listener != SST_INVALID_SOCKET)
         sst_socket_close(h->listener);
     if (h->udp!=SST_INVALID_SOCKET) sst_socket_close(h->udp);

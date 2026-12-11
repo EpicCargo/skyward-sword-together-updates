@@ -1,0 +1,26 @@
+From ab885eddf61305ddf029176835f0c52fcbc8219d Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Fri, 11 Dec 2026 03:51:23 -0500
+Subject: [PATCH 96/96] Multiplayer tab: pass the UDP transport state to co-op
+ notices so blocked UDP is announced in game
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/ui/multiplayer_tab.mm | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/runtime/ui/multiplayer_tab.mm b/runtime/ui/multiplayer_tab.mm
+index 9b5f0f0..99a67bb 100644
+--- a/runtime/ui/multiplayer_tab.mm
++++ b/runtime/ui/multiplayer_tab.mm
+@@ -228,6 +228,7 @@ bool sst_notice_frame(bool menu_closed) {
+     SstNetDiag diag = sst_net_diag();  // status, failure and reason under one lock
+     in.status = diag.status;
+     in.failure = diag.failure;
++    in.udp_state = diag.udp_state;
+     snprintf(in.why, sizeof in.why, "%s", diag.last_error);
+     in.generation = sst_net_generation();
+     in.roster_valid = true;
+-- 
+2.43.0
+

@@ -2,6 +2,7 @@
 // sockets, no network thread; samples are built by hand the way the engine's render thread
 // builds them from sst_net_diag()/sst_net_generation()/sst_net_players().
 #include "../src/sst_notice.h"
+#include "../src/sst_udp.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -285,6 +286,116 @@ static void test_bounds(void) {
     CHECK(has(&st, 300, SST_NOTICE_RECONNECTING, "Reconnecting..."));
 }
 
+static SstNoticeSample failing(SstStatus st, SstNetFailure f, const char *why) {
+    SstNoticeSample s = offline(st, 0, why); s.failure = f; return s;
+}
+
+// A first join that never reaches ONLINE (refused, timed out) is announced once per failure class
+// while retrying, not on every backoff retry, and success afterwards says "connected".
+static void test_first_join_failure_retrying(void) {
+    SstNoticeState st; sst_notice_init(&st);
+    SstNoticeSample s = offline(SST_OFFLINE, 0, ""); sst_notice_observe(&st, &s, 0);
+    s = offline(SST_CONNECTING, 0, ""); sst_notice_observe(&st, &s, 10);
+    SstNotice v[SST_NOTICE_MAX];
+    CHECK(visible(&st, 10, v) == 0); // still dialing: nothing to say yet
+    SstNoticeSample r = failing(SST_CONNECTING, SST_FAIL_CONNECT_REFUSED, "connect 192.0.2.1:7623: Connection refused");
+    sst_notice_observe(&st, &r, 100);
+    CHECK(has(&st, 100, SST_NOTICE_JOIN_FAILED, "Co-op join failed: connect 192.0.2.1:7623: Connection refused. Is the host hosting on that port? Retrying..."));
+    sst_notice_observe(&st, &r, 2000); sst_notice_observe(&st, &r, 4200); // further retries, same class
+    CHECK(visible(&st, 4200, v) == 0); // shown once for SHOW_MS, not re-announced every retry
+    SstNoticeSample t = failing(SST_CONNECTING, SST_FAIL_CONNECT_TIMEOUT, "connect 192.0.2.1:7623: timed out");
+    sst_notice_observe(&st, &t, 5000);
+    CHECK(has(&st, 5000, SST_NOTICE_JOIN_FAILED, "timed out. Check the address and the host's TCP port forward."));
+    SstNoticeSample on = online(1, 0); add_peer(&on, 2, "Zelda"); sst_notice_observe(&st, &on, 6000);
+    CHECK(has(&st, 6000, SST_NOTICE_RECONNECTED, "Co-op connected."));
+    CHECK(!has(&st, 6000, SST_NOTICE_JOIN_FAILED, NULL)); // one link notice at a time
+    CHECK(!has(&st, 6000, SST_NOTICE_PEER_JOINED, NULL)); // WELCOME roster is a baseline
+}
+
+// A final rejection (protocol, room, team) on the first join says "rejected" with the host's reason.
+static void test_first_join_rejected(void) {
+    SstNoticeState st; sst_notice_init(&st);
+    SstNoticeSample s = offline(SST_CONNECTING, 0, ""); sst_notice_observe(&st, &s, 0);
+    SstNoticeSample f = failing(SST_FAILED, SST_FAIL_REJECTED, "Room does not match the host");
+    sst_notice_observe(&st, &f, 100);
+    CHECK(has(&st, 100, SST_NOTICE_JOIN_FAILED, "Co-op join rejected: Room does not match the host."));
+    sst_notice_observe(&st, &f, 200);
+    SstNotice v[SST_NOTICE_MAX];
+    CHECK(visible(&st, 200, v) == 1);
+    // Disconnect, then a new join with a different problem is announced fresh.
+    SstNoticeSample off = failing(SST_OFFLINE, SST_FAIL_REJECTED, "Room does not match the host");
+    sst_notice_observe(&st, &off, 5000);
+    SstNoticeSample p = failing(SST_FAILED, SST_FAIL_REJECTED,
+        "Update the mod: protocol mismatch (you 46, host 47)");
+    sst_notice_observe(&st, &p, 5100);
+    CHECK(has(&st, 5100, SST_NOTICE_JOIN_FAILED, "rejected: Update the mod: protocol mismatch (you 46, host 47)."));
+    // Real UI: Join from FAILED stops and restarts in one call, so the sampler sees FAILED, then
+    // CONNECTING with no failure (never OFFLINE). A second rejection of the same class is still news.
+    SstNoticeSample again = offline(SST_CONNECTING, 0, ""); sst_notice_observe(&st, &again, 9000);
+    SstNoticeSample team = failing(SST_FAILED, SST_FAIL_REJECTED, "Team must match the host");
+    sst_notice_observe(&st, &team, 9100);
+    CHECK(has(&st, 9100, SST_NOTICE_JOIN_FAILED, "Co-op join rejected: Team must match the host."));
+}
+
+// Joined from the title screen: the failure cannot be drawn yet. It is re-announced (not lost)
+// once gameplay starts, unlike stale roster news.
+static void test_first_join_failure_deferred(void) {
+    SstNoticeState st; sst_notice_init(&st);
+    SstNoticeSample s = offline(SST_CONNECTING, 0, ""); s.in_game = s.drawable = false; sst_notice_observe(&st, &s, 0);
+    SstNoticeSample r = failing(SST_CONNECTING, SST_FAIL_HANDSHAKE_TIMEOUT,
+        "Host accepted TCP but sent no co-op welcome within 10000 ms");
+    r.in_game = r.drawable = false;
+    sst_notice_observe(&st, &r, 100);
+    sst_notice_observe(&st, &r, 100 + SST_NOTICE_UNSHOWN_MS + 1); // dropped unshown, re-armed
+    sst_notice_observe(&st, &r, 100 + SST_NOTICE_UNSHOWN_MS + 2); // re-announced
+    r.in_game = r.drawable = true;
+    sst_notice_observe(&st, &r, 30000);
+    CHECK(has(&st, 30000, SST_NOTICE_JOIN_FAILED, "Is that an SST host or relay?"));
+}
+
+// A lost link that stops retrying is explained once ("reconnect stopped"), not twice.
+static void test_lost_then_rejected_no_join_notice(void) {
+    SstNoticeState st; sst_notice_init(&st);
+    SstNoticeSample on = online(1, 0); sst_notice_observe(&st, &on, 0);
+    SstNoticeSample lost = failing(SST_CONNECTING, SST_FAIL_CLOSED, "relay closed the connection"); lost.generation = 1;
+    sst_notice_observe(&st, &lost, 100);
+    SstNoticeSample fail = failing(SST_FAILED, SST_FAIL_REJECTED, "Team must match the host"); fail.generation = 1;
+    sst_notice_observe(&st, &fail, 200);
+    sst_notice_observe(&st, &fail, 300);
+    CHECK(has(&st, 300, SST_NOTICE_LINK_LOST, "Co-op reconnect stopped: Team must match the host."));
+    CHECK(!has(&st, 300, SST_NOTICE_JOIN_FAILED, NULL));
+}
+
+// Online with UDP enabled but the host never answers UDP: one notice per connection.
+static void test_udp_blocked_notice(void) {
+    SstNoticeState st; sst_notice_init(&st);
+    SstNoticeSample s = offline(SST_CONNECTING, 0, ""); sst_notice_observe(&st, &s, 0);
+    SstNoticeSample on = online(1, 0); on.udp_state = SST_UDP_STATE_PROBING; sst_notice_observe(&st, &on, 100);
+    SstNotice v[SST_NOTICE_MAX];
+    CHECK(visible(&st, 100, v) == 0);
+    on.udp_state = SST_UDP_STATE_BLOCKED; sst_notice_observe(&st, &on, 3200);
+    CHECK(has(&st, 3200, SST_NOTICE_UDP_BLOCKED, "Co-op movement uses TCP: the host never answered UDP."));
+    sst_notice_observe(&st, &on, 8000);
+    CHECK(visible(&st, 8000, v) == 0); // not repeated while still blocked
+    SstNoticeSample relay = online(2, 0); relay.udp_state = SST_UDP_STATE_NOT_OFFERED; sst_notice_observe(&st, &relay, 9000);
+    CHECK(visible(&st, 9000, v) == 0); // a TCP-only relay is not "blocked"
+    SstNoticeSample again = online(3, 0); again.udp_state = SST_UDP_STATE_BLOCKED; sst_notice_observe(&st, &again, 10000);
+    CHECK(has(&st, 10000, SST_NOTICE_UDP_BLOCKED, NULL)); // new handshake, still blocked: say it again
+}
+
+// The verdict that feeds diagnostics, the checker and the notice.
+static void test_udp_state_verdict(void) {
+    CHECK(sst_udp_state(false, true, 9000, true, false, 9, 0) == SST_UDP_STATE_OFF);
+    CHECK(sst_udp_state(true, false, 9000, true, false, 9, 0) == SST_UDP_STATE_OFF);
+    CHECK(sst_udp_state(true, true, 100, false, false, 0, 0) == SST_UDP_STATE_WAITING);
+    CHECK(sst_udp_state(true, true, SST_UDP_OFFER_GRACE_MS, false, false, 0, 0) == SST_UDP_STATE_NOT_OFFERED);
+    CHECK(sst_udp_state(true, true, 9000, true, false, SST_UDP_BLOCKED_PROBES - 1, 0) == SST_UDP_STATE_PROBING);
+    CHECK(sst_udp_state(true, true, 9000, true, false, SST_UDP_BLOCKED_PROBES, 0) == SST_UDP_STATE_BLOCKED);
+    CHECK(sst_udp_state(true, true, 9000, true, true, 9, 9) == SST_UDP_STATE_ACTIVE);
+    CHECK(sst_udp_state(true, true, 9000, true, false, 20, 4) == SST_UDP_STATE_LOST);
+    for (int k = SST_UDP_STATE_OFF; k <= SST_UDP_STATE_LOST; k++) CHECK(sst_udp_state_text((SstUdpState)k)[0]);
+}
+
 int main(void) {
     RUN(test_startup_is_silent);
     RUN(test_welcome_roster_is_baseline);
@@ -302,6 +413,12 @@ int main(void) {
     RUN(test_menu_open_defers_roster);
     RUN(test_not_drawable);
     RUN(test_bounds);
+    RUN(test_first_join_failure_retrying);
+    RUN(test_first_join_rejected);
+    RUN(test_first_join_failure_deferred);
+    RUN(test_lost_then_rejected_no_join_notice);
+    RUN(test_udp_blocked_notice);
+    RUN(test_udp_state_verdict);
     fprintf(stderr, "%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

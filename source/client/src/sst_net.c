@@ -260,6 +260,11 @@ static void udp_tick(uint64_t now) {
             udp_probe_pending=true; udp_probe_at=now;
             if (!++udp_probe) ++udp_probe;
             udp_probes_sent++;udp_probe_acked[udp_probe%4]=false;
+            if (udp_probes_sent==SST_UDP_BLOCKED_PROBES && !udp_probes_acked) {
+                // Once per connection: the host's UDP never answered (NAT/firewall). TCP carries movement.
+                sst_debug_log(SST_DBG_NET,"movement transport: UDP blocked (%u probes unanswered); using TCP",udp_probes_sent);
+                if (getenv("SST_TRACE")) fprintf(stderr,"[sst] UDP blocked: no reply to %u probes; movement uses TCP\n",udp_probes_sent);
+            }
             udp_probe_times[udp_probe%4]=now;
             uint8_t b[4]; sst_udp_put32(b,udp_probe); udp_write(0,b,sizeof b);
         }
@@ -433,9 +438,13 @@ static bool pickup_source_current(const SstPickupCommit *commit, uint64_t now, b
 static bool prop_source_current(const SstProp *prop, uint64_t now) {
     SstPlayer *source = player(prop->from, false);
     int32_t ticks = source ? (int32_t)(source->pose.tick - prop->pose_tick) : 0;
+    // A holder's DROP is a release, sent the tick its health reaches 0 inside the death event
+    // (engine 0092); its health-0/event POSE can arrive first. Same exemption as the host.
+    bool release = prop->phase == SST_PROP_DROP;
     return status == SST_ONLINE && have_scene && source && source->has_pose &&
         source->presence_generation == prop->presence_generation &&
-        !strcmp(source->team, cfg.team) && source->pose.health && !(source->pose.equip_flags & 0xc0) &&
+        !strcmp(source->team, cfg.team) && (release || source->pose.health) &&
+        !(source->pose.equip_flags & (release ? 0x80 : 0xc0)) &&
         now >= source->pose_time_ms && now - source->pose_time_ms <= SST_PROP_FRESH_MS &&
         now >= prop->received_ms && now - prop->received_ms <= SST_PROP_FRESH_MS &&
         ticks >= -PROP_POSE_TICKS && ticks <= PROP_POSE_TICKS &&
@@ -810,10 +819,10 @@ static SstSocket dial(void) {
             if(!running){sst_socket_close(fd);fd=SST_INVALID_SOCKET;break;}
             if(!ready)set_error(SST_FAIL_CONNECT_TIMEOUT,"connect %s:%u: timed out",cfg.host,cfg.port);
             else if(ready<0 || sst_socket_error(fd,&soerr))set_error(SST_FAIL_SOCKET,"connect: %s",strerror(errno));
-            else if(soerr)set_error(connect_failure(soerr),"connect %s:%u: %s",cfg.host,cfg.port,strerror(soerr));
+            else if(soerr)set_error(connect_failure(soerr),"connect %s:%u: %s",cfg.host,cfg.port,sst_socket_strerror(soerr));
             else break;
         } else {
-            int code=errno;set_error(connect_failure(code),"connect %s:%u: %s",cfg.host,cfg.port,strerror(code));
+            int code=errno;set_error(connect_failure(code),"connect %s:%u: %s",cfg.host,cfg.port,sst_socket_strerror(code));
         }
         sst_socket_close(fd);
         fd = SST_INVALID_SOCKET;
@@ -1113,6 +1122,8 @@ SstNetDiag sst_net_diag(void) {
     d.has_enemy_rx=enemy_rx_at!=0;d.has_motion_rx=motion_rx_at!=0;
     d.enemy_rx_age_ms=enemy_rx_at && now>=enemy_rx_at?now-enemy_rx_at:0;
     d.motion_rx_age_ms=motion_rx_at && now>=motion_rx_at?now-motion_rx_at:0;
+    d.udp_state=sst_udp_state(cfg.use_udp,status==SST_ONLINE,handshakes && now>=handshake_at?now-handshake_at:0,
+                              udp_offered,udp_active,udp_probes_sent,udp_probes_acked);
     pthread_mutex_unlock(&mu);return d;
 }
 

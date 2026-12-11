@@ -1,5 +1,6 @@
 // Protocol/heartbeat check without game files or a native game instance.
 #include "../src/sst_game.h"
+#include "../src/sst_udp.h"
 #include <stdio.h>
 #include <string.h>
 #ifdef _WIN32
@@ -34,10 +35,19 @@ int main(int argc, char **argv) {
         SstConnectionStats stats=sst_net_stats();
         if (status==SST_ONLINE && stats.has_rtt) {
             if (!tcp_ready_at) tcp_ready_at=sst_now_ms();
-            if (check_udp && !stats.udp_active && sst_now_ms()-tcp_ready_at<2500) goto wait;
+            SstUdpState udp=(SstUdpState)sst_net_diag().udp_state;
+            // Wait for a decisive UDP verdict: working, blocked (probes unanswered) or not offered.
+            // ACTIVE here can precede the scene epoch that makes stats.udp_active true: keep waiting.
+            bool udp_pending=udp!=SST_UDP_STATE_BLOCKED && udp!=SST_UDP_STATE_NOT_OFFERED;
+            if (check_udp && !stats.udp_active && udp_pending && sst_now_ms()-tcp_ready_at<6000) goto wait;
             printf("PASS: host accepted this mod protocol, room and team. Round trip: %u ms.\n",stats.rtt_ms);
-            if (check_udp) puts(stats.udp_active ? "UDP PASS: movement datagrams travel both ways." :
-                "UDP unavailable: movement will use TCP fallback. Check the host UDP port/firewall if desired.");
+            if (check_udp) {
+                if (stats.udp_active) puts("UDP PASS: movement datagrams travel both ways.");
+                else printf("UDP unavailable: %s Co-op still works over TCP; UDP only smooths movement.\n",
+                            sst_udp_state_text(udp==SST_UDP_STATE_NOT_OFFERED || udp==SST_UDP_STATE_LOST ? udp : SST_UDP_STATE_BLOCKED));
+                printf("Host needs: TCP %u (required) and UDP %u (optional) forwarded to the hosting PC.\n",
+                       config.port,config.port);
+            }
             sst_net_stop();
             return 0;
         }
@@ -50,6 +60,9 @@ wait:
 #endif
     }
     fprintf(stderr,"FAIL: %s\n",why[0]?why:"host did not complete the handshake and heartbeat in time");
+    SstNetDiag diag=sst_net_diag();
+    const char *hint=sst_net_failure_hint(diag.failure);
+    if (hint[0]) fprintf(stderr,"Hint: %s\n",hint);
     sst_net_stop();
     return 1;
 }

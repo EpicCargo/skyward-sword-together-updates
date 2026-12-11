@@ -440,7 +440,9 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
     if (!p.pose || p.pose.length !== 36 || now < p.poseTime || now - p.poseTime > PROP.FRESH_MS) return false;
     for (const off of [4, 8, 12, 24]) { const v = p.pose.readFloatLE(off); if (!Number.isFinite(v) || Math.abs(v) > 1000000) return false; }
     const ticks = (p.pose.readUInt32LE(0) - prop.poseTick) | 0;
-    return p.pose.readUInt16LE(30) > 0 && !(p.pose[34] & 0xc0) && ticks >= -45 && ticks <= 45 &&
+    // A defeat DROP (0092) can trail the health-0/event pose: DROP only releases, so it skips health and 0x40.
+    const drop = prop.phase === PROP.DROP;
+    return (drop || p.pose.readUInt16LE(30) > 0) && !(p.pose[34] & (drop ? 0x80 : 0xc0)) && ticks >= -45 && ticks <= 45 &&
       sameArea(p.scene, prop.scene) && !bossStage(prop.scene.stage);
   }
   function propRate(p, phase, now) { // THROW shares the 30/s carry allowance, BREAK/DROP the 16/s placement one
@@ -512,13 +514,23 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
       if (p) leave(p);
       const kept = history.find(h => h.session === session && ![...sessions.values()].some(s => s.id === h.id));
       const id = kept ? kept.id : allocId();
-      if (!id) { sock.end(frame(T.ERROR, strBuf('Relay full'))); return null; }
+      // "Session full" like sst_host.c: clients keep auto-reconnecting until a slot frees.
+      if (!id) { sock.end(frame(T.ERROR, strBuf('Session full (relay has no free player slots)'))); return null; }
       if (!kept) history[nextHistory++ % 32] = { session, id };
       p = { id, name, room: roomName, team, session, sock };
       resetConnection(p);
       sessions.set(session, p);
-      room(roomName).players.set(p.id, p);
+      const here = room(roomName);
+      // The relay cannot reject a wrong Room or Team (any name opens a new room), so the guest
+      // lands online but alone. Point the operator at the likely typo.
+      const elsewhere = [...rooms].filter(([n, r]) => n !== roomName && r.players.size).map(([n]) => `"${n}"`);
+      const teams = [...new Set([...here.players.values()].map(o => o.team))].filter(t => t !== team);
+      here.players.set(p.id, p);
       log(`join #${p.id} ${name} room="${roomName}" team="${team}"`);
+      if (here.players.size === 1 && elsewhere.length)
+        log(`note: #${p.id} is alone in room "${roomName}" while ${elsewhere.slice(0, 4).join(', ')} has players; Room is case-sensitive, check spelling`);
+      if (teams.length)
+        log(`note: #${p.id} team "${team}" differs from ${teams.map(t => `"${t}"`).join(', ')} in this room; players see only their own team`);
     }
     const list = others(p);
     send(p, frame(T.WELCOME, u16(p.id), Buffer.from([list.length]),
@@ -754,11 +766,108 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
   return { server, rooms };
 }
 
-module.exports = { createRelay, PROTO, T, frame, strBuf };
+// ---- first-session connectivity self-check (`node server/relay.js --selftest [PORT]`).
+// Binds TCP and UDP on the port the in-game host uses, proves both answer on this PC over loopback,
+// and prints what to forward. It cannot see the router or the public address.
+function lanAddresses() {
+  const out = [];
+  for (const [name, list] of Object.entries(require('node:os').networkInterfaces()))
+    for (const a of list || []) if (a.family === 'IPv4' && !a.internal) out.push(`${a.address} (${name})`);
+  return out;
+}
+function bindError(kind, port, e) {
+  if (e.code === 'EADDRINUSE')
+    return `${kind} port ${port} is already in use. If the game is hosting (or a relay runs) on this PC, that is expected: ` +
+      `stop it first, or check it from another PC with sst-network-check HOST:${port} ROOM TEAM --udp.`;
+  if (e.code === 'EACCES') return `${kind} port ${port} needs other permissions or is reserved by the system; try another port.`;
+  return `${kind} port ${port} could not be opened: ${e.message}`;
+}
+async function selftest({ port = 7623, host = '0.0.0.0', out = console.log, timeoutMs = 2000 } = {}) {
+  const dgram = require('node:dgram');
+  const results = { tcp: false, udp: false, port };
+  const relay = createRelay();
+  const target = host === '0.0.0.0' ? '127.0.0.1' : host;
+  out(`SST connectivity self-check (protocol ${PROTO}). Nothing leaves this PC.`);
+  try {
+    await new Promise((resolve, reject) => { relay.server.once('error', reject); relay.server.listen(port, host, resolve); });
+  } catch (e) {
+    out(`FAIL TCP: ${bindError('TCP', port, e)}`);
+    return results;
+  }
+  port = results.port = relay.server.address().port;
+  const udp = dgram.createSocket('udp4');
+  try {
+    const tcpOk = await new Promise(resolve => {
+      const hello = Buffer.alloc(2); hello.writeUInt16LE(PROTO);
+      const sock = net.connect(port, target, () =>
+        sock.write(frame(T.HELLO, hello, strBuf('selftest'), strBuf('selftest'), strBuf(''), require('node:crypto').randomBytes(16))));
+      let buf = Buffer.alloc(0);
+      const done = ok => { clearTimeout(timer); sock.destroy(); resolve(ok); };
+      const timer = setTimeout(() => done(false), timeoutMs);
+      sock.on('data', d => { buf = Buffer.concat([buf, d]); if (buf.length >= 5) done(buf[4] === T.WELCOME); });
+      sock.on('error', () => done(false));
+    });
+    results.tcp = tcpOk;
+    out(tcpOk ? `PASS TCP ${port}: listening on ${host} and a co-op handshake completed over ${target}.`
+      : `FAIL TCP ${port}: listening, but a local connection got no co-op welcome. A local firewall or security tool may block it.`);
+    let udpError = null;
+    await new Promise(resolve => { udp.once('error', e => { udpError = e; resolve(); }); udp.bind(port, host, resolve); });
+    if (udpError) out(`WARN UDP: ${bindError('UDP', port, udpError)}`);
+    else {
+      udp.on('message', (m, from) => udp.send(m, from.port, from.address)); // echo
+      const probe = dgram.createSocket('udp4');
+      results.udp = await new Promise(resolve => {
+        const timer = setTimeout(() => { probe.close(); resolve(false); }, timeoutMs);
+        probe.on('message', m => { clearTimeout(timer); probe.close(); resolve(m.toString() === 'sst-selftest'); });
+        probe.on('error', () => { clearTimeout(timer); probe.close(); resolve(false); });
+        probe.send('sst-selftest', port, target);
+      });
+      out(results.udp ? `PASS UDP ${port}: the port opens and datagrams loop back on this PC.`
+        : `WARN UDP ${port}: bound, but no local datagram came back. A local firewall may drop UDP; movement would use TCP.`);
+    }
+  } finally {
+    try { udp.close(); } catch {}
+    await new Promise(r => relay.server.close(r));
+  }
+  const lan = lanAddresses();
+  out(`This PC's LAN IPv4 address${lan.length === 1 ? '' : 'es'}: ${lan.length ? lan.join(', ') : 'none found'}`);
+  out('To host over the internet, on your router forward to this PC:');
+  out(`  TCP ${port} (required: join, progress, rewards, and movement fallback)`);
+  out(`  UDP ${port} (optional, in-game host only: smoother movement; the Node relay uses TCP only)`);
+  out('Also allow the game (or node) through the PC firewall for both. Guests join PUBLIC-IP:' + port +
+    ' with the same Room and Team. LAN guests use the LAN address above.');
+  out('This check cannot test your router, public IP or ISP (CGNAT). Have a friend run ' +
+    `sst-network-check YOUR-PUBLIC-IP:${port} ROOM TEAM --udp while you host.`);
+  out(results.tcp ? 'RESULT: PASS (TCP ready' + (results.udp ? ', UDP ready)' : '; UDP unavailable, movement would use TCP)')
+    : 'RESULT: FAIL (TCP is not usable on this port)');
+  return results;
+}
+
+module.exports = { createRelay, selftest, PROTO, T, frame, strBuf };
 
 if (require.main === module) {
-  const port = Number(process.env.PORT || process.argv[2] || 7623);
+  const args = process.argv.slice(2);
+  if (args.includes('--help') || args.includes('-h')) {
+    console.log('Usage: node server/relay.js [PORT]            run the TCP relay (default 7623, or $PORT)\n' +
+      '       node server/relay.js --selftest [PORT] check this PC can bind TCP+UDP PORT and print what to forward');
+    process.exit(0);
+  }
+  const positional = args.filter(a => !a.startsWith('-'));
+  const port = Number(positional[0] ?? process.env.PORT ?? 7623);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    console.error(`Invalid port "${positional[0] ?? process.env.PORT}". Use a number from 1 to 65535.`);
+    process.exit(2);
+  }
   const host = process.env.HOST || '0.0.0.0';
-  const { server } = createRelay({ log: m => console.log(new Date().toISOString(), m) });
-  server.listen(port, host, () => console.log(`Skyward Sword Together relay on tcp://${host}:${port}`));
+  if (args.includes('--selftest')) {
+    selftest({ port, host }).then(r => process.exit(r.tcp ? 0 : 1), e => { console.error(e); process.exit(1); });
+  } else {
+    const { server } = createRelay({ log: m => console.log(new Date().toISOString(), m) });
+    server.on('error', e => { console.error(bindError('TCP', port, e)); process.exit(1); });
+    server.listen(port, host, () => {
+      const bound = server.address().port;
+      console.log(`Skyward Sword Together relay on tcp://${host}:${bound} (protocol ${PROTO}, TCP only)`);
+      console.log(`Guests join this PC's address:${bound}. Over the internet, forward TCP ${bound}; the relay does not use UDP.`);
+    });
+  }
 }
