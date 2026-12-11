@@ -1,0 +1,151 @@
+From d8a748e76207d665ceaeb6de8260cd2511580871 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Fri, 11 Dec 2026 00:52:44 -0500
+Subject: [PATCH] Offline scene catch-up and gameplay-only roster notices
+
+- sst_world.c: sample scene switches while offline under the live gates and
+  announce them on the first online pass (same rise filter, boss latch, receipts)
+- multiplayer_tab.mm: pass in_game so title-screen joins are dropped
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/hle/sst_world.c       | 62 +++++++++++++++++++++++++++++++++--
+ runtime/ui/multiplayer_tab.mm |  3 +-
+ 2 files changed, 61 insertions(+), 4 deletions(-)
+
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index 915f5d6..65b7603 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -49,6 +49,7 @@ static void call(Cpu *c, uint64_t fn, uint64_t a, uint64_t b, uint64_t d);
+ 
+ static SstWorld world;
+ static SstSceneHistory scene_history;
++static SstSceneCatchup scene_catchup; // offline scene rises awaiting the next online pass
+ static bool history_loaded, history_disabled, history_announce_pending;
+ static char history_path[1200];
+ static uint64_t history_retry_at;
+@@ -322,6 +323,13 @@ static void history_load(uint64_t fm,unsigned si,uint64_t sr) {
+         LOG("[sst-scenes] recovered %u previously admitted, still-owned scene changes\n",recovered);
+     }
+ }
++typedef struct { unsigned table; } CatchupSend;
++static void catchup_send(unsigned id, void *u) {
++    sst_net_send_flag(SST_WORLD_SCENE, id, 1);
++    // Same durable-proof rule as a live rise: only bits of the loaded source table.
++    if (id / 128 == ((CatchupSend *)u)->table && !history_disabled)
++        sst_scene_history_record(&scene_history, &world, id);
++}
+ static void tables(uint64_t fm, bool apply, bool boss, bool announce) {
+     uint64_t sm = r64(SCENE_MGR);
+     if (!ptr(sm, 0x50)) { scene_primed = false; return; }
+@@ -331,10 +339,20 @@ static void tables(uint64_t fm, bool apply, bool boss, bool announce) {
+     if (si != scene_primed_table) scene_primed = false;
+     if(!boss && (!history_loaded || announce || history_announce_pending))history_load(fm,si,sr);
+     if(!boss && history_loaded && !history_disabled)sst_scene_history_prune(&scene_history,&world);
++    sst_scene_catchup_arm(&scene_catchup);
++    // Offline rises were gated exactly like live ones when observed; announce the still-owned
++    // remainder through the live admission filter. Held through encounters.
++    if (!boss && sst_scene_catchup_pending(&scene_catchup)) {
++        uint16_t owned[26][8]; CatchupSend cs = {si};
++        for (unsigned t = 0; t < 26; t++) for (unsigned w = 0; w < 8; w++)
++            owned[t][w] = r16(fm + 0x1a74 + t * 16 + w * 2) | (t == si ? r16(sr + w * 2) : 0);
++        unsigned n = sst_scene_catchup_flush(&scene_catchup, &world, owned, catchup_send, &cs);
++        LOG("[sst-scenes] reconnect catch-up announced %u offline scene changes\n", n);
++    }
+     for (unsigned t = 0; t < 26; t++) for (unsigned w = 0; w < 8; w++) {
+         uint64_t sa = fm + 0x1a74 + t * 16 + w * 2;
+         uint16_t scene = r16(sa) | (t == si ? r16(sr + w * 2) : 0);
+-        uint16_t rose = scene_primed && !boss ? scene & ~scene_before[t][w] : 0;
++        uint16_t rose = sst_world_scene_rose(scene_before[t][w], scene, scene_primed, boss);
+         for (unsigned bit = 0; bit < 16; bit++) {
+             unsigned id = t * 128 + w * 16 + bit; uint16_t mask = 1u << bit;
+             if ((rose & mask) && sst_world_learn(&world, SST_WORLD_SCENE, id)) {
+@@ -2514,6 +2532,42 @@ static void enemy_anim(Cpu *c, const SstLocal *l, uint32_t load, uint64_t now) {
+     }
+ }
+ 
++// Offline scene observation (COOP-REMAINING 7): the same readiness, encounter, trial and chest
++// receipt gates as the online pass, and the same scene_before/scene_primed baseline, so the
++// online/offline edges lose nothing. Rises only accumulate in scene_catchup; nothing is learned,
++// sent, applied or recorded until tables() runs online again.
++static void offline_scenes(uint64_t now, bool progress, bool file_hold) {
++    SstLocal l = sst_game_read_local(&SST_LAYOUT_SSHD_100, 0);
++    uint64_t fm = r64(FILE_MGR), pl = r64(PLAYER);
++    if (!l.valid || !l.pose.max_health || !ptr(fm, 52488) || !ptr(pl, 0x470) ||
++        r16(pl + 0x10) != 0xc8 || r8(pl + 0x12) != 1 || now < paused_until || file_hold) {
++        scene_primed = false; return;
++    }
++    bool event = event_active(), trial = sst_world_trial_stage(l.scene.stage), raw_boss = false;
++    if (trial) { actor_count = chest_count = 0; boss_latch = false; }
++    else raw_boss = find_actors(pl, l.scene.room) || sst_world_boss_stage(l.scene.stage);
++    if (!trial) protect_chest_flags();
++    bool boss = raw_boss || boss_latch;
++    if (raw_boss) boss_latch = true;
++    else if (!event && safe_action(l.pose.action)) boss_latch = false;
++    uint32_t load = r32(pl + 8);
++    if (load != loaded_player || !sst_world_same_area(&loaded_scene, &l.scene)) {
++        if (sst_world_scene_reprime(&loaded_scene, loaded_player, &l.scene, load)) scene_primed = false;
++        loaded_player = load; loaded_scene = l.scene;
++    }
++    if (!progress) return; // as online: no sampling while progress sharing is off
++    uint64_t sm = r64(SCENE_MGR);
++    if (!ptr(sm, 0x50)) { scene_primed = false; return; }
++    unsigned si = r16(sm + 0x4a); uint64_t sr = r64(sm + 8);
++    if (si >= 26 || !ptr(sr, 16)) { scene_primed = false; return; }
++    if (si != scene_primed_table) scene_primed = false;
++    uint16_t owned[26][8];
++    for (unsigned t = 0; t < 26; t++) for (unsigned w = 0; w < 8; w++)
++        owned[t][w] = r16(fm + 0x1a74 + t * 16 + w * 2) | (t == si ? r16(sr + w * 2) : 0);
++    unsigned n = sst_scene_catchup_observe(&scene_catchup, scene_before, scene_primed, owned, boss || trial);
++    if (n && ENV("SST_TRACE")) LOG("[sst-scenes] queued %u offline scene changes\n", n);
++    scene_primed = true; scene_primed_table = si;
++}
+ // Per-save-file proof must not outlive the file it was observed in. The native title screen is the
+ // verified boundary between files; FileMgr may still hold the previous file there, so observation
+ // stays off until a ready non-title player exists again. Returns true while observation is held.
+@@ -2521,7 +2575,7 @@ static void file_epoch_reset(void) {
+     held_songs = 0; held_sword_tier = 0;
+     memset(deferred_shop_counts, 0, sizeof deferred_shop_counts); deferred_shop_flags = 0;
+     deferred_pouch_flags = 0;
+-    backed_up = false; scene_primed = false;
++    backed_up = false; scene_primed = false; sst_scene_catchup_reset(&scene_catchup);
+     loaded_player = 0; memset(&loaded_scene, 0, sizeof loaded_scene);
+ }
+ static bool file_epoch_tick(void) {
+@@ -2631,8 +2685,9 @@ void sst_world_game_tick(Cpu *c) {
+         prop_tick((SstLocal){0}, 0, false, false);
+         pickup_tick(c,(SstLocal){0},0,false);
+         sst_world_rewards_set((SstRewardStatus){.pause = SST_REWARDS_OFFLINE});
+-        recovery = 0; scene_primed = false; memset(&enemy_inbox, 0, sizeof enemy_inbox);
++        recovery = 0; memset(&enemy_inbox, 0, sizeof enemy_inbox);
+         recovery_load_action = SST_RECOVER_NONE;
++        offline_scenes(now, progress, file_hold); // keeps scene_primed only while observing
+         motion_clear(); sst_net_poll_motion(NULL, NULL); goto done;
+     }
+     SstLocal l = sst_game_read_local(&SST_LAYOUT_SSHD_100, 0);
+@@ -2762,6 +2817,7 @@ RT_ON_RESET(sst_world_bridge_reset) {
+     memset(&scene_history,0,sizeof scene_history);history_loaded=history_disabled=history_announce_pending=false;
+     history_path[0]=0;history_retry_at=0;
+     memset(&world, 0, sizeof world); memset(&enemies, 0, sizeof enemies);
++    sst_scene_catchup_reset(&scene_catchup);
+     memset(&enemy_inbox, 0, sizeof enemy_inbox);
+     motion_clear();
+     anim_clear(); memset(&anim_stats, 0, sizeof anim_stats); anim_layout_logged = false;
+diff --git a/runtime/ui/multiplayer_tab.mm b/runtime/ui/multiplayer_tab.mm
+index d19ef02..9b5f0f0 100644
+--- a/runtime/ui/multiplayer_tab.mm
++++ b/runtime/ui/multiplayer_tab.mm
+@@ -243,7 +243,8 @@ bool sst_notice_frame(bool menu_closed) {
+     }
+     bool enabled = notices_enabled();
+     SstLocal local = g_start_screen ? SstLocal{} : sst_game_local();
+-    in.drawable = enabled && menu_closed && local.valid && local.pose.max_health;
++    in.in_game = local.valid && local.pose.max_health;  // roster news off-game is dropped, not deferred
++    in.drawable = enabled && menu_closed && in.in_game;
+     uint64_t now = sst_now_ms();
+     sst_notice_observe(&g_notice, &in, now);
+     SstNotice shown[SST_NOTICE_MAX];
+-- 
+2.43.0
+

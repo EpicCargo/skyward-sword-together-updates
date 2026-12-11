@@ -137,7 +137,74 @@ static void check_file_epoch(void) {
     b=a; memcpy(b.stage,"D101",5); assert(sst_world_scene_reprime(&a,7,&b,7));
     SstScene none={0}; assert(sst_world_scene_reprime(&none,0,&a,7)); // first sample
 }
+// Offline scene catch-up (COOP-REMAINING 7): drives the helper the way the bridge does.
+static unsigned catchup_sent[16], catchup_count;
+static void catchup_send(unsigned bit, void *u) { (void)u; assert(catchup_count < 16); catchup_sent[catchup_count++] = bit; }
+static void set_bit(uint16_t t[26][8], unsigned id) { t[id / 128][(id % 128) / 16] |= (uint16_t)(1u << (id % 16)); }
+static void clear_bit(uint16_t t[26][8], unsigned id) { t[id / 128][(id % 128) / 16] &= (uint16_t)~(1u << (id % 16)); }
+static unsigned allowed_scene(unsigned from) {
+    while (from < SST_WORLD_BITS && !sst_world_flag_allowed(SST_WORLD_SCENE, from)) from++;
+    assert(from < SST_WORLD_BITS); return from;
+}
+static void check_scene_catchup(void) {
+    // Shared rise filter: only primed, non-encounter rises.
+    assert(sst_world_scene_rose(0x0001, 0x0003, true, false) == 0x0002);
+    assert(!sst_world_scene_rose(0x0001, 0x0003, false, false));
+    assert(!sst_world_scene_rose(0x0001, 0x0003, true, true));
+    assert(!sst_world_scene_rose(0x0003, 0x0001, true, false)); // clears never travel
+    static SstWorld w; static SstSceneCatchup c; static uint16_t base[26][8], now[26][8];
+    memset(&w, 0, sizeof w); sst_scene_catchup_reset(&c);
+    unsigned saved = allowed_scene(5), gate = allowed_scene(saved + 1), boss = allowed_scene(3 * 128),
+        receipt = allowed_scene(boss + 1), reloaded = allowed_scene(receipt + 1), later = allowed_scene(7 * 128);
+    // Solo play before the first connection is never queued, even across primed samples.
+    set_bit(now, saved);
+    assert(!sst_scene_catchup_observe(&c, base, false, (const uint16_t (*)[8])now, false));
+    set_bit(now, gate);
+    assert(!sst_scene_catchup_observe(&c, base, true, (const uint16_t (*)[8])now, false));
+    assert(!sst_scene_catchup_pending(&c));
+    // Online pass arms the epoch; going offline keeps the same primed baseline.
+    sst_scene_catchup_arm(&c); clear_bit(now, gate); memcpy(base, now, sizeof base);
+    // First unprimed sample (e.g. after a stage load) only primes: saved state is never queued.
+    assert(!sst_scene_catchup_observe(&c, base, false, (const uint16_t (*)[8])now, false));
+    set_bit(now, gate);
+    assert(sst_scene_catchup_observe(&c, base, true, (const uint16_t (*)[8])now, false) == 1);
+    assert(!sst_scene_catchup_observe(&c, base, true, (const uint16_t (*)[8])now, false)); // once only
+    // A boss-room bit rising during an encounter is absorbed and never appears later.
+    set_bit(now, boss);
+    assert(!sst_scene_catchup_observe(&c, base, true, (const uint16_t (*)[8])now, true));
+    assert(!sst_scene_catchup_observe(&c, base, true, (const uint16_t (*)[8])now, false));
+    // A chest receipt rises outside an encounter, but its live chest protects it before flush.
+    set_bit(now, receipt); set_bit(now, reloaded);
+    assert(sst_scene_catchup_observe(&c, base, true, (const uint16_t (*)[8])now, false) == 2);
+    sst_world_protect_scene(&w, receipt);
+    // A baseline reset (stage change, loading) keeps the queue.
+    assert(!sst_scene_catchup_observe(&c, base, false, (const uint16_t (*)[8])now, false));
+    assert(sst_scene_catchup_pending(&c));
+    // Reloading without saving cleared one switch before reconnect: it is dropped.
+    clear_bit(now, reloaded);
+    catchup_count = 0;
+    assert(sst_scene_catchup_flush(&c, &w, (const uint16_t (*)[8])now, catchup_send, NULL) == 1);
+    assert(catchup_count == 1 && catchup_sent[0] == gate && sst_world_pending(&w, SST_WORLD_SCENE, gate) == false);
+    assert(w.known[SST_WORLD_SCENE][gate / 8] & (1u << (gate % 8)));
+    assert(!(w.known[SST_WORLD_SCENE][saved / 8] & (1u << (saved % 8))));
+    assert(!(w.known[SST_WORLD_SCENE][boss / 8] & (1u << (boss % 8))));
+    assert(!sst_scene_catchup_pending(&c));
+    assert(!sst_scene_catchup_flush(&c, &w, (const uint16_t (*)[8])now, catchup_send, NULL));
+    // Already-known team progress is not re-queued as a new announcement.
+    clear_bit(now, gate); memcpy(base, now, sizeof base); set_bit(now, gate);
+    sst_scene_catchup_observe(&c, base, true, (const uint16_t (*)[8])now, false);
+    assert(!sst_scene_catchup_flush(&c, &w, (const uint16_t (*)[8])now, catchup_send, NULL) && catchup_count == 1);
+    // Title-screen file switch: queue and arming are cleared; file B is not sent A's offline work.
+    set_bit(now, later);
+    assert(sst_scene_catchup_observe(&c, base, true, (const uint16_t (*)[8])now, false) == 1);
+    sst_scene_catchup_reset(&c);
+    assert(!sst_scene_catchup_pending(&c) && !c.armed);
+    clear_bit(now, later); memcpy(base, now, sizeof base); set_bit(now, later);
+    assert(!sst_scene_catchup_observe(&c, base, true, (const uint16_t (*)[8])now, false));
+    assert(!sst_scene_catchup_flush(&c, &w, (const uint16_t (*)[8])now, catchup_send, NULL));
+}
 int main(void) {
+    check_scene_catchup();
     check_file_epoch();
     check_story_policy_truthful();
     check_inbox();

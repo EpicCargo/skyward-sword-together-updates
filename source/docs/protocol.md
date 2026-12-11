@@ -36,7 +36,7 @@ When the relay forwards a frame from a client it inserts the sender's `u16 playe
 | 0x09 | UDP_READY | c→s | `u32 acknowledged_probe`, or zero to fall back | private; host verifies recent probe |
 | 0x0a | UDP_SCENE | c→s / s→c | request: `u32 local_cookie`; reply: `u16 source_id, u32 local_cookie, u32 host_scene_epoch` | reliable scene barrier; reply broadcast |
 | 0x10 | SCENE | c→s→c | `str stage`, `u8 room`, `u8 layer`, `u8 entrance` | room (everyone, for map markers) |
-| 0x11 | POSE | c→s→c | see below | room, same stage only, droppable |
+| 0x11 | POSE | c→s→c | see below | room, same stage/room/layer (WORLD_REQUEST and join replay fresh poses from any area), droppable |
 | 0x20 | FLAG | c→s→c | `u8 kind`, `u16 index`, `u8 value` | team, cached |
 | 0x21 | WORLD_REQUEST | c→s | empty, or nonzero `u32 request_token` | host replays the team cache; tagged requests end with WORLD_DONE |
 | 0x22 | RESYNC | c→s→c | none | teammates announce fresh admitted progress and enemy health; forwarded body is sender ID |
@@ -95,7 +95,7 @@ with a quarter-second burst. Missing probe replies halve the client's budget (fl
 successful probes grow it by 500 B/s. The host adapts its recipient budget from reliable feedback.
 The client retains at most one pose and 256 enemy samples, coalesces by actor and gives the pose
 priority, limits poses to 10 Hz at the lowest budgets and rotates the enemy send order so later
-actors are not starved. Fresh unsent updates remain in the fixed queue until budget is available; each actor retains only its latest sample, and samples expire after 500 ms without observation. Age comparison tolerates a producer timestamp just newer than the network poll and 32-bit clock wrap. The cursor advances after successful sends, independently of producer timing and empty network polls. Excess distinct actors beyond the bridge limit drop instead of accumulating or spilling into TCP. The host processes
+actors are not starved. Fresh unsent updates remain in the fixed queue until budget is available; each actor retains only its latest sample, and samples expire after 500 ms without observation. Age comparison tolerates a producer timestamp just newer than the network poll and 32-bit clock wrap. The cursor advances after successful sends, independently of producer timing and empty network polls. Excess distinct actors beyond the bridge limit drop instead of accumulating or spilling into TCP. While UDP stays active but the budget cannot fit MOTION above the pose reserve (always the case at the 1.5 kB/s floor), the client and the host (per recipient) send at most one MOTION per 100 ms over TCP, rotating through actors, so the elected owner keeps its incumbency and followers keep receiving corrections. The host processes
 at most 64 datagrams per poll. This is a conservative initial pacing mechanism; broader internet
 congestion/quality tuning is still pending. UDP adds no NAT traversal, relay service or host migration.
 

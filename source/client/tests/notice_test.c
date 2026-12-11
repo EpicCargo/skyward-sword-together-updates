@@ -10,14 +10,14 @@ static int failures, checks;
 #define CHECK(c) do { checks++; if (!(c)) { failures++; fprintf(stderr, "  FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
 #define RUN(fn) do { int before = failures; fn(); fprintf(stderr, "[ %s ] %s\n", failures == before ? " OK " : "FAIL", #fn); } while (0)
 
-static SstNoticeSample online(uint32_t gen, int unused) { (void)unused; SstNoticeSample s = {0}; s.status = SST_ONLINE; s.generation = gen; s.roster_valid = true; s.drawable = true; return s; }
+static SstNoticeSample online(uint32_t gen, int unused) { (void)unused; SstNoticeSample s = {0}; s.status = SST_ONLINE; s.generation = gen; s.roster_valid = true; s.in_game = s.drawable = true; return s; }
 static void add_peer(SstNoticeSample *s, uint16_t id, const char *name) {
     s->peers[s->peer_count].id = id;
     snprintf(s->peers[s->peer_count].name, SST_STR, "%s", name);
     s->peer_count++;
 }
 static SstNoticeSample offline(SstStatus st, uint32_t gen, const char *why) {
-    SstNoticeSample s = {0}; s.status = st; s.generation = gen; s.roster_valid = true; s.drawable = true;
+    SstNoticeSample s = {0}; s.status = st; s.generation = gen; s.roster_valid = true; s.in_game = s.drawable = true;
     snprintf(s.why, sizeof s.why, "%s", why); return s;
 }
 static int visible(const SstNoticeState *st, uint64_t now, SstNotice *out) { return sst_notice_visible(st, now, out, SST_NOTICE_MAX); }
@@ -184,6 +184,69 @@ static void test_retry_gives_up(void) {
     CHECK(visible(&st2, 200, v) == 0);
 }
 
+// sst_net_stop keeps the last retry's error text: Disconnect while retrying shows OFFLINE with a
+// stale reason. That is not "reconnect stopped", and the next manual join is not "restored".
+static void test_disconnect_while_retrying_stale_reason(void) {
+    SstNoticeState st; sst_notice_init(&st);
+    SstNoticeSample s = online(1, 0); add_peer(&s, 2, "Zelda"); sst_notice_observe(&st, &s, 0);
+    SstNoticeSample lost = offline(SST_CONNECTING, 1, "relay closed the connection"); sst_notice_observe(&st, &lost, 100);
+    SstNoticeSample retry = offline(SST_CONNECTING, 1, "connect 127.0.0.1:7623: Connection refused");
+    for (uint64_t t = 200; t < 3000; t += 100) sst_notice_observe(&st, &retry, t);
+    CHECK(has(&st, 3000, SST_NOTICE_RECONNECTING, "relay closed the connection")); // first reason kept
+    SstNoticeSample off = offline(SST_OFFLINE, 1, "connect 127.0.0.1:7623: Connection refused");
+    sst_notice_observe(&st, &off, 3100);
+    SstNotice v[SST_NOTICE_MAX];
+    CHECK(visible(&st, 3100, v) == 0);
+    SstNoticeSample c = offline(SST_CONNECTING, 1, ""); sst_notice_observe(&st, &c, 4000);
+    SstNoticeSample again = online(2, 0); add_peer(&again, 2, "Zelda"); sst_notice_observe(&st, &again, 4100);
+    CHECK(visible(&st, 4100, v) == 0);
+    // FAILED with an empty reason still says it stopped
+    SstNoticeState st2; sst_notice_init(&st2);
+    sst_notice_observe(&st2, &s, 0); sst_notice_observe(&st2, &lost, 100);
+    SstNoticeSample fail = offline(SST_FAILED, 1, ""); sst_notice_observe(&st2, &fail, 200);
+    CHECK(visible(&st2, 200, v) == 1 && strcmp(v[0].text, "Co-op reconnect stopped.") == 0);
+}
+
+// Roster changes on the title screen / file select are dropped, not shown once gameplay starts;
+// link changes there are still deferred. The baseline keeps tracking, so later news is right.
+static void test_title_roster_dropped(void) {
+    SstNoticeState st; sst_notice_init(&st);
+    SstNoticeSample s = online(1, 0); s.in_game = s.drawable = false; sst_notice_observe(&st, &s, 0);
+    add_peer(&s, 2, "Zelda"); sst_notice_observe(&st, &s, 100);
+    CHECK(!sst_notice_pending(&st));
+    SstNoticeSample gone = online(1, 0); gone.in_game = gone.drawable = false;
+    sst_notice_observe(&st, &gone, 200); sst_notice_observe(&st, &gone, 200 + SST_NOTICE_LEAVE_SETTLE_MS);
+    CHECK(!sst_notice_pending(&st));
+    add_peer(&gone, 3, "Groose"); sst_notice_observe(&st, &gone, 1000);
+    SstNoticeSample play = gone; play.in_game = play.drawable = true; // gameplay starts 1 s later
+    sst_notice_observe(&st, &play, 2000);
+    SstNotice v[SST_NOTICE_MAX];
+    CHECK(visible(&st, 2000, v) == 0);
+    // Groose was baselined while on the title: leaving in gameplay is news
+    SstNoticeSample empty = online(1, 0);
+    sst_notice_observe(&st, &empty, 3000); sst_notice_observe(&st, &empty, 3000 + SST_NOTICE_LEAVE_SETTLE_MS);
+    CHECK(has(&st, 3000 + SST_NOTICE_LEAVE_SETTLE_MS, SST_NOTICE_PEER_LEFT, "Groose left"));
+    // a link loss on the title is still deferred (shown when gameplay starts)
+    SstNoticeState t; sst_notice_init(&t);
+    SstNoticeSample on = online(1, 0); on.in_game = on.drawable = false; sst_notice_observe(&t, &on, 0);
+    SstNoticeSample lost = offline(SST_CONNECTING, 1, "connection lost"); lost.in_game = lost.drawable = false;
+    sst_notice_observe(&t, &lost, 100);
+    lost.in_game = lost.drawable = true; sst_notice_observe(&t, &lost, 2000);
+    CHECK(has(&t, 2000, SST_NOTICE_RECONNECTING, "connection lost"));
+}
+
+// In gameplay with the menu open: a join is deferred and shown once the menu closes.
+static void test_menu_open_defers_roster(void) {
+    SstNoticeState st; sst_notice_init(&st);
+    SstNoticeSample s = online(1, 0); s.drawable = false; sst_notice_observe(&st, &s, 0);
+    add_peer(&s, 2, "Zelda"); sst_notice_observe(&st, &s, 100);
+    SstNotice v[SST_NOTICE_MAX];
+    CHECK(visible(&st, 100, v) == 0 && sst_notice_pending(&st));
+    s.drawable = true; sst_notice_observe(&st, &s, 3000);
+    CHECK(has(&st, 3000, SST_NOTICE_PEER_JOINED, "Zelda joined"));
+    CHECK(has(&st, 3000 + SST_NOTICE_SHOW_MS - 1, SST_NOTICE_PEER_JOINED, NULL)); // full 4 s from 3000
+}
+
 // Title screen / loading: nothing is drawn; the 4 s clock starts at the first drawable frame,
 // and a notice that never becomes drawable is dropped instead of appearing much later.
 static void test_not_drawable(void) {
@@ -234,6 +297,9 @@ int main(void) {
     RUN(test_user_disconnect_is_silent);
     RUN(test_lost_without_reconnect);
     RUN(test_retry_gives_up);
+    RUN(test_disconnect_while_retrying_stale_reason);
+    RUN(test_title_roster_dropped);
+    RUN(test_menu_open_defers_roster);
     RUN(test_not_drawable);
     RUN(test_bounds);
     fprintf(stderr, "%d checks, %d failures\n", checks, failures);

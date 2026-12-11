@@ -53,7 +53,7 @@ typedef struct { uint8_t type, n; uint32_t updated; uint64_t key; uint8_t body[1
 static Live udp_out[SST_ENEMIES + 1]; // one pose + the bridge's bounded actor set, never offline
 static unsigned udp_out_n;
 static unsigned udp_cursor;
-static uint64_t udp_pose_at;
+static uint64_t udp_pose_at, udp_motion_spill_at;
 static SstPlayer players[SST_MAX_PLAYERS];
 static uint32_t presence_serial;
 static bool have_scene;
@@ -106,9 +106,12 @@ static unsigned enemy_rx_n, motion_rx_n;
 // Sticky enemy-motion ownership: whoever's motion this client most recently sent or accepted
 // in its area (see SST_MOTION_INCUMBENT_MS). Guarded by mu.
 static uint16_t motion_incumbent; static uint64_t motion_incumbent_at; static SstScene motion_incumbent_scene;
-// A client that just became eligible in an area (arrival, respawn, end of a pause or cutscene) first
-// listens for SST_MOTION_JOIN_MS before electing itself, so it learns the current owner from the
-// relayed movement instead of claiming the enemies with stale positions. Alone, it owns at once.
+// A client that just became eligible in an area (arrival, respawn, or any return while the game
+// keeps calling the election) first listens for SST_MOTION_JOIN_MS before electing itself, so it
+// learns the current owner from the relayed movement instead of claiming the enemies with stale
+// positions. Alone, it owns at once. The game skips the election during a pause or cutscene, so the
+// window does not re-arm then; the network thread keeps noting the incumbent's MOTION meanwhile,
+// so the returning client still defers (motion_starve_test.py).
 #define SST_MOTION_JOIN_MS 1200
 static uint64_t motion_eligible_since; static SstScene motion_eligible_scene;
 static void note_motion_incumbent(uint16_t id, const SstScene *scene, uint64_t now) {
@@ -117,6 +120,10 @@ static void note_motion_incumbent(uint16_t id, const SstScene *scene, uint64_t n
 }
 static uint64_t enemy_rx_at, motion_rx_at;
 static bool rejected_retry; // transient host rejection: end this connection, keep retrying
+// A frame could not be queued (allocation failure). Like every other socket-class failure this
+// ends the connection: a reconnect resends cached progress, and failure is never left set while
+// ONLINE (sst_notice treats that as a teardown). Guarded by mu.
+static bool send_queue_failed;
 
 // send buffer: written by any thread, drained by the network thread
 static uint8_t *sendbuf;
@@ -188,7 +195,7 @@ static bool queue_bytes(uint8_t type, const uint8_t *bytes, size_t count) {
         uint8_t *next=realloc(sendbuf,capacity);
         if(!next) {
             // Caller owns mu: never recurse through set_error or discard queued bytes.
-            failure=SST_FAIL_SOCKET;
+            failure=SST_FAIL_SOCKET; send_queue_failed=true;
             snprintf(last_error,sizeof last_error,"Network send queue allocation failed");
             sst_debug_log(SST_DBG_NET,"send queue allocation failed; existing bytes retained");
             return false;
@@ -279,11 +286,18 @@ static void udp_tick(uint64_t now) {
                 uint8_t body[132]; sst_udp_put32(body,udp_scene); memcpy(body+4,live->body,live->n);
                 sent=udp_write(live->type,body,live->n+4);
                 if (sent && live->type==T_POSE) udp_pose_at=now;
+                if (sent && live->type==T_MOTION) udp_motion_spill_at=now; // spill only when UDP carries none
             } else if (live->type==T_POSE && now-udp_pose_at>=100 && send_len<16*1024) {
                 // Budget-starved pose: fall back to TCP (at most 10/s) so peers keep a fresh avatar.
                 Buf b={0}; memcpy(b.b,live->body,live->n); b.n=live->n;
                 sent=queue_frame(live->type,&b);
                 if (sent) udp_pose_at=now;
+            } else if (live->type==T_MOTION && now-udp_motion_spill_at>=SST_UDP_MOTION_SPILL_MS && send_len<16*1024) {
+                // Budget-starved motion: one actor per interval over TCP (udp_cursor rotates), so
+                // the host keeps hearing its elected owner and followers still get corrections.
+                Buf b={0}; memcpy(b.b,live->body,live->n); b.n=live->n;
+                sent=queue_frame(live->type,&b);
+                if (sent) udp_motion_spill_at=now;
             }
             if (sent) {
                 if (live->type==T_MOTION) udp_cursor=(slot+1)%(SST_ENEMIES+1);
@@ -861,7 +875,7 @@ static void run_connection(SstSocket fd) {
     udp_sent=udp_received=udp_fallbacks=0; memset(&udp_budget,0,sizeof udp_budget);
     udp_probes_sent=udp_probes_acked=0;memset(udp_probe_acked,0,sizeof udp_probe_acked);
     enemy_rx_n=motion_rx_n=0;enemy_rx_at=motion_rx_at=0;sst_debug_enemies_clear();
-    udp_cursor=0; udp_pose_at=0;
+    udp_cursor=0; udp_pose_at=0; udp_motion_spill_at=0;
     if (cfg.use_udp) {
         struct sockaddr_storage address; SstSocklen len=sizeof address;
         if (!getpeername(fd,(void *)&address,&len)) {
@@ -872,7 +886,7 @@ static void run_connection(SstSocket fd) {
         }
     }
     ping_pending = have_rtt = false; packet_at = 0; round_trip_ms = 0;
-    rejected_retry = false;
+    rejected_retry = false; send_queue_failed = false;
     recovery_needed = false; recovery_at = 0; queue_recoveries = 0;
     forget_props(0); prop_rate_at = 0; prop_carries = prop_places = 0;
     forget_pickups(0);
@@ -908,8 +922,9 @@ static void run_connection(SstSocket fd) {
         else if (now - last_rx > 20000) { set_error(SST_FAIL_SILENT,"relay stopped answering"); break; }
 
         pthread_mutex_lock(&mu);
-        bool want_write = send_len > 0;
+        bool want_write = send_len > 0, queue_failed = send_queue_failed;
         pthread_mutex_unlock(&mu);
+        if (queue_failed) { sst_debug_log(SST_DBG_NET,"ending connection after send queue failure"); break; }
         SstPoll polls[2]={{fd,(pickup_blocked ? 0 : POLLIN) | (want_write ? POLLOUT : 0),0},{udp_sock,POLLIN,0}};
         if (sst_socket_poll(polls, 2, want_write ? 5 : 15) < 0 && errno != EINTR) {
             set_error(SST_FAIL_SOCKET,"poll: %s",strerror(errno));break;

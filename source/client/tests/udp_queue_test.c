@@ -67,7 +67,13 @@ int main(void) {
     uint64_t before_wrap=UINT32_MAX;
     udp_probe_at=udp_ack_at=before_wrap;
     udp_budget=(SstUdpBudget){.at=before_wrap,.rate=6000};
+    udp_motion_spill_at=before_wrap; // a TCP spill this interval would also empty the slot
     udp_tick(before_wrap); assert(udp_out_n==1);
+    // Starved for a whole spill interval: one MOTION leaves over TCP instead of waiting.
+    size_t queued=send_len; udp_budget=(SstUdpBudget){.at=before_wrap+SST_UDP_MOTION_SPILL_MS,.rate=1500};
+    udp_probe_at=udp_ack_at=before_wrap+SST_UDP_MOTION_SPILL_MS;
+    udp_tick(before_wrap+SST_UDP_MOTION_SPILL_MS); assert(!udp_out_n && send_len>queued);
+    queue_live(T_MOTION,&body,1);
     udp_scene_request(); assert(!udp_out_n);
     sst_socket_close(receiver); sst_socket_close(udp_sock); udp_sock=SST_INVALID_SOCKET;
     puts("UDP saturation PASS: reserved avatar, 256 actors, fresh unsent updates retained, paced round-robin fairness, stale expiry, scene reset");

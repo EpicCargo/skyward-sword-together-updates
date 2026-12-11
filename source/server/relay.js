@@ -355,8 +355,13 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
     const list = others(p);
     send(p, frame(T.WELCOME, u16(p.id), Buffer.from([list.length]),
       ...list.flatMap(o => [u16(o.id), strBuf(o.name), strBuf(o.team), strBuf(o.scene.stage), Buffer.from([o.scene.room])])));
-    for (const o of list) send(p, forwarded(T.SCENE, o,
-      Buffer.concat([strBuf(o.scene.stage), Buffer.from([o.scene.room, o.scene.layer, o.scene.entrance])])));
+    // Like sst_host.c hello(): each peer's scene, then its pose if fresh (any area), so the
+    // joiner has presence before the first streamed sample or WORLD_REQUEST snapshot.
+    for (const o of list) {
+      send(p, forwarded(T.SCENE, o,
+        Buffer.concat([strBuf(o.scene.stage), Buffer.from([o.scene.room, o.scene.layer, o.scene.entrance])])));
+      if (o.team === p.team && o.pose && nowMs() - o.poseTime < 1000) send(p, forwarded(T.POSE, o, o.pose));
+    }
     for (const o of list) send(o, frame(T.PLAYER_JOIN, u16(p.id), strBuf(p.name), strBuf(p.team)));
     return p;
   }
@@ -399,7 +404,8 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
       case T.POSE:
         if (body.length !== 36) throw new Error('invalid pose');
         p.pose = body; p.poseTime = nowMs();
-        for (const o of others(p)) if (o.scene.stage === p.scene.stage) send(o, forwarded(T.POSE, p, body));
+        // Exact stage+room+layer like sst_host.c forward(); entrance is not area identity.
+        for (const o of others(p)) if (sameArea(o.scene, p.scene)) send(o, forwarded(T.POSE, p, body));
         break;
       case T.SKEL: // optional streamed skeleton segment, opaque; same area, dropped under backpressure
         if (body.length < 7 || body.length > 510 || !p.pose) break;
@@ -474,7 +480,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
         if (body.length - r.o !== 44) throw new Error('invalid enemy movement');
         const data = r.bytes(44), profile = data.readUInt16LE(12);
         if (!regularEnemies.has(profile) || data.readUInt16LE(2) !== profile ||
-          data.readUInt16LE(0) === 0xffff || !/^[DF][A-Za-z0-9_]{1,6}$/.test(area.stage) ||
+          data.readUInt16LE(0) === 0xffff || !/^[DF][A-Za-z0-9_]{0,6}$/.test(area.stage) ||
           ['F403', 'F406'].includes(area.stage) || !sameArea(p.scene, area) || !motionEligible(p)) break;
         let valid = true;
         for (const offset of [14, 18, 22, 32, 36, 40]) {

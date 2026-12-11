@@ -170,6 +170,42 @@ void sst_world_announce(const SstWorld *w) {
         for (unsigned b = 0; b < SST_WORLD_BITS; b++)
             if (w->known[k][b / 8] & (1u << (b % 8))) sst_net_send_flag(k, b, 1);
 }
+uint16_t sst_world_scene_rose(uint16_t before, uint16_t now, bool primed, bool encounter) {
+    return primed && !encounter ? (uint16_t)(now & ~before) : 0;
+}
+void sst_scene_catchup_reset(SstSceneCatchup *c) { memset(c, 0, sizeof *c); }
+void sst_scene_catchup_arm(SstSceneCatchup *c) { c->armed = true; }
+bool sst_scene_catchup_pending(const SstSceneCatchup *c) {
+    for (unsigned i = 0; i < SST_WORLD_BYTES; i++) if (c->rose[i]) return true;
+    return false;
+}
+unsigned sst_scene_catchup_observe(SstSceneCatchup *c, uint16_t base[26][8], bool primed,
+                                   const uint16_t now[26][8], bool encounter) {
+    unsigned queued = 0;
+    for (unsigned t = 0; t < 26; t++) for (unsigned w = 0; w < 8; w++) {
+        uint16_t rose = c->armed ? sst_world_scene_rose(base[t][w], now[t][w], primed, encounter) : 0;
+        for (unsigned bit = 0; bit < 16; bit++) {
+            unsigned id = t * 128 + w * 16 + bit; uint8_t mask = (uint8_t)(1u << (id % 8));
+            if (!(rose & (1u << bit)) || (c->rose[id / 8] & mask)) continue;
+            c->rose[id / 8] |= mask; queued++;
+        }
+        base[t][w] = now[t][w]; // encounter rises are absorbed, exactly like the live pass
+    }
+    return queued;
+}
+unsigned sst_scene_catchup_flush(SstSceneCatchup *c, SstWorld *w, const uint16_t now[26][8],
+                                 SstSceneCatchupSend send, void *user) {
+    unsigned sent = 0;
+    for (unsigned id = 0; id < SST_WORLD_BITS; id++) {
+        uint8_t mask = (uint8_t)(1u << (id % 8));
+        if (!(c->rose[id / 8] & mask)) continue;
+        c->rose[id / 8] &= (uint8_t)~mask;
+        // A reload without saving can drop an offline switch; only still-owned bits travel.
+        if (!(now[id / 128][(id % 128) / 16] & (1u << (id % 16)))) continue;
+        if (sst_world_learn(w, SST_WORLD_SCENE, id)) { if (send) send(id, user); sent++; }
+    }
+    return sent;
+}
 
 void sst_enemies_begin(SstEnemies *s, const SstScene *scene, uint32_t load) {
     if (!sst_world_same_area(scene, &s->scene) || s->load != load) {

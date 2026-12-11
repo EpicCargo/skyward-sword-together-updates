@@ -31,6 +31,10 @@ typedef enum {
 typedef struct { uint16_t id; char name[SST_STR]; } SstNoticePeer;
 
 // One frame's view of the link. Fill status/failure/why from one sst_net_diag() snapshot.
+// Roster changes (joined/left) seen while !in_game are dropped, not deferred: a join on the title
+// screen is stale by the time gameplay starts. Link notices are deferred until drawable, and a
+// notice deferred for SST_NOTICE_UNSHOWN_MS is dropped. While in_game with the menu open, roster
+// notices are deferred like link notices.
 typedef struct {
     SstStatus status;
     SstNetFailure failure;    // != NONE while ONLINE: the connection is being torn down
@@ -39,7 +43,8 @@ typedef struct {
     bool roster_valid;        // false: the generation moved while sampling; skip the roster diff
     int peer_count;
     SstNoticePeer peers[SST_MAX_PLAYERS];
-    bool drawable;            // in gameplay (not title/file select/loading) and the menu is closed
+    bool in_game;             // gameplay is running (not title/file select/loading); menu state ignored
+    bool drawable;            // in_game, notices enabled and the menu is closed
 } SstNoticeSample;
 
 typedef struct {
@@ -50,7 +55,7 @@ typedef struct {
 } SstNotice;
 
 typedef struct {
-    bool started, drawable;
+    bool started, drawable, in_game;
     SstStatus status;
     uint32_t generation;
     bool lost;                // a loss was announced; the next handshake says "reconnected"

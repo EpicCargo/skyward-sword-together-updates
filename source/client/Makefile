@@ -176,6 +176,7 @@ $(B)/scene_history_test: tests/scene_history_test.c $(LIB) $(HDR) | $(B)
 test: $(B)/prop_roster_test $(B)/origin_test $(B)/geometry_only_test $(B)/phase_admission_test $(B)/remote_frame_test $(B)/drawn_context_test $(B)/dev_tools_test $(B)/teleport_test $(B)/destinations_test $(B)/sword_state_test $(B)/carry_reader_test $(B)/carry_context_test $(B)/carry_cohort_test $(B)/carry_transport_test $(B)/carry_playout_test $(B)/render_local_test $(B)/pose_cadence_test $(B)/hand_offset_test $(B)/motion_queue_test $(B)/session_lifecycle_test $(B)/census_test $(B)/pickup_state_test $(B)/pickup_net_test $(B)/pickup_host_test $(B)/prop_state_test $(B)/prop_net_test $(B)/prop_host_test $(B)/prop_capacity_test $(B)/prop_lifecycle_test $(B)/prop_contention_test $(B)/prop_event_net_test $(B)/prop_event_host_test $(B)/scene_history_test $(B)/defeat_test $(B)/stream_test $(B)/spawn_test $(B)/unit $(B)/overlay_test $(B)/net_e2e $(B)/two_player_sim $(B)/host_fixture $(B)/remote_test $(B)/four_player $(B)/avatar_test $(B)/animation_test $(B)/world_test $(B)/motion_test $(B)/chest_test $(B)/diagnostics_test $(B)/rejoin_test $(B)/network_check $(B)/queue_fixture $(B)/udp_fixture $(B)/udp_queue_test
 	./$(B)/presence_frame_test
 	./$(B)/notice_test
+	./$(B)/notice_net_test
 	./$(B)/scene_incarnation_test
 	./$(B)/scene_reload_test
 	./$(B)/prop_defeat_test
@@ -260,6 +261,7 @@ test: $(B)/prop_roster_test $(B)/origin_test $(B)/geometry_only_test $(B)/phase_
 	python3 tests/room_alias_test.py
 	python3 tests/udp_wire_test.py
 	python3 tests/udp_client_test.py
+	python3 tests/motion_starve_test.py
 	python3 tests/udp_fallback_test.py
 	python3 tests/udp_checker_test.py
 	python3 tests/udp_e2e.py
@@ -418,3 +420,9 @@ test: $(B)/notice_test
 
 $(B)/notice_test: tests/notice_test.c src/sst_notice.c $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ tests/notice_test.c src/sst_notice.c
+
+# Notices end to end: real host + real auto-reconnecting client + scripted fake relay (POSIX only).
+test: $(B)/notice_net_test
+
+$(B)/notice_net_test: tests/notice_net_test.c src/sst_notice.c $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ tests/notice_net_test.c src/sst_notice.c $(LIB) $(LDLIBS)

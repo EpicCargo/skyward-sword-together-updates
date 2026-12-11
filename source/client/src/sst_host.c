@@ -48,6 +48,7 @@ typedef struct {
     bool pickup_seen;
     SstPickup pickup_last;
     uint64_t motion_accepted_at; // last relayed enemy MOTION: makes this peer the sticky incumbent
+    uint64_t motion_spill_at, motion_spill_key; // budget-starved MOTION sent to this peer over TCP
 } Peer;
 typedef struct {
     uint8_t session[16];
@@ -153,6 +154,18 @@ static bool udp_send(Host *h, Peer *to, unsigned type, const uint8_t *body, size
     return sst_socket_sendto(h->udp,out,len,(void *)&to->udp_address,sizeof to->udp_address)==(ptrdiff_t)len;
 }
 static bool forward_reliable; // set while forwarding a frame that arrived over TCP
+// A starved UDP budget spills at most one MOTION per SST_UDP_MOTION_SPILL_MS to TCP. An owner
+// sends all actors in one burst, so take the next higher actor key each time (wrapping after
+// two intervals) instead of always the first of the burst.
+static bool motion_spill(Peer *to, const uint8_t *body, size_t n, uint64_t now) {
+    size_t off = 1 + (size_t)body[0] + 2;
+    if (!n || off + 8 > n || now < to->motion_spill_at) return false;
+    uint64_t key = rd32(body + off) | (uint64_t)rd32(body + off + 4) << 32, since = now - to->motion_spill_at;
+    if (since < SST_UDP_MOTION_SPILL_MS || (key <= to->motion_spill_key && since < 2 * SST_UDP_MOTION_SPILL_MS))
+        return false;
+    to->motion_spill_at = now; to->motion_spill_key = key;
+    return true;
+}
 static void forward(Host *h, Peer *from, unsigned type, const uint8_t *body, size_t n) {
     Packet b = {0};
     u16(&b, from->id);
@@ -177,11 +190,13 @@ static void forward(Host *h, Peer *from, unsigned type, const uint8_t *body, siz
             sst_udp_put32(live+2,from->udp_scene); sst_udp_put32(live+6,to->udp_scene);
             memcpy(live+10,body,n);
             if (type==MOTION ? sst_udp_spend_reserve(&to->udp_budget,sst_now_ms(),SST_UDP_HEADER+10+n,SST_UDP_POSE_RESERVE)
-                             : sst_udp_spend(&to->udp_budget,sst_now_ms(),SST_UDP_HEADER+10+n))
-                udp_send(h,to,type,live,10+n);
+                             : sst_udp_spend(&to->udp_budget,sst_now_ms(),SST_UDP_HEADER+10+n)) {
+                if (udp_send(h,to,type,live,10+n) && type==MOTION) to->motion_spill_at=sst_now_ms(); // UDP still carries some
+            }
             else if (type==POSE && to->tx_n < TX_MAX / 4)
                 packet(to, type, &b); // a starved UDP budget must not freeze avatars or owner election
-            // Enemy motion is replaceable: its rate limiting never spills into TCP.
+            else if (type==MOTION && to->tx_n < TX_MAX / 4 && motion_spill(to, body, n, sst_now_ms()))
+                packet(to, type, &b); // nor silence the elected owner: a bounded, rotating trickle
         } else packet(to, type, &b);
     }
 }

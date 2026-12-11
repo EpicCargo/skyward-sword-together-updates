@@ -55,6 +55,31 @@ bool sst_world_pending(const SstWorld *w, unsigned kind, unsigned bit);
 void sst_world_applied(SstWorld *w, unsigned kind, unsigned bit);
 void sst_world_announce(const SstWorld *w);
 
+// Scene-switch rise filter shared by live and offline sampling: only rises against a primed
+// baseline count, and nothing rises during a boss/miniboss encounter or Silent Realm trial.
+uint16_t sst_world_scene_rose(uint16_t before, uint16_t now, bool primed, bool encounter);
+// Offline scene catch-up. While disconnected the bridge keeps sampling the merged saved|live
+// scene tables with the live gates (readiness, encounter, receipt protection) and accumulates
+// rises here instead of sending them. Only armed (online at least once in this save-file epoch)
+// trackers accumulate, so solo play before the first connection and saved tables are never sent.
+// The next online, non-encounter tables() pass flushes the queue through sst_world_learn.
+typedef struct {
+    uint8_t rose[SST_WORLD_BYTES];
+    bool armed;
+} SstSceneCatchup;
+void sst_scene_catchup_reset(SstSceneCatchup *c); // save-file epoch edge and runtime reset
+void sst_scene_catchup_arm(SstSceneCatchup *c);   // an online tables() pass ran in this epoch
+bool sst_scene_catchup_pending(const SstSceneCatchup *c);
+// One offline sample. `base` is the caller's live baseline (updated in place, exactly as the
+// live pass would); returns the number of newly queued bits.
+unsigned sst_scene_catchup_observe(SstSceneCatchup *c, uint16_t base[26][8], bool primed,
+                                   const uint16_t now[26][8], bool encounter);
+// Online flush: queued bits still owned in `now` and admitted by sst_world_learn (policy,
+// receipt protection, not already known) are passed to send(). Empties the queue.
+typedef void (*SstSceneCatchupSend)(unsigned bit, void *user);
+unsigned sst_scene_catchup_flush(SstSceneCatchup *c, SstWorld *w, const uint16_t now[26][8],
+                                 SstSceneCatchupSend send, void *user);
+
 #define SST_ENEMIES 256
 typedef struct {
     bool used, seen, provisional, defeat_clear;

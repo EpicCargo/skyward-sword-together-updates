@@ -26,7 +26,7 @@ implementation.
 | --- | --- |
 | Story progress | Reviewed logical boolean IDs from [story-sync-policy.tsv](story-sync-policy.tsv). The actual HD definition must also be one bit. Native setters mark the game's manager dirty. Unknown flags, counters, temporary event states and identified boss flags are excluded. |
 | Permanent equipment | Selected sword, traversal, tool, tablet and other equipment ownership bits. Runtime rejects counter definitions. Pouch objects, bottles, consumables, currency, ammo, materials and health rewards require transactions rather than ownership-bit sharing. |
-| Scene switches | Permanent scene-table bits that **rise while connected outside boss encounters**. Loaded and saved copies are merged after entering the target scene table. Container receipt switches are excluded and delivered through reward transactions. Pre-existing scene tables are not bulk-announced because they can include boss flags. Temporary and zone tables stay local. |
+| Scene switches | Permanent scene-table bits that **rise outside boss encounters while connected, or while disconnected after this save file was online** (see Offline scene catch-up). Loaded and saved copies are merged after entering the target scene table. Container receipt switches are excluded and delivered through reward transactions. Pre-existing scene tables are not bulk-announced because they can include boss flags. Temporary and zone tables stay local. |
 | Supported chests/wardrobes | Rupees, materials (IDs 161–176), small keys, heart pieces (94), dungeon maps (50) and boss keys. A completed native TBox or permanent scene receipt plus container metadata identifies the reward. Receivers call native counters or dungeon ownership setters, set applicable first-collection ownership and record their own receipt in the same guest-thread operation. Opened chests never grant twice. |
 | Beedle Life Medal and heart piece | Exact story receipt/item pairs814/114 and813/94. Native inventory delivery preserves personal currency. Incoming purchases wait inside F002r; returning rebuilds sold-out stock. Completed saved/live receipt repair never grants again. |
 | Pouch expansion containers | Item 113 increases native capacity once per personal receipt, including with a full pouch. Personal upgrades are preserved; the larger intact saved/live capacity and completed receipts repair missing capacity/ownership. Receipt replay cannot add slots repeatedly; the practical limit is eight total slots. The original Goddess expansion chest (672) recovers from saves. Shop pouch purchases share ordered receipts in protocol32. |
@@ -54,6 +54,64 @@ the rest of the dungeon. Regular-enemy synchronization also filters actors to th
 scene changes observed during these encounters do not enter the shared cache. Each player completes
 their own bosses. Recovery also waits for the event manager to leave a cutscene/dialogue and Link to
 return to a normal idle/walking action. Native map/inventory execution and drawing controls also pause application and recovery, even when Link reports an idle action. The encounter and event state travel in pose safety bits.
+
+## Offline scene catch-up
+
+While the connection is down, the bridge keeps sampling the merged saved|live scene tables with
+the online gates: gameplay readiness, the title-screen file hold, the boss/miniboss and Silent
+Realm encounter checks (including the boss latch) and live chest-receipt protection. It uses the
+same baseline (`scene_before`/`scene_primed`) as the online pass, so nothing is lost at the
+disconnect or reconnect edge. Rises are not learned or sent offline; they accumulate in a bitset
+(`SstSceneCatchup`, `client/src/sst_world.c`). Rises during an encounter are absorbed into the
+baseline exactly as online, so boss-room bits never queue.
+
+The first online, non-encounter `tables()` pass flushes the queue. Each bit must still be set in
+the loaded save (a reload without saving drops it) and pass `sst_world_learn` (policy, receipt
+protection, not already known); it is then sent and, for the loaded table, recorded in scene
+history, like a live rise. The queue only accumulates after an online pass in the current
+save-file epoch. Solo play before the first connection and pre-existing saved tables are never
+sent. The title-screen epoch edge and runtime reset clear the queue and the arming. Scope: one
+process. Switches set while the game was closed are not recovered. Changes made with progress
+sharing off are not sampled offline, which matches the online behavior. The queue goes to the
+next session joined, even if that is a different room.
+
+## Late joiner story application (audit 2026-12-11)
+
+A fresh save joining a late-game host receives every shared story ID from
+[story-sync-policy.tsv](story-sync-policy.tsv) in the host's reply. Incoming flags queue as pending
+even during boss fights, events, trials or the title hold (`sst_world_receive`). They are applied
+in `logical_flags` only on a tick where `progress && !boss && !trial && !event && !paused &&
+safe_action(action)`. That gate is sampled once per tick, so on the first such tick every pending ID
+lands in ID order through the native StoryflagManager setter, after the one-time pre-sync
+`backup()`. Only these per-ID gates exist:
+
+- 120 waits for the full personal key-piece counter.
+- 22 waits for personal Hylia completion (item 180) and Stone of Trials ownership (story 209).
+- The `reserved-reward` IDs travel only with their personal reward transactions.
+
+Boss completion flags are not in the policy. There is no event-flow data in this repository, so
+nothing here shows that a particular early ID softlocks a sequence. No deferral or rate limit was
+added. ID order is not story order, so spreading application over ticks would only lengthen the
+partially applied state; it would not change which flags land. If a live check below fails, the
+fix is a per-ID prerequisite gate like 120/22, or a policy change to `local`.
+
+Live checks. Host: a late-game save. Joiner: a fresh file. Run with `SST_TRACE=1` and look for
+`[sst-world] applied kind=0 id=N`.
+
+1. **Skyloft intro, before the Loftwing.** Join while the joiner is free to walk in Link's room or
+   on Skyloft before the Wing Ceremony. Watch 23/25/27/28/29/204 apply. Pass: the joiner can still
+   reach and finish the ceremony or skip it coherently. The Loftwing is callable from a ledge, and
+   no event repeats or hangs.
+2. **First Sealed Grounds descent.** Joiner on the first visit to the Sealed Grounds or Behind the
+   Temple, after landing in Faron. Watch 130/137/140/141/484/492. Pass: Impa and Groose events
+   either play once or are skipped, Faron statue selection works, and travel continues.
+3. **Skyview before the joiner's boss.** The joiner is inside Skyview before Ghirahim and receives
+   52/69 early. Pass: the joiner's own boss fight and post-boss sequence (Skyview Spring, return
+   to Faron) complete without a hang, and they can leave Faron. Note whether the Machi/Kikwi Elder
+   scene still plays.
+4. **Sky Keep gate.** 22 must not apply until the joiner owns item 180 and story 209 (existing gate).
+5. **Reload safety.** Save and reload after the burst. Pass: the same IDs remain set and no applied
+   line repeats for them.
 
 ## Previously admitted scene history
 

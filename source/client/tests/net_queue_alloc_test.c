@@ -22,6 +22,8 @@ int main(void) {
     assert(sendbuf==before && send_cap==8 && send_len==8);
     for(unsigned i=0;i<8;i++)assert(sendbuf[i]==0x5a);
     assert(failure==SST_FAIL_SOCKET && strstr(last_error,"allocation failed"));
+    assert(send_queue_failed); // the network thread ends this connection instead of staying ONLINE
+    send_queue_failed=false;
     fail_allocation=false;assert(queue_frame(T_PICKUP,&body));assert(send_len==17);
     assert(sendbuf[12]==T_PICKUP && !memcmp(sendbuf+13,body.b,4));
     for(unsigned i=0;i<8;i++)assert(sendbuf[i]==0x5a);

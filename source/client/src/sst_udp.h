@@ -75,3 +75,8 @@ static inline bool sst_udp_spend_reserve(SstUdpBudget *b, uint64_t now, size_t b
     b->credit-=(unsigned)bytes; return true;
 }
 #define SST_UDP_POSE_RESERVE 400u
+// The budget floor (1500 B/s, credit cap 375) is below the reserve plus one MOTION datagram, so a
+// lossy path can starve MOTION while poses keep UDP active. Then at most one MOTION per interval
+// (per sender, and per receiver on the host) spills to TCP, rotating through actors: owner
+// election needs some MOTION within SST_MOTION_INCUMBENT_MS, and followers need corrections.
+#define SST_UDP_MOTION_SPILL_MS 100u

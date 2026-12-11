@@ -15,9 +15,9 @@ const { spawn } = require('child_process');
 const { createRelay, PROTO, frame, strBuf } = require(process.env.SST_RELAY_JS ? path.resolve(process.env.SST_RELAY_JS) : path.join(__dirname, '../../server/relay.js'));
 
 const HELLO = 0x01, WELCOME = 0x02, LEAVE = 0x04, ERROR = 0x05, PING = 0x06, PONG = 0x07, SCENE = 0x10, POSE = 0x11,
-  SKEL = 0x12, RESYNC = 0x22, PROP = 0x32, PROPS_ALL = 0x34, ANIM = 0x35, PROP_EVENT = 0x36;
+  SKEL = 0x12, RESYNC = 0x22, ENEMY = 0x30, MOTION = 0x31, PROP = 0x32, PROPS_ALL = 0x34, ANIM = 0x35, PROP_EVENT = 0x36;
 const COMPARED = new Set([ERROR, SKEL, PROP, PROPS_ALL, ANIM, PROP_EVENT]);
-const FORWARDED = new Set([SKEL, PROP, PROPS_ALL, ANIM, PROP_EVENT]);
+const FORWARDED = new Set([POSE, SKEL, ENEMY, MOTION, PROP, PROPS_ALL, ANIM, PROP_EVENT]);
 const ROOM = 'room', TEAM = 'team';
 const fixture = process.argv[2] ? path.resolve(process.argv[2]) : path.join(__dirname, '../build/host_fixture');
 const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -102,6 +102,17 @@ function skel(n, marker) {
   for (let i = 0; i < n; i++) b[i] = (i * 7 + marker) & 0xff;
   return b;
 }
+function enemy({ stage = 'D100', room = 2, layer = 0, seq = 1 } = {}) {
+  const d = Buffer.alloc(19); d.writeUInt16LE(42, 0); d.writeUInt16LE(0x16d, 2); d.writeUInt32LE(seq, 8); d[18] = 0;
+  return Buffer.concat([strBuf(stage), Buffer.from([room, layer]), d]);
+}
+function motion({ stage = 'D100', room = 2, layer = 0, profile = 0x16d, seq = 1 } = {}) {
+  const d = Buffer.alloc(44);
+  d.writeUInt16LE(42, 0); d.writeUInt16LE(profile, 2); d.writeUInt32LE(123, 4); d.writeUInt32LE(seq, 8);
+  d.writeUInt16LE(profile, 12); [100, 200, 300].forEach((v, i) => d.writeFloatLE(v, 14 + 4 * i));
+  [1, 2, 3].forEach((v, i) => d.writeFloatLE(v, 32 + 4 * i));
+  return Buffer.concat([strBuf(stage), Buffer.from([room, layer]), d]);
+}
 function anim({ stage = 'D100', room = 2, layer = 0, profile = 0x16d, clip = 0x1000, frameAt = 3, length = 60, speed = 30, rate = 0, mode = 0, seq = 1 } = {}) {
   const d = Buffer.alloc(41);
   d.writeUInt16LE(42, 0); d.writeUInt16LE(profile, 2); d.writeUInt32LE(123, 4);
@@ -160,10 +171,10 @@ class Session {
     c.sock.end();
     await Promise.all(left);
   }
-  trace() {
+  trace(compared = COMPARED) {
     const out = {};
     for (const [name, c] of this.peers) {
-      out[name] = c.frames.filter(f => COMPARED.has(f.type)).map(f => {
+      out[name] = c.frames.filter(f => compared.has(f.type)).map(f => {
         if (!FORWARDED.has(f.type)) return `${f.type.toString(16)} ${f.body.toString('hex')}`;
         const from = this.byId.get(f.body.readUInt16LE(0)) ?? `#${f.body.readUInt16LE(0)}`;
         return `${f.type.toString(16)} from=${from} ${f.body.subarray(2).toString('hex')}`;
@@ -184,6 +195,35 @@ const phaseOf = line => { // phase byte of a forwarded prop body in a trace line
 // ---- scenarios: same script on both backends; `check` sanity-checks the shared trace so a
 // scenario cannot pass by both sides delivering nothing.
 const scenarios = [
+  { name: 'POSE/ENEMY/MOTION exact stage+room+layer scope, late-join pose replay', compare: new Set([POSE, ENEMY, MOTION]), async run(s) {
+    await s.join('A', 'B', 'C', 'D');
+    await s.place('A', 'D100', 2, 0); await s.place('B', 'D100', 2, 0, 4); // entrance is not area identity
+    await s.place('C', 'D100', 3, 0); await s.place('D', 'D100', 2, 1);    // same stage: other room / layer
+    for (const n of ['A', 'B', 'C', 'D']) await s.pose(n, { tick: 100 + n.charCodeAt(0) });
+    await s.send('A', ENEMY, enemy());
+    await s.send('A', MOTION, motion());                   // A: lowest eligible ID in its area
+    await s.send('B', MOTION, motion({ seq: 2 }));        // not the owner
+    await s.send('C', MOTION, motion({ room: 3 }));       // alone in its room: owns it
+    await s.send('A', ENEMY, enemy({ room: 3, seq: 2 })); // not the sender's area: dropped
+    await s.disconnect('D');
+    for (const n of ['A', 'B', 'C']) await s.pose(n, { tick: 100 + n.charCodeAt(0) }); // fresh (< 1 s) at join
+    await s.join('E');                                     // fresh poses of every area replayed on join
+    for (const n of ['A', 'B', 'C', 'E']) await s.place(n, 'D', 2, 0);
+    for (const n of ['B', 'A']) await s.pose(n);
+    await s.send('A', MOTION, motion({ stage: 'D', seq: 3 })); // one-character stage
+    await s.sync();
+  }, check(t) {
+    assert.strictEqual(count(t.B, POSE, 'A'), 3);
+    const first = (l, from, tick) => l.filter(x => x.startsWith(`11 from=${from} ${tick}`)).length; // first-area poses
+    assert.strictEqual(first(t.C, 'A', 'a5') + first(t.D, 'A', 'a5') + first(t.A, 'C', 'a7') + first(t.A, 'D', 'a8'), 0);
+    assert.strictEqual(count(t.B, ENEMY, 'A'), 1);
+    assert.strictEqual(count(t.C, ENEMY) + count(t.D, ENEMY), 0);
+    assert.strictEqual(count(t.B, MOTION, 'A'), 2);
+    assert.strictEqual(count(t.A, MOTION) + count(t.D, MOTION), 0);
+    assert.strictEqual(count(t.C, MOTION), 1);              // only A's, once all share stage 'D'
+    assert.strictEqual(count(t.E, POSE), 3 + 2);
+    assert.strictEqual(count(t.E, MOTION, 'A'), 1);
+  } },
   { name: 'SKEL 0x12 area scope, pose gate, size limits', async run(s) {
     await s.join('A', 'B', 'C', 'D');
     await s.place('A', 'F001r', 1, 1); await s.place('B', 'F001r', 1, 1);
@@ -433,7 +473,7 @@ async function versionGate(backend) {
       const s = new Session(backend);
       try {
         await sc.run(s);
-        traces.push({ name: backend.name, ids: s.ids(), trace: s.trace() });
+        traces.push({ name: backend.name, ids: s.ids(), trace: s.trace(sc.compare) });
       } finally { s.close(); await backend.stop(); }
     }
     const [host, relay] = traces;

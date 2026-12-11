@@ -47,7 +47,7 @@ jobs:
             build/prop_lifecycle_test build/prop_contention_test build/prop_event_host_test build/prop_event_net_test \
             build/net_regress_test build/host_id_wrap_test build/host_slow_reader_test build/skel_host_test build/lifecycle_soak_test \
             build/probe_tracks_test build/pose_probe_test build/animation_test \
-            build/render_local_test build/geometry_only_test build/phase_admission_test build/notice_test \
+            build/render_local_test build/geometry_only_test build/phase_admission_test build/notice_test build/notice_net_test \
             build/sst-session-host build/host_fixture \
             build/scene_reload_test build/prop_defeat_test build/motion_test build/udp_fixture
       - name: Check same-area reload, sticky motion owner and UDP movement forwarding
@@ -55,7 +55,7 @@ jobs:
           client/build/scene_reload_test
           client/build/prop_defeat_test
           client/build/motion_test
-          (cd client && python3 tests/udp_wire_test.py && python3 tests/udp_e2e.py)
+          (cd client && python3 tests/udp_wire_test.py && python3 tests/udp_e2e.py && python3 tests/motion_starve_test.py)
       - name: Check native prop, carry and session behavior
         run: |
           for check in prop_state_test prop_roster_test prop_net_test prop_host_test \
@@ -81,6 +81,7 @@ jobs:
           node client/tests/relay_id_wrap_test.js
           node client/tests/relay_parity_test.js client/build/host_fixture
           client/build/lifecycle_soak_test --seconds 30 --quiet
+          client/build/notice_net_test
           for check in prop_lifecycle_test prop_contention_test prop_event_host_test prop_event_net_test; do
             ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 "client/build/$check"
           done
@@ -209,6 +210,9 @@ jobs:
           clang "${flags[@]}" -Werror engine/tools/test_vk_device_select.c \
             -o build/source-checks/vk-device-select
           build/source-checks/vk-device-select
+          clang "${flags[@]}" -Werror engine/tools/test_vk_vertex_source.c \
+            -o build/source-checks/vk-vertex-source
+          build/source-checks/vk-vertex-source
           clang "${flags[@]}" -Werror -I validation tests/owned_prop_census_test.c \
             -lm -o build/source-checks/owned-prop-census
           build/source-checks/owned-prop-census

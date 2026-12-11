@@ -64,6 +64,7 @@ static void diff_roster(SstNoticeState *s, const SstNoticeSample *in, uint64_t n
         for (int j = 0; j < SST_MAX_PLAYERS; j++)
             if (s->leaving[j].used && s->leaving[j].peer.id == p->id) { s->leaving[j].used = false; returning = true; }
         if (returning) continue; // brief roster gap: no "left" and no "joined"
+        if (!s->in_game) continue; // title/loading: stale by the time gameplay starts
         SstNoticePeer named = *p; named.name[SST_STR - 1] = 0;
         snprintf(push(s, SST_NOTICE_PEER_JOINED, p->id, now)->text, SST_NOTICE_TEXT, "%s joined the session.",
                  peer_name(&named));
@@ -79,6 +80,7 @@ static void diff_roster(SstNoticeState *s, const SstNoticeSample *in, uint64_t n
     for (int j = 0; j < SST_MAX_PLAYERS; j++) {
         if (!s->leaving[j].used || now - s->leaving[j].at_ms < SST_NOTICE_LEAVE_SETTLE_MS) continue;
         s->leaving[j].used = false;
+        if (!s->in_game) continue;
         snprintf(push(s, SST_NOTICE_PEER_LEFT, s->leaving[j].peer.id, now)->text, SST_NOTICE_TEXT,
                  "%s left the session.", peer_name(&s->leaving[j].peer));
     }
@@ -91,6 +93,7 @@ void sst_notice_observe(SstNoticeState *s, const SstNoticeSample *in, uint64_t n
             drop_at(s, i);
     }
     s->drawable = in->drawable;
+    s->in_game = in->in_game;
     if (!s->started) {
         // Whatever is already true at startup is not news.
         s->started = true; s->status = in->status; s->generation = in->generation;
@@ -123,14 +126,18 @@ void sst_notice_observe(SstNoticeState *s, const SstNoticeSample *in, uint64_t n
             else
                 snprintf(push(s, SST_NOTICE_LINK_LOST, 0, now)->text, SST_NOTICE_TEXT, "Co-op link lost: %s.", why);
         } else if (s->lost && s->status == SST_CONNECTING && in->status != SST_CONNECTING) {
-            if (why[0]) snprintf(push(s, SST_NOTICE_LINK_LOST, 0, now)->text, SST_NOTICE_TEXT,
-                                 "Co-op reconnect stopped: %s.", why);
-            else { // the player pressed Disconnect while it was retrying
+            // sst_net's retry loop only ever leaves CONNECTING for ONLINE or for FAILED (a final
+            // rejection). OFFLINE from CONNECTING means sst_net_stop ran (Disconnect, a new Join,
+            // the session lease ending): it keeps the last retry's error text, so the reason is
+            // stale and must not be shown as why retrying stopped.
+            if (in->status == SST_FAILED)
+                snprintf(push(s, SST_NOTICE_LINK_LOST, 0, now)->text, SST_NOTICE_TEXT, "Co-op reconnect stopped%s%s.",
+                         why[0] ? ": " : "", why);
+            else
                 for (int i = s->count - 1; i >= 0; i--) if (link_kind(s->notices[i].kind)) drop_at(s, i);
-            }
             s->lost = false;
         }
-        // An intentional Disconnect sets no reason: silent, and nothing to "restore" later.
+        // An intentional Disconnect while online sets no reason: silent, nothing to "restore" later.
         s->status = in->status; s->generation = in->generation;
         s->peer_count = 0;
     }
