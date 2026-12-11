@@ -84,6 +84,110 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertIn('save folder ~/sst-data/save',files['logs/data/skyrecomp.log.txt'])
         status=json.loads(files['launcher/status.json']);self.assertEqual(status['config']['data_dir'],'~/sst-data');self.assertEqual(status['online']['code'],'<room>')
 
+    def assertRedacted(self,text,leaks,kept=(),redactor=None):
+        out=(redactor or m.Redactor())(text)
+        for leak in leaks:self.assertNotIn(leak,out,(text,out))
+        for keep in kept:self.assertIn(keep,out,(text,out))
+        return out
+
+    def test_unc_admin_share_hides_pc_and_user_names(self):
+        pc='DESKTOP-'+'HYLIA7';bs='\\'
+        for text,kept in [(bs*2+pc+bs+'c$'+bs+'Users'+bs+USER+bs+'AppData','~'+bs+'AppData'),
+                          (json.dumps(bs*2+pc+bs+'c$'+bs+'Users'+bs+USER+bs+'x'),'<host>'),   # JSON doubles every backslash
+                          (bs*2+pc+bs+'Users'+bs+USER+bs+'x','~'+bs+'x'),
+                          (bs*2+'?'+bs+'UNC'+bs+pc+bs+'share'+bs+'x','UNC'+bs+'<host>'),
+                          ('//'+pc+'/c$/Users/'+USER+'/x','//<host>/~/x'),('//'+pc+'/Users/'+USER+'/x','//<host>~/x'),
+                          ('file://'+pc+'/c$/x','file://<host>/c$/x'),('%5C%5C'+pc+'%5Cc%24%5CUsers%5C'+USER+'%5Cx','%5C%5C<host>%5C~%5Cx')]:
+            with self.subTest(text=text):self.assertRedacted(text,[pc,USER],[kept])
+        for kept in ['regex \\d+ and a\\b','file:///C:/x file://localhost/x']:self.assertEqual(m.Redactor()(kept),kept)
+
+    def test_url_encoded_paths_are_redacted(self):
+        user='Hylia%20'+'Knight'
+        for text in ['C%3A%5CUsers%5C'+USER+'%5Cx','c%3a%5cusers%5c'+user+'%5Cx','%2Fhome%2F'+USER+'%2Fx','C%3A%2FUsers%2F'+USER+'%2Fx']:
+            with self.subTest(text=text):self.assertRedacted('open?path='+text,[USER,'Knight','Hylia'],['open?path=~'])
+        profile='\\'.join(['D:','Profiles',USER])   # a home outside Users, known only from USERPROFILE
+        self.assertRedacted('D%3A%5CProfiles%5C'+USER+'%5Cx',[USER],['~%5Cx'],m.Redactor(homes=[profile]))
+
+    def test_ip_addresses_after_underscore_are_redacted(self):
+        out=self.assertRedacted('peer_192.168.1.77 host_203.0.113.9:7623 peer_2001:db8::1234 192.0.2.5_x',['192.168.1','203.0.113','2001:db8','192.0.2'],
+                                ['peer_x.x.x.77','host_x.x.x.9:7623','peer_x:…:1234','x.x.x.5_x'])
+        kept='12:34:56.789 UPDATE VULKAN STATUS kernel 6.1.2.3-generic v1.2.3.4 loopback 127.0.0.1:7623 [::1]:7623 peer_127.0.0.1'
+        self.assertEqual(m.Redactor()(kept),kept)
+
+    def test_sig_sid_cookie_and_basic_auth_are_redacted(self):
+        sig='sv'+'Q2x9Lm';sid='S7d'+'k2Pz';cookie='sess'+'ion=Zx81kq';b64='dXNl'+'cjpwYXNzd29yZA=='
+        for text,kept in [('GET /x?sig='+sig+'&se=2026 ok','sig=<token>&se=2026 ok'),('sid='+sid+'; path=/','sid=<token>'),
+                          ('Cookie: '+cookie+'; theme=dark','Cookie: <token>'),('Set-Cookie: '+cookie+'; Path=/','Set-Cookie: <token>'),
+                          ('Authorization: Basic '+b64,'Authorization: Basic <token>'),('HTTP_AUTHORIZATION=Basic '+b64,'HTTP_AUTHORIZATION=Basic <token>'),
+                          ('Cookie: a="'+cookie+'"; theme=dark','Cookie: <token>'),('HTTP_COOKIE='+cookie+'; theme=dark','HTTP_COOKIE=<token>'),('{"Authorization": "Basic '+b64+'", "x": 1}','"Basic <token>", "x": 1')]:
+            with self.subTest(text=text):self.assertRedacted(text,[sig,sid,cookie,b64,'Zx81kq','theme=dark'] if 'Cookie' in text else [sig,sid,b64],[kept])
+        self.assertEqual(m.Redactor()('caught signal sig=11, sid=3'),'caught signal sig=11, sid=3')
+
+    def test_secret_values_redacted_whole(self):
+        for text,kept in [('token=abc%2F'+'secretpart next','token=<token> next'),('password=a!'+'secretpart&x=1','password=<token>&x=1'),
+                          ('{"password": "p@ss '+'secretpart", "ok": null}','"password": "<token>", "ok": null'),('{"token": null}','{"token": null}'),
+                          (json.dumps({'password':'a"b secretpart','x':1}),'{"password": "<token>", "x": 1}'),
+                          (json.dumps('password="a secretpart"'),'password=\\"<token>')]:
+            with self.subTest(text=text):self.assertRedacted(text,['secretpart','abc','a!'],[kept])
+
+    def test_url_userinfo_is_redacted(self):
+        url='https://'+USER+':'+'pw'+'X81q@sst.example.net:8443/r'
+        self.assertRedacted('room_service '+url,[USER,'pwX81q'],['room_service https://<user>@sst.example.net:8443/r'])
+        self.assertRedacted('https://'+USER+':p@'+'ssX81q@host/x',[USER,'ssX81q'],['https://<user>@host/x'])
+        self.install();self.app.config['room_service']=url;self.app.online=mock.Mock(code='');self.app.online.snapshot.return_value={}
+        files=self.members(self.app.save_diagnostics(str(self.out))['path'])
+        self.assertEqual(json.loads(files['launcher/status.json'])['config']['room_service'],'https://<user>@sst.example.net:8443/r')
+
+    def test_utf16_and_undecodable_logs(self):
+        runtime=self.install();(runtime/'skyrecomp.log').unlink();line=f'game dir {POSIX_HOME}/SSHD peer_203.0.113.77 contact {EMAIL}\n'
+        (runtime/'bom-le.log').write_bytes(line.encode('utf-16'))                        # BOM
+        (runtime/'bom-be.log').write_bytes(b'\xfe\xff'+line.encode('utf-16-be'))
+        (runtime/'nobom.log').write_bytes(line.encode('utf-16-le'))                      # NUL-heavy, no BOM
+        (runtime/'utf8bom.log').write_bytes(b'\xef\xbb\xbf'+line.encode())
+        (runtime/'padded.log').write_bytes(line.encode()+b'\0'*4096+line.encode())    # power-loss padding stays UTF-8
+        (runtime/'mystery.log').write_bytes(bytes(range(256))*64)                        # neither UTF-8 nor UTF-16
+        files=self.members(self.save()['path']);everything='\n'.join(files.values())
+        for name in ['bom-le','bom-be','nobom','utf8bom','padded']:
+            log=files[f'logs/runtime/{name}.log.txt']
+            self.assertIn('game dir ~/games/SSHD peer_x.x.x.77 contact <email>',log,name);self.assertNotIn('\0',log)
+        for secret in [USER,EMAIL,'203.0.113']:self.assertNotIn(secret,everything)
+        self.assertNotIn('logs/runtime/mystery.log.txt',files)
+        self.assertRegex(files['summary.txt'],r'mystery\.log: excluded, text (encoding not recognized|does not decode)')
+        self.assertRaisesRegex(m.LogEncodingError,'not recognized',m.read_tail,self.write('odd.log',b'a\0\0b'*500))
+
+    def test_mixed_encoding_logs_are_excluded(self):
+        runtime=self.install();(runtime/'skyrecomp.log').unlink();line=f'game dir {POSIX_HOME}/SSHD contact {EMAIL}\n'
+        (runtime/'bom-then-utf8.log').write_bytes('started\n'.encode('utf-16')+line.encode()*20)   # BOM trusted for a UTF-8 tail
+        (runtime/'utf16-then-utf8.log').write_bytes(line.encode('utf-16-le')*3+line.encode()*2)     # NUL-heavy guess, UTF-8 appended
+        (runtime/'cjk.log').write_bytes('日本語のログ\n'.encode('utf-16')+line.encode('utf-16-le'))  # real UTF-16 text still ships
+        files=self.members(self.save()['path']);everything='\n'.join(files.values())
+        for name in ['bom-then-utf8','utf16-then-utf8']:
+            self.assertNotIn(f'logs/runtime/{name}.log.txt',files);self.assertIn(f'{name}.log: excluded, mixed text encodings',files['summary.txt'])
+        self.assertIn('日本語のログ\ngame dir ~/games/SSHD contact <email>',files['logs/runtime/cjk.log.txt'])
+        for encoded in [everything.encode('utf-8'),everything.encode('utf-16-le'),everything.encode('utf-16-be')]:
+            for secret in [USER,EMAIL]:self.assertNotIn(secret.encode(),encoded)
+
+    def write(self,name,data):
+        path=Path(self.tmp.name)/name;path.write_bytes(data);return path
+
+    def test_utf16_tail_stays_aligned(self):
+        path=Path(self.tmp.name)/'big.log';path.write_bytes(('x'*101+'\n'+f'peer_203.0.113.77 {POSIX_HOME}\n').encode('utf-16'))
+        for limit in (91,92,93):  # odd limits must not split a UTF-16 code unit
+            with self.subTest(limit=limit):
+                text=m.read_tail(path,limit);self.assertIn('older bytes omitted',text);self.assertNotIn('\ufffd',text)
+                self.assertNotIn('xxxxx',text);self.assertTrue(text.endswith('/games\n'),text)
+        self.assertIn('peer_x.x.x.77 ~/games',m.Redactor()(m.read_tail(path,200)))
+
+    def test_repo_guard_fallback_only_in_source_checkout(self):
+        fake=Path(self.tmp.name)/'install';(fake/'launcher').mkdir(parents=True);(fake/'scripts').mkdir()
+        (fake/'scripts/package_guard.py').write_text('Scanner=name_reason=lambda *a,**k:None\n')
+        with mock.patch.object(m,'__file__',str(fake/'launcher/sst_launcher.py')):
+            self.assertNotIn(fake/'scripts/package_guard.py',self.app.guard_candidates())
+            with self.assertRaisesRegex(m.UpdateError,'package_guard'):self.app.save_diagnostics(str(self.out))
+            (fake/'SOURCE-SHA256.json').write_text('{}')
+            self.assertEqual(self.app.guard_candidates()[-1],fake/'scripts/package_guard.py')
+        self.assertEqual(list(self.out.iterdir()),[])
+
     def test_netdiag_log_from_data_folder_top_level_only(self):
         """sst-netdiag.log (client/src/sst_netdiag.c) ships from the data folder, redacted; copies elsewhere never do."""
         self.install()

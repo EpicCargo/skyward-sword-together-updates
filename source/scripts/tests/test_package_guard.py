@@ -217,6 +217,18 @@ class PersonalInfoTests(Fixture):
                 path = self.put('pii/runtime.exe', b'MZ\0\0' + text + b'\0tail')
                 self.assertBlocked(path, 'personal home folder')
 
+    def test_unc_admin_share_and_url_encoded_home_paths_are_blocked(self):
+        bs, q = b'\\', b'qu' + b'inn'   # assembled so this file passes the guard
+        for text in (bs * 2 + b'DESKTOP-7Q' + bs + b'c$' + bs + b'Users' + bs + q + bs + b'x',
+                     bs * 4 + b'PC' + bs * 2 + b'c$' + bs * 2 + b'Users' + bs * 2 + q,   # JSON-escaped
+                     bs * 2 + b'fileserver' + bs + b'Users' + bs + q + bs + b'x',
+                     b'//PC/c$/Users/' + q + b'/x', b'C%3A%5CUsers%5C' + q + b'%5Cx', b'c%3a%5cusers%5c' + q, b'C%3A%2FUsers%2F' + q,
+                     b'?p=%2Fhome%2F' + q + b'%2Fx', b'%2FUsers%2F' + q, b'%5C%5CPC%5CUsers%5C' + q, b'%5C%5CPC%5Cc%24%5CUsers%5C' + q):
+            with self.subTest(text=text):
+                self.assertBlocked(self.put('pii/report.txt', b'path ' + text + b' end'), 'quinn')
+        self.assertClean(self.put('pii/ok.txt', b'https://github.com/Users/' + q + b' ' + bs * 2 + b'PC' + bs + b'c$' + bs + b'Users' + bs + b'Public'
+                                                + b' C%3A%5CUsers%5Crunner ' + bs * 2 + b'server' + bs + b'share'))
+
     def test_ci_and_placeholder_users_pass(self):
         self.assertClean(self.put('pii/ci.exe', b'MZ ' + home('runner') + b'/work/x ' + home('runneradmin', 'win') + b' ' + home('Public', 'win') + b'\\x'
                                        + b' https://www.example.net' + home('lock-free') + b' ' + home('bob', 'mac')))

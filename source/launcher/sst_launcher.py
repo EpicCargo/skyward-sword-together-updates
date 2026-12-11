@@ -165,13 +165,26 @@ DIAG_EXCLUDED_DIRS = {'save','saves','savedata','sst-backups','romfs','exefs','u
 _ROOM = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 _ROOM_CONTEXT = re.compile(r'((?i:\b(?:sst_session_room|session_room|room(?:[ _-]?code)?|code)\b)[^A-Za-z0-9\r\n]{1,4})(['+_ROOM+r']{6})(?![A-Za-z0-9])')
 _ROOM_PATH = re.compile(r'(/r/)(['+_ROOM+r']{6})(?![A-Za-z0-9])')
-_TOKEN_FIELD = re.compile(r'''((?i:\b[\w-]*(?:token|secret|password|passwd|authorization|api[_-]?key)\b)["']?\s*[:=]\s*["']?(?i:bearer\s+)?)[A-Za-z0-9._~+/=-]{6,}''')
-_TOKEN_BEARER = re.compile(r'(?i)(\bbearer\s+)[A-Za-z0-9._~+/=-]{6,}')
+# Secret values run to whitespace, a quote or '&' (to the closing quote when quoted) so nothing after a '%' or '!' survives.
+_QUOTED = r'''(?:\\.|[^"'\\\r\n]|(?!(?P=q))["'])+'''  # after an opening quote (?P<q>): up to the matching one, \" escapes included
+_TOKEN_FIELD = re.compile(r'''(?P<pre>(?i:\b[\w-]*?(?P<key>token|secret|password|passwd|api[_-]?key|sig|sid|signature|session[_-]?id)\b)\\*["']?\s*[:=]\s*\\*(?P<q>["'])?(?i:bearer\s+)?)(?P<val>(?(q)'''+_QUOTED+r'''|(?:[^\s"'&\\]|\\+(?!["']))+))''')
+_TOKEN_HEADER = re.compile(r'''(?P<pre>(?i:\b[\w-]*?(?:authorization|cookie))\\*["']?\s*[:=]\s*\\*(?P<q>["'])?(?i:(?:bearer|basic|digest|negotiate|ntlm)\s+)?)(?(q)'''+_QUOTED+r'''|[^\s"'\\][^\r\n]*?(?=\\*"[,}\]]*[ \t]*(?:[\r\n]|$)|[\r\n]|$))''')
+_TOKEN_BEARER = re.compile(r'''(?i)(\bbearer\s+)[A-Za-z0-9._~+/=-]{6,}[^\s"'&]*''')
+_TOKEN_LITERAL = re.compile(r'(?i)(?:null|none|true|false)[,}\]]*')
+_USERINFO = re.compile(r'''(?i)\b([a-z][a-z0-9+.-]{1,15}://)[^\s/?#"'<>]+@''')  # https://user:p@ss@host: up to the last '@'
 _LEASE = re.compile(r'sst-[0-9a-f]{32}\.lease')
-_HOME_PATH = re.compile(r'''(?i)(?:/home/|/Users/|[A-Za-z]:(?:\\+|/)Users(?:\\+|/))[^\\/\r\n"'<>|:*?]{1,64}''')  # \\+: JSON of a repr doubles twice
+# Separators may be raw, doubled by repr/JSON, or URL-encoded (C%3A%5CUsers%5Cname).
+_SEP = r'(?:\\+|/|%5C|%2F)'
+_NAME_END = r'%(?:5C|2F|3A|22|27|26|3F|23|3D)'
+_HOME_PATH = re.compile(r'''(?i)(?:[A-Za-z](?::|%3A|\$|%24))?'''+_SEP+r'''(?:home|Users)'''+_SEP+r'''(?:(?!'''+_NAME_END+r''')[^\\/\r\n"'<>|:*?]){1,64}''')
+# UNC host: \\PC\share, \\?\UNC\PC\share and //PC/c$/ (the user name is handled by _HOME_PATH).
+_UNC_HOST = re.compile(r'''(?:(?<![\w\\~$.:%<])\\{2,}|(?i:\\+\?\\+UNC\\+))([A-Za-z0-9][^\\/\s"'<>|:*?]{0,252})(?=\\)'''
+                      r'''|(?<![\w:/])(//)([A-Za-z0-9][^\\/\s"'<>|:*?]{0,252})(?=/(?:[A-Za-z]\$|(?i:users)/))'''
+                      r'''|(?i:(?<![\w%])(?:%5C){2,}|\bfile://)((?!localhost[/\\]|%5C)[A-Za-z0-9][^\\/\s"'<>|:*?%]{0,252})(?=[/\\]|%5C|%2F)''')
 _EMAIL = re.compile(r'(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})*\.[A-Za-z]{2,24}(?![A-Za-z0-9-])')
-_IPV4 = re.compile(r'(?<![\w.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\w]|\.\d|-[A-Za-z])')  # not kernel/version strings such as 6.1.2.3-generic
-_IPV6 = re.compile(r'(?<![\w:.])([0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7})(?![\w:])')
+# '_' may precede an address (peer_192.168.1.77); letters, digits and dots may not (v1.2.3.4, 6.1.2.3-generic).
+_IPV4 = re.compile(r'(?<![A-Za-z0-9.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![A-Za-z0-9]|\.\d|-[A-Za-z])')
+_IPV6 = re.compile(r'(?<![A-Za-z0-9:.])([0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7})(?![A-Za-z0-9:])')
 
 class Redactor:
     """Strip personal and session details from diagnostics text before it leaves the PC."""
@@ -184,9 +197,20 @@ class Redactor:
             home=str(home).rstrip('/\\')
             if len(home)<3:continue
             # Any separator spelling and escaping depth (str(OSError) then json.dumps gives four backslashes).
-            parts=[re.escape(x) for x in re.split(r'[\\/]+',home) if x]
-            if parts:variants.add((r'(?:\\+|/)' if home[0] in '\\/' else '')+r'(?:\\+|/)'.join(parts))
-        self.homes=[re.compile(v+r'(?![^\\/\r\n"\'<>|:*?])',re.I) for v in sorted(variants,key=len,reverse=True)]
+            # ...and URL-encoded (%3A, %5C, %2F, %20 or '+').
+            parts=[''.join({':':'(?::|%3A)',' ':r'(?:\ |%20|\+)'}.get(ch,re.escape(ch)) for ch in x) for x in re.split(r'[\\/]+',home) if x]
+            if parts:variants.add((_SEP if home[0] in '\\/' else '')+_SEP.join(parts))
+        self.homes=[re.compile(v+r'(?=$|[\\/\r\n"\'<>|:*?]|'+_NAME_END+')',re.I) for v in sorted(variants,key=len,reverse=True)]
+    @staticmethod
+    def _token_field(match):
+        value=match.group('val')
+        if _TOKEN_LITERAL.fullmatch(value):return match.group(0)  # JSON null/true/false
+        if match.group('key').lower() in ('sig','sid') and re.fullmatch(r'\d{1,5}[,;)}\]]*',value):return match.group(0)  # signal/slot numbers
+        return match.group('pre')+'<token>'
+    @staticmethod
+    def _unc_host(match):
+        host=next(n for n in (1,3,4) if match.group(n))
+        return match.group(0)[:match.start(host)-match.start(0)]+'<host>'
     @staticmethod
     def _ipv4(match):
         octets=[int(x) for x in match.groups()]
@@ -203,12 +227,15 @@ class Redactor:
         return 'x:…:'+text.rsplit(':',1)[1]
     def __call__(self, text):
         for secret in self.secrets:text=text.replace(secret,'<token>')
-        text=_TOKEN_FIELD.sub(lambda m:m.group(1)+'<token>',text)
+        text=_TOKEN_HEADER.sub(lambda m:m.group('pre')+'<token>',text)
+        text=_TOKEN_FIELD.sub(self._token_field,text)
         text=_TOKEN_BEARER.sub(lambda m:m.group(1)+'<token>',text)
+        text=_USERINFO.sub(lambda m:m.group(1)+'<user>@',text)
         text=_LEASE.sub('sst-<lease>.lease',text)
         for code in self.codes:text=re.sub(r'(?<![A-Za-z0-9])'+code+r'(?![A-Za-z0-9])','<room>',text)
         text=_ROOM_CONTEXT.sub(lambda m:m.group(1)+'<room>',text)
         text=_ROOM_PATH.sub(lambda m:m.group(1)+'<room>',text)
+        text=_UNC_HOST.sub(self._unc_host,text)
         for home in self.homes:text=home.sub('~',text)
         text=_HOME_PATH.sub('~',text)
         text=_EMAIL.sub('<email>',text)
@@ -223,11 +250,51 @@ def diagnostics_excluded(path):
     if name.startswith(('skygame','romfs','exefs')) or name in {'save','sst-backups'}:return True
     return name.endswith(('.sav','.bin','.keys','.ini','.nso','.nca','.nsp','.xci','.dll','.so','.exe'))
 
+class LogEncodingError(ValueError):
+    """The log is not text the redactor can read reliably; it is left out of the report."""
+
+_LOG_BOMS=((b'\xff\xfe\0\0','utf-32-le',4),(b'\0\0\xfe\xff','utf-32-be',4),(b'\xef\xbb\xbf','utf-8',1),(b'\xff\xfe','utf-16-le',2),(b'\xfe\xff','utf-16-be',2))
+_NUL_PADDING=re.compile(rb'\0{8,}')  # crash/power-loss padding, not part of the text encoding
+# UTF-8/ASCII bytes read as UTF-16 become characters whose two bytes are both printable ASCII; a run of
+# them means part of the file is in another encoding, which the redactor would never see.
+_MISDECODED=re.compile('['+''.join('%s-%s'%(chr(h<<8|0x20),chr(h<<8|0x7e)) for h in range(0x20,0x7f))+']{8,}')
+
+def guess_log_encoding(raw, offset=0):
+    """UTF-8 unless the NUL bytes fall on alternating positions (BOM-less UTF-16); None when unsure."""
+    counts=[0,0];sizes=[0,0];start=0
+    for gap in [*_NUL_PADDING.finditer(raw),None]:
+        end=gap.start() if gap else len(raw);chunk=raw[start:end];first=(offset+start)%2
+        for parity in (0,1):
+            part=chunk[(parity-first)%2::2];counts[parity]+=part.count(0);sizes[parity]+=len(part)
+        if gap:start=gap.end()
+    if not sizes[0] or not sizes[1]:return 'utf-8'
+    even,odd=counts[0]/sizes[0],counts[1]/sizes[1]
+    if max(even,odd)<0.02:return 'utf-8'
+    if odd>0.3 and even<odd/4:return 'utf-16-le'
+    if even>0.3 and odd<even/4:return 'utf-16-be'
+    return None
+
 def read_tail(path: Path, limit=DIAG_LOG_TAIL):
+    """The newest `limit` bytes as text: BOM or NUL-pattern detected UTF-16/32, else UTF-8.
+
+    Raises LogEncodingError when the encoding cannot be told, so nothing unredactable ships."""
     with path.open('rb') as f:
-        f.seek(0,os.SEEK_END);size=f.tell();f.seek(max(0,size-limit));raw=f.read(limit)
-    text=raw.decode('utf-8','replace')
-    if size>limit:text=f'[... {size-limit} older bytes omitted ...]\n'+text.split('\n',1)[-1]
+        head=f.read(4);f.seek(0,os.SEEK_END);size=f.tell()
+        encoding,unit,bom=None,1,0
+        for mark,name,width in _LOG_BOMS:
+            if head.startswith(mark):encoding,unit,bom=name,width,len(mark);break
+        start=max(bom,size-limit)
+        if encoding is None:start-=start%2  # keep a BOM-less UTF-16 tail on a character boundary
+        else:start-=(start-bom)%unit
+        f.seek(start);raw=f.read(size-start)
+    if encoding is None:
+        encoding=guess_log_encoding(raw,start)
+        if encoding is None:raise LogEncodingError('text encoding not recognized (not UTF-8 or UTF-16)')
+    text=_NUL_PADDING.sub(b'',raw).decode(encoding,'replace') if encoding=='utf-8' else raw.decode(encoding,'replace')
+    if text.count('\ufffd')>len(text)//10+8:raise LogEncodingError(f'text does not decode as {encoding}')
+    if encoding!='utf-8' and _MISDECODED.search(text):raise LogEncodingError(f'mixed text encodings ({encoding} with UTF-8 parts)')
+    text=text.replace('\0','')
+    if start>bom:text=f'[... {start-bom} older bytes omitted ...]\n'+text.split('\n',1)[-1]
     return text
 
 def load_package_guard(candidates):
@@ -736,7 +803,12 @@ class Launcher:
             folder=self.active_dir();manifest=read_json(folder/'installed-manifest.json',{})
             path=folder/'online/package_guard.py';expected=manifest.get('files',{}).get('online/package_guard.py',{}) if isinstance(manifest,dict) else {}
             if path.is_file() and not path.is_symlink() and digest(path)==expected.get('sha256'):found.append(path)
-        return found+[here/'package_guard.py',here.parent/'scripts/package_guard.py']
+        found.append(here/'package_guard.py')  # bundled beside the launcher by build_bundle.py
+        # The unverified repo copy only counts in a source checkout (SOURCE-SHA256.json beside scripts/),
+        # never for an installed launcher, where ../scripts is outside anything SST verified.
+        marker=here.parent/'SOURCE-SHA256.json'
+        if marker.is_file() and not marker.is_symlink():found.append(here.parent/'scripts/package_guard.py')
+        return found
 
     def build_diagnostics(self, known_secrets=()):
         """Return (zip bytes, member names). Only named logs and records are read, never a folder walk."""
@@ -773,6 +845,7 @@ class Launcher:
                 if diagnostics_excluded(name) or path.is_symlink() or not path.is_file():continue
                 try:text=read_tail(path);modified=time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(path.stat().st_mtime))
                 except OSError as exc:notes.append(f'{zdir}/{name}: unreadable ({exc.strerror or exc})');continue
+                except LogEncodingError as exc:notes.append(f'{zdir}/{name}: excluded, {exc}; it could not be redacted safely');continue
                 files[f'{zdir}/{name}.txt']=f'# {name}, last modified {modified}\n'+redact(text);found=True
             if not found:notes.append(f'{zdir}: no logs found')
         manifest=None
@@ -799,7 +872,7 @@ class Launcher:
         summary=[f'Skyward Sword Together diagnostics, {version["created"]}',
                  f'Launcher {LAUNCHER_VERSION} on {self.platform}',
                  f'Runtime: {active["id"] if active else "none installed"}; co-op protocol {version["protocol"] if version["protocol"] is not None else "unknown"}',
-                 'Redacted: home folders (~), emails, room codes, IP addresses (last octet kept), session tokens.',
+                 'Redacted: home folders (~), PC names in network paths, emails, room codes, IP addresses (last octet kept), session tokens, passwords, cookies and URL user names.',
                  'Never included: saves, sst-backups, game files (romfs/exefs), game libraries (skygame*), skyrecomp.ini.',
                  'Network state changes are in logs/data/sst-netdiag.log; add the ESC -> Developer "Copy diagnostics" text for a live snapshot if asked.','',
                  'Included:',*('  '+name for name in sorted(files)),'','Notes:',*('  '+redact(n) for n in notes or ['none'])]

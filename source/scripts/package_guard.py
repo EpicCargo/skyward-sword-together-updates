@@ -8,7 +8,8 @@ Scans folders and ZIP files (nested ZIPs included) for:
     NCZ, Yaz0/SARC/BFRES/BNTX/MSBT game formats, NPDM META);
   * the NX key file format (prod.keys / title.keys lines, whatever the name);
   * symlinks, special files, unsafe ZIP names and unreadable archives;
-  * personal info: home folders such as /home/<name>/ or C:\\Users\\<name>\\, and
+  * personal info: home folders such as /home/<name>/ or C:\\Users\\<name>\\ (also behind
+    \\\\PC\\c$ admin shares, UNC hosts or URL-encoded), and
     email addresses in first-party text files.
 
 Encrypted NCA files carry no readable header; they are refused by name only.
@@ -88,7 +89,12 @@ KNOWN_KEY = re.compile(
 RIGHTS_ID = re.compile(rb'^[0-9A-Fa-f]{32}$')
 
 # Personal info. Build-farm and placeholder account names are not personal.
-HOME_PATH = re.compile(rb'(?:/home/|/Users/|[A-Za-z]:(?:\\+|/)Users(?:\\+|/))([A-Za-z0-9][A-Za-z0-9._-]{0,63})(?![A-Za-z0-9._-])', re.I)
+# Separators may be raw, doubled by escaping, or URL-encoded (C%3A%5CUsers%5Cname, %2Fhome%2Fname);
+# Windows homes may also sit behind an admin share (\\\\PC\\c$\\Users\\name) or a UNC host (\\\\PC\\Users\\name).
+_SEP = rb'(?:\\+|/|%5C|%2F)'
+HOME_PATH = re.compile(rb'(?:(?:/|%2F)(?:home|Users)(?:/|%2F)'
+                       rb'|(?:[A-Za-z](?::|%3A|\$|%24)|\\\\+[A-Za-z0-9][A-Za-z0-9._-]{0,62}|(?<![:/])//[A-Za-z0-9][A-Za-z0-9._-]{0,62}|(?:%5C){2}[A-Za-z0-9][A-Za-z0-9._-]{0,62})' + _SEP + rb'Users' + _SEP + rb')'
+                       rb'([A-Za-z0-9][A-Za-z0-9._-]{0,63})(?![A-Za-z0-9._-])', re.I)
 GENERIC_USERS = {
     'runner', 'runneradmin', 'user', 'username', 'users', 'builder', 'build', 'builduser', 'abuild',
     'mockbuild', 'buildbot', 'jenkins', 'travis', 'circleci', 'appveyor', 'vsts', 'cloudtest',
