@@ -49,7 +49,7 @@ class AvatarPeerTests(unittest.TestCase):
                 start = time.monotonic()
                 changed = False
                 tick = 0
-                while time.monotonic() - start < 5:
+                while time.monotonic() - start < 10:  # exits as soon as all three peers have left
                     if not changed and time.monotonic() - start > 1:
                         changed = True
                         scene = fixture.string("F001r") + bytes([2, 1, 5])

@@ -391,7 +391,7 @@
   "scripts/test-udp-queue-regression.py": "bb58f6bec9e6b4cbfc520273424bdbf5d555d19a684b12e15750dce385b22099",
   "scripts/test-udp-soak.py": "7dacd76afdf91402cf71fa2b6ec2edf0d68c463beec756c0b7ca552a3149d037",
   "scripts/test-windows-network.py": "21f5b35d39d1164edeb1c8529e17060ec4d81f68e68c0e951442ce7c33d41b83",
-  "scripts/tests/test_avatar_peers.py": "25b2d7fa3d77cc0734af54d08c798ae80c11723a2bea7d9777fcbbcaa858ec74",
+  "scripts/tests/test_avatar_peers.py": "c60c0ef384c2d3c985d8884eb5ab19a6f559e65d4174ff0acc8ac0e654976aa4",
   "scripts/tests/test_engine_patchset.py": "ae18f985c55b684608c26a296b0bf7f005b5ebb7f8c3405b8254e64a8069abca",
   "scripts/tests/test_fixture_json.py": "c3a48f6cce3de0e9b617eda76a4b4c96a60d72d1f10e049af592befc112fa83a",
   "scripts/tests/test_linux_runtime_ci.py": "175187c7bc9c9373101cd045775c73552f68ad057b9d7209496a5c0c978a119c",
