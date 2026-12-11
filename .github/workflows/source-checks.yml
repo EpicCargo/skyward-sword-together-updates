@@ -49,10 +49,11 @@ jobs:
             build/probe_tracks_test build/pose_probe_test build/animation_test \
             build/render_local_test build/geometry_only_test build/phase_admission_test build/notice_test \
             build/sst-session-host build/host_fixture \
-            build/scene_reload_test build/motion_test build/udp_fixture
+            build/scene_reload_test build/prop_defeat_test build/motion_test build/udp_fixture
       - name: Check same-area reload, sticky motion owner and UDP movement forwarding
         run: |
           client/build/scene_reload_test
+          client/build/prop_defeat_test
           client/build/motion_test
           (cd client && python3 tests/udp_wire_test.py && python3 tests/udp_e2e.py)
       - name: Check native prop, carry and session behavior

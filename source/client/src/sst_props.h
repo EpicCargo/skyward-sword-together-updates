@@ -145,6 +145,18 @@ bool sst_prop_local_revoke(SstPropLocal *l, const SstProp *revoke, uint16_t mine
 // Before announcing a different area: emits DROP (sequence last+1) for every held, unrevoked
 // key of the old area, then clears the ledger and adopts next. Returns the DROP count.
 size_t sst_prop_local_leave(SstPropLocal *l, const SstScene *next, SstProp *drops, size_t capacity);
+// Local defeat (health reached 0 while carrying): DROP (sequence last+1, last in-hand pose) for
+// every held, unrevoked key and forget those tracks. The area and revoked tracks stay, so the
+// Continue reload's leave() sends no second DROP. Returns the DROP count.
+size_t sst_prop_local_release(SstPropLocal *l, SstProp *drops, size_t capacity);
+// Local defeat latch. Kept apart from SstPropLocal, which leave/generation/offline resets wipe.
+typedef struct { bool defeated; } SstPropDefeat;
+// Feed every world tick with the FileMgr health. True exactly once when a readable health
+// (max_health != 0) reaches 0; unreadable frames neither fire nor re-arm; health > 0 re-arms.
+bool sst_prop_defeat_step(SstPropDefeat *d, bool readable, uint16_t health, uint16_t max_health);
+// While defeated, CARRY/THROW must not reach the wire (no re-acquire after the defeat DROP).
+// PLACE/BREAK of the natively released object still pass.
+bool sst_prop_defeat_allows(const SstPropDefeat *d, SstPropPhase phase);
 
 // Host arbitration: one holder per team/area/key, bounded, fail-open when full.
 typedef struct {

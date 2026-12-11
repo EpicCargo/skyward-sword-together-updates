@@ -178,6 +178,7 @@ test: $(B)/prop_roster_test $(B)/origin_test $(B)/geometry_only_test $(B)/phase_
 	./$(B)/notice_test
 	./$(B)/scene_incarnation_test
 	./$(B)/scene_reload_test
+	./$(B)/prop_defeat_test
 	./$(B)/scene_transport_test
 	./$(B)/drawn_context_test
 	./$(B)/dev_tools_test
@@ -370,6 +371,12 @@ test: $(B)/scene_reload_test
 
 $(B)/scene_reload_test: tests/scene_reload_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/scene_reload_test.c $(LIB) $(LDLIBS)
+
+# Local defeat while carrying: one DROP at health 0, no re-acquire, no second DROP on Continue.
+test: $(B)/prop_defeat_test
+
+$(B)/prop_defeat_test: tests/prop_defeat_test.c $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/prop_defeat_test.c $(LIB) $(LDLIBS)
 
 $(B)/scene_incarnation_test: tests/scene_incarnation_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/scene_incarnation_test.c $(filter-out src/sst_net.c,$(LIB)) $(LDLIBS)

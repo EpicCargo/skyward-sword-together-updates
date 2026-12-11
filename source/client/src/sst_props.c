@@ -442,23 +442,48 @@ bool sst_prop_local_revoke(SstPropLocal *l, const SstProp *r, uint16_t mine) {
     t->revoked = true;
     return true;
 }
+// DROP for a held, unrevoked track: its last allowed sample (holder's in-hand pose), next sequence.
+static bool local_drop(const SstPropLocalTrack *t, SstProp *out) {
+    if (!t->used || t->revoked || !held_phase(t->last.phase)) return false;
+    SstProp d = t->last;
+    d.phase = SST_PROP_DROP; d.sequence = t->last.sequence + 1;
+    memset(d.velocity, 0, sizeof d.velocity); d.holder = 0;
+    if (!sst_prop_event_valid(&d)) return false;
+    *out = d;
+    return true;
+}
 size_t sst_prop_local_leave(SstPropLocal *l, const SstScene *next, SstProp *drops, size_t capacity) {
     if (!l) return 0;
     bool has_next = next && stage_length(next);
     SstScene area = has_next ? normal_area(next) : (SstScene){0};
     if (l->initialized && has_next && same_area(&l->scene, &area)) return 0; // nothing leaves
     size_t count = 0;
-    for (unsigned i = 0; l->initialized && drops && i < SST_PROP_LOCAL && count < capacity; i++) {
-        const SstPropLocalTrack *t = &l->tracks[i];
-        if (!t->used || t->revoked || !held_phase(t->last.phase)) continue;
-        SstProp d = t->last;
-        d.phase = SST_PROP_DROP; d.sequence = t->last.sequence + 1;
-        memset(d.velocity, 0, sizeof d.velocity); d.holder = 0;
-        if (sst_prop_event_valid(&d)) drops[count++] = d;
-    }
+    for (unsigned i = 0; l->initialized && drops && i < SST_PROP_LOCAL && count < capacity; i++)
+        if (local_drop(&l->tracks[i], &drops[count])) count++;
     sst_prop_local_reset(l);
     if (has_next) { l->initialized = true; l->scene = area; }
     return count;
+}
+
+size_t sst_prop_local_release(SstPropLocal *l, SstProp *drops, size_t capacity) {
+    if (!l || !l->initialized || !drops) return 0;
+    size_t count = 0;
+    for (unsigned i = 0; i < SST_PROP_LOCAL && count < capacity; i++) {
+        SstPropLocalTrack *t = &l->tracks[i];
+        if (local_drop(t, &drops[count])) { count++; memset(t, 0, sizeof *t); }
+    }
+    return count;
+}
+bool sst_prop_defeat_step(SstPropDefeat *d, bool readable, uint16_t health, uint16_t max_health) {
+    // 0/0 is how sst_game_read_local reports an unreadable or implausible FileMgr: not a defeat.
+    if (!d || !readable || !max_health) return false;
+    if (health) { d->defeated = false; return false; }
+    if (d->defeated) return false;
+    d->defeated = true;
+    return true;
+}
+bool sst_prop_defeat_allows(const SstPropDefeat *d, SstPropPhase phase) {
+    return !(d && d->defeated && held_phase(phase));
 }
 
 // ---- Host arbitration ----

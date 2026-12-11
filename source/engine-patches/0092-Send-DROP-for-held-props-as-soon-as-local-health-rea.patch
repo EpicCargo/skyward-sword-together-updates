@@ -1,0 +1,98 @@
+From b0eceaa228ae59bc3c7dcb4c89d603b7376ce7ec Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Thu, 10 Dec 2026 19:01:58 -0500
+Subject: [PATCH] Send DROP for held props as soon as local health reaches 0;
+ no CARRY/THROW while dead
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/hle/sst_prop_bridge.h | 31 ++++++++++++++++++++++++++-----
+ 1 file changed, 26 insertions(+), 5 deletions(-)
+
+diff --git a/runtime/hle/sst_prop_bridge.h b/runtime/hle/sst_prop_bridge.h
+index 28800c8..2ce11af 100644
+--- a/runtime/hle/sst_prop_bridge.h
++++ b/runtime/hle/sst_prop_bridge.h
+@@ -34,6 +34,7 @@ static struct {
+     SstScene scene;
+     SstPropState state;
+     SstPropLocal local; // own outgoing streams (0x36 ledger), bound to one transport generation
++    SstPropDefeat defeat; // local health-0 latch: DROP once, then no CARRY/THROW until health returns
+     PropBinding bindings[SST_PROPS];
+ } props_bridge = {.mu = PTHREAD_MUTEX_INITIALIZER};
+ struct {uint64_t received,carry_denied,carried_presented,placed_presented,last_sequence,last_owner,parked_presented;}
+@@ -57,11 +58,7 @@ static SstPropLocal *prop_ledger(void) {
+ // right before SCENE and the game thread calls it as soon as it observes a different area,
+ // whichever comes first; the ledger then adopts the new area, so the second call sends nothing.
+ // No native memory is touched: the carrier's old room unloads natively.
+-static void prop_leave(const SstScene *next) {
+-    if (!g_sst.sync_props || sst_net_status(NULL, 0) != SST_ONLINE) { sst_prop_local_reset(prop_ledger()); return; }
+-    SstProp drops[SST_PROP_LOCAL];
+-    size_t count = sst_prop_local_leave(prop_ledger(), next, drops, SST_PROP_LOCAL);
+-    if (!count) return;
++static void prop_send_drops(SstProp *drops, size_t count) {
+     // The host refuses a DROP more than 45 ticks from the latest POSE. Keep the last held
+     // sample's old-area origin/matrix: the new pose is in a different room's coordinates.
+     uint32_t tick = sst_game_pose_tick();
+@@ -73,6 +70,24 @@ static void prop_leave(const SstScene *next) {
+         if (ENV("SST_TRACE")) LOG("[sst-prop] drop id=%u seq=%u sent=%u\n", drops[i].key.placed_id, drops[i].sequence, sent ? 1u : 0u);
+     }
+ }
++static void prop_leave(const SstScene *next) {
++    if (!g_sst.sync_props || sst_net_status(NULL, 0) != SST_ONLINE) { sst_prop_local_reset(prop_ledger()); return; }
++    SstProp drops[SST_PROP_LOCAL];
++    size_t count = sst_prop_local_leave(prop_ledger(), next, drops, SST_PROP_LOCAL);
++    if (count) prop_send_drops(drops, count);
++}
++// Local defeat while carrying: the death sequence pauses the bridge (event/pause), so without
++// this peers only park the pot on carry-freshness expiry and the DROP waits for Continue.
++// Game thread, bridge mutex held (prop_tick), no guest memory: the DROP is built from the
++// ledger's last in-hand sample. The released tracks are gone, so the Continue reload's leave
++// sends nothing more for them.
++static void prop_defeat(const SstLocal *l) {
++    if (!sst_prop_defeat_step(&props_bridge.defeat, l->valid, l->pose.health, l->pose.max_health)) return;
++    SstProp drops[SST_PROP_LOCAL];
++    size_t count = sst_prop_local_release(prop_ledger(), drops, SST_PROP_LOCAL);
++    if (ENV("SST_TRACE")) LOG("[sst-prop] defeat release drops=%u\n", (unsigned)count);
++    if (count) prop_send_drops(drops, count);
++}
+ // Render-thread entry (sst_game_set_scene_leave): no guest memory, bridge mutex only.
+ static void prop_scene_leaving(const SstScene *next) {
+     pthread_mutex_lock(&props_bridge.mu);
+@@ -320,6 +335,8 @@ static void prop_tick(SstLocal l, uint32_t load, bool allowed, bool pause) {
+     // resets the ledger when the setting is off or offline).
+     if (l.scene.stage[0]) prop_leave(&l.scene);
+     else if (!g_sst.sync_props || sst_net_status(NULL, 0) != SST_ONLINE) sst_prop_local_reset(prop_ledger());
++    // Before the allowed/pause split: death runs inside an event, where the bridge is paused.
++    if (l.valid && l.scene.stage[0] && g_sst.sync_props && sst_net_status(NULL, 0) == SST_ONLINE) prop_defeat(&l);
+     if ((!allowed && !pause) || !g_sst.sync_props || sst_net_status(NULL, 0) != SST_ONLINE) {
+         if (!g_sst.sync_props || sst_net_status(NULL, 0) != SST_ONLINE) prop_suspend();
+         else prop_clear();
+@@ -421,6 +438,7 @@ static void prop_send(PropBinding *b, bool held, uint64_t now) {
+             memcpy(t.matrix, fly.matrix, sizeof t.matrix);
+             for (unsigned i = 0; i < 3; i++) t.velocity[i] = v[i] * 30.0f;
+             if (!sst_prop_event_valid(&t)) return;
++            if (!sst_prop_defeat_allows(&props_bridge.defeat, t.phase)) { b->throw_until = 0; return; }
+             SstPropLocal *ledger = prop_ledger(), approved = *ledger;
+             if (!sst_prop_local_outgoing(ledger, &t)) { b->throw_until = 0; return; }
+             if (!sst_props_update(&props_bridge.state, sst_net_my_id(), props_bridge.generation, &t, now)) {
+@@ -464,6 +482,8 @@ static void prop_send(PropBinding *b, bool held, uint64_t now) {
+     memcpy(p.matrix, native.matrix, sizeof p.matrix);
+     if (!sst_prop_valid(&p)) return;
+     b->sent_at = now;
++    // Defeated: the DROP is out; a CARRY would re-acquire the pot on the host and on peers.
++    if (!sst_prop_defeat_allows(&props_bridge.defeat, p.phase)) return;
+     // Wiring step 1: the ledger approves every own event first. After a host REVOKE it keeps this
+     // acquisition's CARRY off the wire and out of local state (so the winner's stream is accepted
+     // here too), and refuses the loser's putdown PLACE, which must not move the winner's object.
+@@ -754,6 +774,7 @@ RT_ON_RESET(sst_prop_bridge_reset) {
+     sst_props_reset(&props_bridge.state); props_bridge.enabled = props_bridge.discovered = false;
+     props_bridge.player = 0; props_bridge.load = props_bridge.generation = 0;
+     sst_prop_local_reset(&props_bridge.local); props_bridge.local_generation = 0;
++    props_bridge.defeat = (SstPropDefeat){0};
+     memset(&sst_prop_lifecycle_stats,0,sizeof sst_prop_lifecycle_stats);
+     props_bridge.traced = false; props_bridge.trace_at = 0;
+ }
+-- 
+2.43.0
+
