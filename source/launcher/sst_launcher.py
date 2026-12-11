@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """SST Update & Play. Standard library only; game/save data never enters managed updates."""
 from __future__ import annotations
-import argparse, ast, contextlib, ctypes, errno, hashlib, hmac, http.server, io, json, os, platform, re, secrets, shutil
+import argparse, ast, contextlib, ctypes, errno, hashlib, hmac, http.client, http.server, io, json, os, platform, re, secrets, shutil
 import socket, ssl, stat, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, webbrowser, zipfile
 from pathlib import Path, PurePosixPath
 
@@ -61,6 +61,12 @@ def safe_name(name: str) -> str:
         raise UpdateError('An update tried to include game files, saves or user configuration.')
     return name
 
+def release_id_ok(rid):
+    # Windows drops a trailing '.' from folder names (versions/v1. becomes versions/v1, which prune then
+    # treats as unlisted) and reserves device names; such IDs never become version folders.
+    return (isinstance(rid,str) and bool(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,95}',rid)) and not rid.endswith('.')
+            and not re.fullmatch(r'(?i)(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(\..*)?',rid))
+
 def platform_key():
     if platform.machine().lower() not in {'amd64','x86_64'}: raise UpdateError('This build supports x64 PCs.')
     return ('windows' if os.name=='nt' else 'linux')+'-x86_64'
@@ -83,26 +89,37 @@ def location(value: str, base: str|None=None) -> str:
     if u.scheme:raise UpdateError('Online updates require HTTPS. Local folders are also supported.')
     return str(Path(value).absolute())
 
+class _HttpsRedirects(urllib.request.HTTPRedirectHandler):
+    # Checked on every hop: an https -> http -> https chain must not pass because only its last hop is HTTPS.
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlparse(req.full_url).scheme=='https' and urllib.parse.urlparse(newurl).scheme!='https':
+            fp.close();raise UpdateError('An update redirected away from HTTPS.')
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
 def open_source(value: str, ca_file: Path|None=None, timeout=45):
     u=urllib.parse.urlparse(value)
     if not u.scheme or (os.name=='nt' and re.match(r'^[A-Za-z]:[\\/]',value)):
         return Path(value).open('rb')
     ctx=ssl.create_default_context(cafile=str(ca_file) if ca_file and ca_file.exists() else None)
     request=urllib.request.Request(value,headers={'User-Agent':'SST-Update-Play/1','Cache-Control':'no-cache'})
-    response=urllib.request.urlopen(request,context=ctx,timeout=timeout)
+    response=urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx),_HttpsRedirects).open(request,timeout=timeout)
     final=urllib.parse.urlparse(response.geturl())
     if u.scheme=='https' and final.scheme!='https': response.close();raise UpdateError('An update redirected away from HTTPS.')
     return response
 
 def fetch_json(value: str, ca_file=None, expected=None, timeout=45):
-    with open_source(value,ca_file,timeout) as f: raw=f.read(MAX_JSON+1)
+    # http.client errors (a non-HTTP reply) and RecursionError (deeply nested JSON) are not OSError/ValueError:
+    # they must still become UpdateError so check() can fall back to the installed build.
+    try:
+        with open_source(value,ca_file,timeout) as f: raw=f.read(MAX_JSON+1)
+    except http.client.HTTPException as exc: raise UpdateError('The update channel did not answer over HTTP.') from exc
     if len(raw)>MAX_JSON: raise UpdateError('Update metadata is too large.')
     if expected and hashlib.sha256(raw).hexdigest()!=expected: raise UpdateError('Update metadata checksum mismatch.')
     try: return json.loads(raw)
-    except ValueError as exc: raise UpdateError('The update channel did not return valid metadata.') from exc
+    except (ValueError,RecursionError) as exc: raise UpdateError('The update channel did not return valid metadata.') from exc
 
 def validate_manifest(data):
-    if data.get('schema')!=1 or data.get('app')!=APP_ID or not isinstance(data.get('files'),dict):
+    if not isinstance(data,dict) or data.get('schema')!=1 or data.get('app')!=APP_ID or not isinstance(data.get('files'),dict):
         raise UpdateError('This is not an SST runtime manifest.')
     files=data['files'];seen=set();total=0
     if not 1<=len(files)<=30000: raise UpdateError('Unexpected update file count.')
@@ -438,7 +455,7 @@ class Launcher:
         data=fetch_json(source,self.ca)
         if not isinstance(data,dict) or data.get('schema')!=1 or data.get('app')!=APP_ID or not isinstance(data.get('release'),dict):raise UpdateError('This channel is not for Skyward Sword Together.')
         release=data['release'];rid=release.get('id','')
-        if not isinstance(rid,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,95}',rid):raise UpdateError('Invalid release identifier.')
+        if not release_id_ok(rid):raise UpdateError('Invalid release identifier.')
         if type(release.get('sequence'))!=int or type(release.get('protocol'))!=int:raise UpdateError('Invalid release version.')
         return data
 
@@ -450,7 +467,7 @@ class Launcher:
         if release['sequence']<active.get('sequence',0):return 'The channel offers an older build. Use Roll back explicitly to downgrade.'
         if release['sequence']==active.get('sequence'):return 'The channel offers a different build with the same version number. Your installed build was kept.'
         # After an explicit rollback, the newer build stays the floor for the channel.
-        if previous.get('sequence',0)>active.get('sequence',0) and release['id']!=previous.get('id') and release['sequence']<previous['sequence']:
+        if previous.get('sequence',0)>active.get('sequence',0) and release['id']!=previous.get('id') and release['sequence']<=previous['sequence']:
             return 'The channel offers a build older than one you already installed. Your installed build was kept.'
         return ''
 
@@ -518,8 +535,12 @@ class Launcher:
         versions=self.root/'versions';cache=self.root/'cache'
         if versions.is_dir():
             for item in versions.iterdir():
-                if (item.name.startswith('.staging-') or item.name.startswith('.damaged-')) and item.is_dir() and not item.is_symlink():
-                    shutil.rmtree(item,ignore_errors=True)
+                if item.is_symlink() or not item.is_dir():continue
+                # Staging folders never ran. A damaged folder was a live runtime: the game may have
+                # written saves there (its Windows default data root is the exe folder), so only
+                # files listed in its manifest go.
+                if item.name.startswith('.staging-'):shutil.rmtree(item,ignore_errors=True)
+                elif item.name.startswith('.damaged-'):self.remove_runtime(item)
         if cache.is_dir():
             for item in cache.glob('*.part'):item.unlink(missing_ok=True)
 
@@ -536,12 +557,17 @@ class Launcher:
     @staticmethod
     def remove_runtime(folder: Path):
         # Remove only files this launcher installed; anything else written there survives.
+        # Never through a link: folder itself (incl. a Windows junction) and every listed file must resolve inside it.
+        try:
+            real=folder.resolve(strict=True)
+            if real!=folder.parent.resolve(strict=True)/folder.name:return
+        except OSError:return
         try:files=validate_manifest(read_json(folder/'installed-manifest.json',None) or {})['files']
-        except (UpdateError,AttributeError):return
+        except UpdateError:return
         for name in files:
             with contextlib.suppress(OSError):
                 target=folder/name
-                if not target.is_symlink() and target.is_file():target.unlink()
+                if not target.is_symlink() and target.is_file() and target.resolve(strict=True).is_relative_to(real):target.unlink()
         with contextlib.suppress(OSError):(folder/'installed-manifest.json').unlink()
         for current,dirs,_ in sorted(os.walk(folder),key=lambda x:-len(x[0])):
             with contextlib.suppress(OSError):Path(current).rmdir()
@@ -607,8 +633,8 @@ class Launcher:
                             if total>size:raise UpdateError('Download exceeds its declared size.')
                             dst.write(chunk);h.update(chunk);self.report('Downloading SST update…',2+int(65*total/size))
                         dst.flush();os.fsync(dst.fileno())
-                except OSError as exc:
-                    if exc.errno==errno.ENOSPC:raise
+                except (OSError,http.client.HTTPException) as exc:
+                    if getattr(exc,'errno',None)==errno.ENOSPC:raise
                     raise UpdateError('The download was interrupted. Your installed build is unchanged; try Update & Play again.') from exc
                 if total!=size or h.hexdigest()!=package['sha256']:raise UpdateError('Download checksum failed. Your installed build is unchanged.')
                 os.replace(temp,archive)
@@ -655,7 +681,14 @@ class Launcher:
                     if not intact:break
                     intact=(final/name).is_file() and digest(final/name)==meta['sha256']
                 if not intact:
-                    os.rename(final,versions/f'.damaged-{release["id"]}-{secrets.token_hex(4)}');os.rename(stage,final)
+                    damaged=versions/f'.damaged-{release["id"]}-{secrets.token_hex(4)}';os.rename(final,damaged)
+                    # Cleanup removes only manifest-listed files; a crash leftover without a readable
+                    # manifest gets this release's list, or it would stay on disk forever.
+                    if damaged.is_dir() and not damaged.is_symlink():
+                        try:validate_manifest(read_json(damaged/'installed-manifest.json',None))
+                        except UpdateError:
+                            with contextlib.suppress(OSError):atomic_json(damaged/'installed-manifest.json',manifest)
+                    os.rename(stage,final)
             else:os.rename(stage,final)
             previous=self.state.get('previous') if active and active['id']==release['id'] else active
             next_state={'active':{**{k:release[k] for k in ['id','sequence','protocol']},'entrypoint':manifest['entrypoint']},'previous':previous}

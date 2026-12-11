@@ -177,6 +177,99 @@ class LauncherSelfUpdate(Fixture):
         self.assertTrue(m.upgrade_launcher(self.app.root,self.feed(raw),str(self.releases/'feed.json')))
         self.assertEqual((self.app.root/'sst_launcher.py').read_bytes(),raw)
 
+def raw_reply(test,reply):
+    """Loopback socket that answers every request with these exact bytes, then closes."""
+    s=socket.socket();s.bind(('127.0.0.1',0));s.listen(8);test.addCleanup(s.close)
+    def loop():
+        while True:
+            try:c,_=s.accept()
+            except OSError:return
+            with c:c.recv(65536);c.sendall(reply)
+    threading.Thread(target=loop,daemon=True).start();return f'http://127.0.0.1:{s.getsockname()[1]}/'
+
+class HostileChannel(Fixture):
+    """Review 2026-12-11: replies that are not OSError/ValueError must not skip the offline fallback."""
+    serve=Offline.serve;install_then=Offline.install_then
+    def test_non_http_reply_still_plays_installed_build(self):
+        self.install_then(raw_reply(self,b'NOT-HTTP\r\n\r\n')+'sst-updates.json')
+    def test_deeply_nested_json_still_plays_installed_build(self):
+        self.install_then(raw_reply(self,b'HTTP/1.0 200 OK\r\n\r\n'+b'['*200000)+'sst-updates.json')
+    def test_truncated_chunked_download_is_an_update_error(self):
+        self.release();self.app.run('update');feed=self.release('v2',2,{'skyrecomp':b'x'*200000});url=raw_reply(self,b'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1000\r\nshort')
+        files={'feed.json':(json.dumps({**feed,'release':{**feed['release'],'platforms':{'linux-x86_64':{**feed['release']['platforms']['linux-x86_64'],'url':url+'v2.zip'}}}}).encode(),'full'),
+               'v2.json':((self.releases/'v2.json').read_bytes(),'full')}
+        self.app.config['feed']=self.serve(files)+'feed.json'
+        with self.assertRaisesRegex(m.UpdateError,'interrupted.*unchanged'):self.app.run('update')
+        self.assertEqual(self.app.state['active']['id'],'v1');self.assertEqual(self.leftovers(),[])
+    def test_https_redirect_through_plain_http_is_refused(self):
+        if not shutil.which('openssl'):self.skipTest('OpenSSL required for local TLS certificate')
+        import ssl,subprocess
+        key,cert=self.base/'key.pem',self.base/'cert.pem'
+        subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost,IP:127.0.0.1',
+                        '-keyout',str(key),'-out',str(cert)],check=True,timeout=30,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        def tls(routes):
+            server=http.server.ThreadingHTTPServer(('127.0.0.1',0),Redirecting);server.routes=routes
+            ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(cert,key);server.socket=ctx.wrap_socket(server.socket,server_side=True)
+            threading.Thread(target=server.serve_forever,daemon=True).start();self.addCleanup(server.server_close);self.addCleanup(server.shutdown)
+            return f'https://127.0.0.1:{server.server_port}/'
+        attacker=tls({'feed.json':b'{"attacker":"feed"}'})
+        hop=http.server.ThreadingHTTPServer(('127.0.0.1',0),Redirecting);hop.routes={'hop':attacker+'feed.json'}
+        threading.Thread(target=hop.serve_forever,daemon=True).start();self.addCleanup(hop.server_close);self.addCleanup(hop.shutdown)
+        legit=tls({'feed.json':f'http://127.0.0.1:{hop.server_port}/hop'})
+        with self.assertRaisesRegex(m.UpdateError,'away from HTTPS'):m.fetch_json(legit+'feed.json',cert)
+
+class Redirecting(http.server.BaseHTTPRequestHandler):
+    """str route: 302 to it. bytes route: 200 with that body."""
+    def log_message(self,*a):pass
+    def do_GET(self):
+        target=self.server.routes.get(self.path.lstrip('/'))
+        if isinstance(target,str):self.send_response(302);self.send_header('Location',target);self.send_header('Content-Length','0');self.end_headers()
+        elif target is None:self.send_response(404);self.send_header('Content-Length','0');self.end_headers()
+        else:self.send_response(200);self.send_header('Content-Length',str(len(target)));self.end_headers();self.wfile.write(target)
+
+class ReviewHardening(Fixture):
+    def test_release_ids_windows_would_rename_are_refused(self):
+        for rid in ['v1.','CON','nul.v1','Com1','LPT9.x']:
+            m.atomic_json(self.releases/'f.json',{'schema':1,'app':m.APP_ID,'release':{'id':rid,'sequence':1,'protocol':1}})
+            with self.subTest(rid=rid),self.assertRaisesRegex(m.UpdateError,'Invalid release identifier'):self.app._channel(str(self.releases/'f.json'))
+        for rid in ['v1','2026.12.11-x','console','v1.2']:
+            m.atomic_json(self.releases/'f.json',{'schema':1,'app':m.APP_ID,'release':{'id':rid,'sequence':1,'protocol':1}})
+            with self.subTest(rid=rid):self.app._channel(str(self.releases/'f.json'))
+    def test_non_object_manifest_is_an_update_error(self):
+        for value in [[1],'x',None,5]:
+            with self.subTest(value=value),self.assertRaises(m.UpdateError):m.validate_manifest(value)
+    def test_other_build_with_the_floor_sequence_is_refused_after_rollback(self):
+        self.release('v1',1);self.app.run('update');self.release('v3',3,{'skyrecomp':b'v3'});self.app.run('update');self.app.run('rollback')
+        self.release('v3b',3,{'skyrecomp':b'v3b'})
+        with self.assertRaisesRegex(m.UpdateError,'older than one you already installed'):self.app.run('update')
+        self.assertEqual(self.app.state['active']['id'],'v1')
+    def test_prune_never_deletes_through_a_planted_link(self):
+        outside=self.base/'outside';outside.mkdir();(outside/'header.h').write_bytes(b'SDK');(outside/'skyrecomp').write_bytes(b'#!/bin/sh\nexit 0\n')
+        self.release('v1',1);self.app.run('update');old=self.app.root/'versions/v1'
+        shutil.rmtree(old/'compiler');os.symlink(outside,old/'compiler')
+        for i in (2,3):self.release(f'v{i}',i,{'skyrecomp':f'build {i}'.encode(),'compiler/header.h':b'SDK'});self.app.run('update')
+        self.assertEqual((outside/'header.h').read_bytes(),b'SDK')
+        # The whole runtime folder replaced by a link (a Windows junction is not is_symlink() there).
+        linked=self.app.root/'versions/v9';shutil.copytree(self.app.root/'versions/v2',outside/'runtime');os.symlink(outside/'runtime',linked)
+        self.app.remove_runtime(linked);self.assertTrue((outside/'runtime/skyrecomp').is_file())
+    def test_damaged_crash_leftover_without_manifest_is_still_cleaned(self):
+        self.release();self.app.run('update')
+        for broken,rid,seq in ((None,'v2',2),(b'',('v4'),4)):
+            damaged=self.app.root/'versions'/rid;damaged.mkdir();(damaged/'skyrecomp').write_bytes(b'')
+            if broken is not None:(damaged/'installed-manifest.json').write_bytes(broken)
+            self.release(rid,seq,{'skyrecomp':b'new','compiler/header.h':b'SDK'});self.app.run('update')
+            self.release(f'v{seq+1}',seq+1,{'skyrecomp':b'next','compiler/header.h':b'SDK'});self.app.run('update')
+            self.assertEqual([p.name for p in (self.app.root/'versions').iterdir() if p.name.startswith('.')],[])
+    def test_damaged_folder_keeps_files_the_launcher_did_not_install(self):
+        # The engine's Windows default data root is its exe folder: a save written there must survive repair.
+        self.release('v1',1);self.app.run('update');folder=self.app.active_dir()
+        (folder/'save/save_0').mkdir(parents=True);(folder/'save/save_0/wiiking2.sav').write_bytes(b'save')
+        (folder/'skyrecomp').write_bytes(b'quarantined');self.app.run('update');self.app.verify_entrypoint()
+        self.release('v2',2,{'skyrecomp':b'new','compiler/header.h':b'SDK'});self.app.run('update')
+        damaged=[p for p in (self.app.root/'versions').iterdir() if p.name.startswith('.damaged-')]
+        self.assertEqual(len(damaged),1);self.assertEqual((damaged[0]/'save/save_0/wiiking2.sav').read_bytes(),b'save')
+        self.assertFalse((damaged[0]/'skyrecomp').exists())
+
 PREFIX='Skyward Sword Together/'
 class WindowsPatches(Fixture):
     """Patch ZIPs built by publish.windows_release, applied by the launcher."""
