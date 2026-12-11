@@ -924,11 +924,17 @@ DROP against the 16/s placement allowance. See `object-sync-next.md` for the
 native hooks that are still missing.
 
 `server/relay.js` ports the host's 0x32/0x34/0x36 validation, gates, rates and
-arbiter per relay room, keyed by team. One difference is deliberate: the relay
-ignores a malformed 0x32/0x34 instead of closing the sender.
+arbiter, and its 0x33 pickup receipts, per relay room, keyed by team. It also
+forwards the OR-merged FLAG value, replays WORLD_REQUEST in the host's order
+(CHEST by index, fresh poses, area pickup snapshots, FLAG by key, WORLD_DONE),
+starts a replacing connection without scene or pose, keeps a recent session's
+ID for a rejoin, treats an empty room as "public" and answers malformed core
+frames with the host's ERROR reason before closing. One difference is
+deliberate: the relay ignores a malformed 0x32/0x34 instead of closing the sender.
 `client/tests/relay_parity_test.js` runs the same frame scripts against the
 built-in host and the relay. It requires byte-identical delivery of 0x12,
-0x32, 0x34, 0x35 and 0x36.
+0x32, 0x33, 0x34, 0x35 and 0x36, and of FLAG, CHEST, POSE and ERROR in its
+world-state, reconnect and room scenarios.
 
 ## Experimental small-carry pose context (not delivered in render65)
 

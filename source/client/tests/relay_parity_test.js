@@ -3,9 +3,11 @@
 // host_fixture binary built from the client sources) and the standalone Node relay
 // (server/relay.js). For the optional SKEL 0x12, ENEMY_ANIM 0x35 and object messages
 // 0x32/0x34/0x36, every receiver must get the same frames in the same order, byte for byte
-// (sender IDs are mapped to player names). Backpressure is compared by property, since both
-// thresholds sit behind kernel socket buffers.
+// (sender IDs are mapped to player names). The same holds for FLAG merging, CHEST/FLAG/POSE
+// world replay order, PICKUP 0x33 receipts, reconnect/rejoin state and fatal ERROR replies.
+// Backpressure is compared by property, since both thresholds sit behind kernel socket buffers.
 // Usage: node tests/relay_parity_test.js build/host_fixture
+// SST_PARITY_ONLY=<name part> runs matching scenarios only; SST_PARITY_TRACE=1 prints the host traces.
 'use strict';
 const assert = require('assert');
 const net = require('net');
@@ -15,17 +17,19 @@ const { spawn } = require('child_process');
 const { createRelay, PROTO, frame, strBuf } = require(process.env.SST_RELAY_JS ? path.resolve(process.env.SST_RELAY_JS) : path.join(__dirname, '../../server/relay.js'));
 
 const HELLO = 0x01, WELCOME = 0x02, LEAVE = 0x04, ERROR = 0x05, PING = 0x06, PONG = 0x07, SCENE = 0x10, POSE = 0x11,
-  SKEL = 0x12, RESYNC = 0x22, ENEMY = 0x30, MOTION = 0x31, PROP = 0x32, PROPS_ALL = 0x34, ANIM = 0x35, PROP_EVENT = 0x36;
+  SKEL = 0x12, FLAG = 0x20, WORLD_REQUEST = 0x21, RESYNC = 0x22, CHEST = 0x23, WORLD_DONE = 0x24, ENEMY = 0x30,
+  MOTION = 0x31, PROP = 0x32, PICKUP = 0x33, PROPS_ALL = 0x34, ANIM = 0x35, PROP_EVENT = 0x36;
 const COMPARED = new Set([ERROR, SKEL, PROP, PROPS_ALL, ANIM, PROP_EVENT]);
-const FORWARDED = new Set([POSE, SKEL, ENEMY, MOTION, PROP, PROPS_ALL, ANIM, PROP_EVENT]);
+// PICKUP and WORLD_DONE are host-originated without a sender ID prefix.
+const FORWARDED = new Set([SCENE, POSE, SKEL, FLAG, RESYNC, CHEST, ENEMY, MOTION, PROP, PROPS_ALL, ANIM, PROP_EVENT]);
 const ROOM = 'room', TEAM = 'team';
 const fixture = process.argv[2] ? path.resolve(process.argv[2]) : path.join(__dirname, '../build/host_fixture');
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
 // ---- backends
-function startHost() {
+function startHost(room = ROOM) {
   return new Promise((resolve, reject) => {
-    const child = spawn(fixture, ['0', ROOM], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(fixture, ['0', room], { stdio: ['pipe', 'pipe', 'pipe'] });
     let out = '', err = '', started = false;
     const exited = new Promise(r => child.on('exit', (code, signal) => r({ code, signal })));
     child.stderr.on('data', d => { err += d; });
@@ -53,13 +57,14 @@ async function startRelay() {
 }
 
 // ---- raw protocol peers
-function connect(port, name, session, team = TEAM) {
+function connect(port, name, session, team = TEAM, room = ROOM) {
   return new Promise((resolve, reject) => {
     const c = { name, sock: null, frames: [], buf: Buffer.alloc(0), closed: false, waiters: [], id: 0 };
+    c.done = new Promise(r => { c.onClose = r; });
     c.sock = net.connect(port, '127.0.0.1', () => {
       c.sock.setNoDelay(true);
       const hello = Buffer.alloc(2); hello.writeUInt16LE(PROTO);
-      c.sock.write(frame(HELLO, hello, strBuf(name), strBuf(ROOM), strBuf(team), Buffer.alloc(16, session)));
+      c.sock.write(frame(HELLO, hello, strBuf(name), strBuf(room), strBuf(team), Buffer.alloc(16, session)));
     });
     c.sock.on('data', chunk => {
       c.buf = Buffer.concat([c.buf, chunk]);
@@ -72,7 +77,7 @@ function connect(port, name, session, team = TEAM) {
         c.waiters = c.waiters.filter(w => !w(f));
       }
     });
-    c.sock.on('close', () => { c.closed = true; if (!c.id) reject(new Error(`${name} refused`)); });
+    c.sock.on('close', () => { c.closed = true; c.onClose(); if (!c.id) reject(new Error(`${name} refused`)); });
     c.sock.on('error', () => {});
   });
 }
@@ -121,6 +126,15 @@ function anim({ stage = 'D100', room = 2, layer = 0, profile = 0x16d, clip = 0x1
   d.writeFloatLE(frameAt, 25); d.writeFloatLE(length, 29); d.writeFloatLE(speed, 33); d.writeFloatLE(rate, 37);
   return Buffer.concat([strBuf(stage), Buffer.from([room, layer]), d]);
 }
+// Pickup request 0x33 (direction 0): placed class0 by default; placed 0xffff + token for a drop.
+function pickup({ stage = 'F001r', room = 1, layer = 1, entrance = 5, placed = 5, params = (255 << 10) | 2, item = 2, seq = 1, token = 0n } = {}) {
+  const t = Buffer.alloc(23);
+  t.writeUInt16LE(placed, 0); t.writeUInt32LE(params >>> 0, 2); t.writeUInt16LE(item, 6); t.writeUInt32LE(seq >>> 0, 8);
+  t.writeBigUInt64LE(BigInt(token), 12);
+  return Buffer.concat([Buffer.from([0]), strBuf(stage), Buffer.from([room, layer, entrance]), t.subarray(0, 20)]);
+}
+const flag = (kind, index, value) => Buffer.from([kind, index & 0xff, index >> 8, value]);
+const chest = (index, item) => { const b = Buffer.alloc(4); b.writeUInt16LE(index, 0); b.writeUInt16LE(item, 2); return b; };
 const PH = { CARRY: 1, PLACE: 2, THROW: 3, BREAK: 4, DROP: 5, REVOKE: 6 };
 function prop(phase, seq, { stage = 'F001r', room = 1, layer = 1, entrance = 5, placed = 9, profile = 0x1f1, params = 0,
   keyRoom = room, keyLayer = layer, tick = 100, matrix = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0], pos = [0, 0, 0],
@@ -145,12 +159,32 @@ function prop(phase, seq, { stage = 'F001r', room = 1, layer = 1, entrance = 5, 
 
 // ---- scenario context
 class Session {
-  constructor(backend) { this.backend = backend; this.peers = new Map(); this.byId = new Map([[0, 'host']]); this.session = 1; }
+  constructor(backend) { this.backend = backend; this.peers = new Map(); this.byId = new Map([[0, 'host']]); this.session = 1; this.sessions = new Map(); }
   async join(...names) { // sequential, so both backends hand out identical IDs
-    for (const name of names) {
-      const c = await connect(this.backend.port, name, this.session++);
-      this.peers.set(name, c); this.byId.set(c.id, name);
-    }
+    for (const name of names) await this.joinRoom(name, ROOM);
+  }
+  async joinRoom(name, room) {
+    const session = this.sessions.get(name) ?? this.session++;
+    const c = await connect(this.backend.port, name, session, TEAM, room);
+    this.sessions.set(name, session); this.peers.set(name, c); this.byId.set(c.id, name);
+  }
+  // Same session again: replaces a live connection (kept as `alias`) or rejoins after a disconnect.
+  async rejoin(name, alias) {
+    const old = this.peer(name);
+    if (alias) this.peers.set(alias, old);
+    await this.joinRoom(name, ROOM);
+    if (alias && !old.closed) await old.done;
+  }
+  // A malformed frame: the built-in host answers ERROR(reason) and closes.
+  async fatal(name, type, body) {
+    const c = this.peer(name); c.sock.write(frame(type, body));
+    await Promise.race([c.done, wait(1500)]);
+  }
+  // Tagged WORLD_REQUEST: the host's flag replay is incremental, so wait for its WORLD_DONE.
+  async request(name, tag) {
+    const c = this.peer(name), b = Buffer.alloc(4); b.writeUInt32LE(tag);
+    const done = until(c, f => f.type === WORLD_DONE && f.body.equals(b), 3000).catch(() => {});
+    c.sock.write(frame(WORLD_REQUEST, b)); await done; await ping(c);
   }
   peer(name) { return this.peers.get(name); }
   // Writes one frame and waits for the host to have processed it, so sends from different
@@ -369,6 +403,138 @@ const scenarios = [
     assert.strictEqual(count(t.A, PROPS_ALL, 'C'), 2);
     assert.strictEqual(count(t.D, PROPS_ALL, 'A'), 1);
   } },
+  { name: 'PICKUP 0x33 claims, duplicates, team-wide ACK, gates, arrival snapshots, prune', compare: new Set([PICKUP, ERROR]), async run(s) {
+    await s.join('A', 'B', 'C');
+    await s.place('A', 'F001r', 1, 1, 5); await s.place('B', 'F001r', 1, 1, 2); await s.place('C', 'F001r', 2, 1);
+    for (const n of ['A', 'B', 'C']) await s.pose(n);
+    await s.send('A', PICKUP, pickup());                                   // NEW: every teammate, every area
+    await s.send('B', PICKUP, pickup({ entrance: 2 }));                    // DUPLICATE: snapshot to B only
+    await s.send('A', PICKUP, pickup());                                   // A's own retry: snapshot to A
+    await s.send('A', PICKUP, pickup({ seq: 0 }));                         // zero sequence: ignored
+    await s.send('A', PICKUP, pickup({ seq: 0xffffffff, placed: 6 }));     // older than A's last: ignored
+    await s.send('A', PICKUP, pickup({ seq: 1, placed: 6 }));              // same sequence, other key: ignored
+    const drop = { placed: 0xffff, params: 0x001bfc06, item: 6, token: 0x1234567890abcdefn };
+    await s.send('A', PICKUP, pickup({ ...drop, seq: 2 }));                // dynamic drop: keyed by collector
+    await s.send('B', PICKUP, pickup({ ...drop, seq: 2 }));                // same token, other collector: NEW
+    await s.send('A', PICKUP, pickup({ placed: 0xffff, token: 7n, seq: 3 })); // class0 dynamic
+    await s.send('A', PICKUP, pickup({ placed: 0xffff, token: 7n, seq: 4, params: (255 << 10) | 3, item: 3 })); // other reward: ignored
+    await s.send('C', PICKUP, pickup({ seq: 1, placed: 7 }));              // not in that area: ignored
+    await s.send('B', PICKUP, pickup({ seq: 4, placed: 8, params: (12 << 10) | 63, item: 171 })); // rarity resolution
+    await s.send('A', PICKUP, pickup({ seq: 5, placed: 8, params: (12 << 10) | 63, item: 173 })); // other roll: duplicate
+    await s.pose('B', { flags: 0x60 });
+    await s.send('B', PICKUP, pickup({ seq: 5, placed: 9 }));              // event state: not eligible
+    await s.join('D');
+    await s.place('D', 'F001r', 1, 1);                                     // arrival: snapshots in slot order
+    await s.place('C', 'F001r', 1, 1, 7);
+    await s.pose('D');
+    await s.request('D', 77);                                              // WORLD_REQUEST replays them too
+    for (const n of ['A', 'B', 'C', 'D']) await s.place(n, 'F001r', 3, 1); // everyone leaves: area pruned
+    await s.place('A', 'F001r', 1, 1); await s.pose('A');                  // new epoch, no snapshots
+    await s.send('A', PICKUP, pickup({ seq: 6 }));
+    await s.disconnect('A'); await s.rejoin('A', 'A0');                    // the last occupant left: pruned
+    await s.place('A', 'F001r', 1, 1);                                     // so no snapshots
+    await s.fatal('D', PICKUP, pickup().subarray(0, 20));                  // malformed request: ERROR + close
+    await s.sync();
+  }, check(t) {
+    const lines = (l, kind) => l.filter(x => x.startsWith(`33 0${kind}`));
+    // A, A drop, B drop, A dynamic, B rarity, then A's new-epoch claim: every teammate, any area.
+    for (const n of ['A0', 'B', 'C', 'D']) assert.strictEqual(lines(t[n], 1).length, n === 'D' ? 1 : 6);
+    assert.strictEqual(lines(t.B, 2).length, 1);
+    assert.strictEqual(lines(t.A0, 2).length, 2);
+    assert.deepStrictEqual(t.A, ['open']);
+    assert.strictEqual(lines(t.D, 2).length, 10);      // five on arrival, five on WORLD_REQUEST
+    assert.strictEqual(lines(t.C, 2).length, 5);
+    assert.ok(t.D.some(l => l.startsWith('5 ')) && t.D.at(-1) === 'closed');
+  } },
+  { name: 'FLAG merge/validation, CHEST cache clearing, WORLD_REQUEST replay order', compare: new Set([POSE, FLAG, CHEST, WORLD_DONE, ERROR]), async run(s) {
+    await s.join('A', 'B');
+    for (const n of ['A', 'B']) await s.place(n, 'F001r', 1, 1);
+    await s.send('A', FLAG, flag(2, 10, 1));
+    await s.send('A', FLAG, flag(0, 5, 1));
+    await s.send('A', FLAG, flag(0, 5, 2));     // forwarded as the merged value 3
+    await s.send('A', FLAG, flag(0, 5, 1));     // nothing new: not forwarded
+    await s.send('A', FLAG, flag(0, 6, 0));     // zero value: neither forwarded nor cached
+    await s.send('A', FLAG, flag(0, 206, 1));   // reserved trial flag: never shared
+    await s.send('A', FLAG, flag(2, 4141, 1));  // beyond the scene-chest range: cached
+    await s.send('A', CHEST, chest(4973, 94));  // shop location: clears scene index 4141, not story 813
+    await s.send('A', CHEST, chest(2000, 2));
+    await s.send('A', CHEST, chest(900, 3));
+    await s.send('A', CHEST, chest(900, 4));    // a location keeps its first reward
+    await s.send('A', FLAG, flag(2, 68, 1));    // chest 900's own receipt: owned by the CHEST
+    await s.pose('A');
+    await s.request('B', 9);                     // CHEST by index, POSE, FLAG by key, WORLD_DONE
+    await s.join('C', 'D');
+    await s.fatal('C', FLAG, Buffer.concat([flag(0, 7, 1), Buffer.from([0])]));
+    await s.fatal('D', FLAG, flag(16, 7, 1));
+    await s.sync();
+  }, check(t) {
+    assert.strictEqual(count(t.B, FLAG, 'A'), 4);
+    assert.ok(t.B.includes(`20 from=A 00050003`));
+    assert.strictEqual(count(t.B, FLAG, 'host'), 2);   // 0/5 and 2/10; the shop CHEST cleared 2/4141
+    assert.deepStrictEqual(t.B.filter(l => l.startsWith('23 from=host')).map(l => l.slice(-8)), ['84030300', 'd0070200', '6d135e00']);
+    assert.deepStrictEqual(t.C.slice(-2), ['5 13496e76616c69642073686172656420666c6167', 'closed']);
+    assert.strictEqual(t.D.at(-1), 'closed');
+  } },
+  { name: 'reconnect starts a fresh connection, rejoin keeps the id, fatal ERROR replies', compare: new Set([POSE, PICKUP, ERROR]), async run(s) {
+    await s.join('A', 'B');
+    for (const n of ['A', 'B']) { await s.place(n, 'F001r', 1, 1); await s.pose(n); }
+    await s.send('A', PICKUP, pickup({ seq: 5 }));
+    await s.rejoin('A', 'A0');                    // replacement connection: no scene, pose or pickup order yet
+    await s.pose('A');                            // not in B's area until its SCENE: not forwarded
+    await s.place('A', 'F001r', 1, 1); await s.pose('A');
+    await s.send('A', PICKUP, pickup({ seq: 1, placed: 6 }));
+    await s.place('B', 'F001r', 2, 1);
+    await s.rejoin('A', 'A1');                    // A was alone in room 1: its receipts end
+    await s.place('A', 'F001r', 1, 1);            // no snapshots on return
+    await s.join('C');
+    const c = s.peer('C').id;
+    await s.disconnect('C');
+    await s.rejoin('C');                          // a recent session gets its id back
+    assert.strictEqual(s.peer('C').id, c);
+    await s.fatal('C', PING, Buffer.from([1, 2, 3]));
+    await s.join('D');
+    await s.fatal('D', SCENE, Buffer.concat([scene('F001r', 1, 1), Buffer.from([0])]));
+    await s.sync();
+  }, check(t) {
+    assert.strictEqual(count(t.B, POSE, 'A'), 1);         // only after the replacement's SCENE
+    assert.strictEqual(t.A1.filter(l => l.startsWith('33 01')).length, 1);
+    assert.strictEqual(t.A.filter(l => l.startsWith('33')).length, 0);
+    assert.deepStrictEqual(t.C.slice(-2), ['5 0c496e76616c69642070696e67', 'closed']);
+    assert.deepStrictEqual(t.D.slice(-2), ['5 0d496e76616c6964207363656e65', 'closed']);
+  } },
+  { name: 'fatal ERROR reasons for malformed core frames; MOTION/ENEMY stage bytes', compare: new Set([ERROR, MOTION, ENEMY]), async run(s) {
+    await s.join('A', 'B');
+    for (const n of ['A', 'B']) await s.place(n, 'D-1', 2, 0);              // any 1..7 non-NUL stage bytes
+    for (const n of ['A', 'B']) await s.pose(n);
+    await s.send('A', MOTION, motion({ stage: 'D-1' }));
+    await s.send('A', ENEMY, enemy({ stage: 'D-1' }));
+    const long = 'D'.repeat(64), nul = Buffer.concat([Buffer.from([2, 0x44, 0]), Buffer.from([2, 0])]);
+    const bad = [[POSE, pose().subarray(0, 35)], [WORLD_REQUEST, Buffer.alloc(4)], [RESYNC, Buffer.alloc(1)],
+      [ENEMY, Buffer.concat([enemy().subarray(0, -1), Buffer.from([2])])],
+      [ENEMY, Buffer.concat([nul, Buffer.alloc(19)])], [MOTION, motion().subarray(0, -1)],
+      [MOTION, Buffer.concat([strBuf(long), motion().subarray(5)])], [CHEST, Buffer.alloc(3)], [CHEST, chest(0, 0)],
+      [SCENE, Buffer.concat([Buffer.from([2, 0x46, 0]), Buffer.from([1, 1, 0])])], [FLAG, Buffer.alloc(3)]];
+    for (let i = 0; i < bad.length; i++) {
+      const name = `X${i}`;
+      await s.join(name); await s.fatal(name, ...bad[i]);
+    }
+    await s.sync();
+  }, check(t) {
+    assert.strictEqual(count(t.B, MOTION, 'A') + count(t.B, ENEMY, 'A'), 2);
+    const reasons = Object.keys(t).filter(n => n.startsWith('X')).sort((a, b) => a.slice(1) - b.slice(1))
+      .map(n => { assert.strictEqual(t[n].at(-1), 'closed'); const b = Buffer.from(t[n].at(-2).split(' ')[1], 'hex'); return b.subarray(1).toString(); });
+    assert.deepStrictEqual(reasons, ['Invalid pose', 'Invalid world request', 'Invalid resync request', 'Invalid enemy event',
+      'Invalid enemy event', 'Invalid enemy movement', 'Invalid enemy movement', 'Invalid chest reward', 'Unsupported chest reward',
+      'Invalid scene', 'Invalid shared flag']);
+  } },
+  { name: 'empty room and "public" are one room', room: 'public', compare: new Set([POSE]), async run(s) {
+    await s.joinRoom('A', ''); await s.joinRoom('B', 'public');
+    for (const n of ['A', 'B']) await s.place(n, 'F001r', 1, 1);
+    for (const n of ['A', 'B']) await s.pose(n);
+    await s.sync();
+  }, check(t) {
+    assert.strictEqual(count(t.A, POSE, 'B') + count(t.B, POSE, 'A'), 2);
+  } },
 ];
 
 // ---- backpressure: a reader that stops reading loses droppable frames, never reliable ones.
@@ -438,9 +604,9 @@ async function relayOnly() {
 }
 
 // A HELLO from another build (or one too short to carry a version) gets one readable ERROR, then close.
-function rejectedHello(port, body) {
+function rejectedHello(port, body, type = HELLO) {
   return new Promise((resolve, reject) => {
-    const sock = net.connect(port, '127.0.0.1', () => sock.write(frame(HELLO, body)));
+    const sock = net.connect(port, '127.0.0.1', () => sock.write(frame(type, body)));
     let buf = Buffer.alloc(0); const types = [];
     sock.on('data', d => { buf = Buffer.concat([buf, d]); });
     sock.on('close', () => {
@@ -453,6 +619,16 @@ function rejectedHello(port, body) {
     sock.on('error', () => {});
     setTimeout(() => { sock.destroy(); }, 3000);
   });
+}
+// A current-protocol HELLO is parsed like sst_host.c hello(): strings under 64 bytes without NUL,
+// then exactly 16 session bytes. Anything but HELLO first is refused too.
+async function helloGate(backend) {
+  const proto = Buffer.alloc(2); proto.writeUInt16LE(PROTO);
+  const hello = (name, session = Buffer.alloc(16, 7)) => Buffer.concat([proto, name, strBuf(ROOM), strBuf(TEAM), session]);
+  const cases = [[hello(strBuf('n'.repeat(64))), 'Invalid join request'], [hello(Buffer.from([2, 0x41, 0])), 'Invalid join request'],
+    [hello(strBuf('n'), Buffer.alloc(15)), 'Invalid join request'], [hello(strBuf('n'), Buffer.alloc(17)), 'Invalid join request']];
+  for (const [body, why] of cases) assert.strictEqual(await rejectedHello(backend.port, body), why);
+  assert.strictEqual(await rejectedHello(backend.port, Buffer.alloc(4), PING), 'Expected join request');
 }
 async function versionGate(backend) {
   const old = Buffer.alloc(2); old.writeUInt16LE(PROTO - 1);
@@ -467,20 +643,23 @@ async function versionGate(backend) {
 (async () => {
   let failures = 0;
   for (const sc of scenarios) {
+    if (process.env.SST_PARITY_ONLY && !sc.name.includes(process.env.SST_PARITY_ONLY)) continue;
     const traces = [];
     for (const start of [startHost, startRelay]) {
-      const backend = await start();
+      const backend = await start(sc.room);
       const s = new Session(backend);
       try {
         await sc.run(s);
         traces.push({ name: backend.name, ids: s.ids(), trace: s.trace(sc.compare) });
-      } finally { s.close(); await backend.stop(); }
+      } catch (e) { traces.push({ name: backend.name, error: e }); } finally { s.close(); await backend.stop(); }
     }
     const [host, relay] = traces;
     try {
+      for (const b of traces) if (b.error) throw new Error(`${b.name} script failed: ${b.error.message}`);
       assert.deepStrictEqual(relay.ids, host.ids, 'player IDs differ');
       for (const peer of Object.keys(host.trace))
         assert.deepStrictEqual(relay.trace[peer], host.trace[peer], `receiver ${peer} differs`);
+      if (process.env.SST_PARITY_TRACE) console.log(JSON.stringify(host.trace, null, 1));
       sc.check(host.trace);
       const frames = Object.values(host.trace).reduce((n, l) => n + l.length - 1, 0);
       console.log(`parity ok: ${sc.name} (${frames} compared frames)`);
@@ -498,11 +677,14 @@ async function versionGate(backend) {
   }
   for (const start of [startHost, startRelay]) {
     const backend = await start();
-    try { await versionGate(backend); console.log(`version gate ok: ${backend.name} rejects other/missing protocol with a reason`); }
+    try {
+      await versionGate(backend); console.log(`version gate ok: ${backend.name} rejects other/missing protocol with a reason`);
+      await helloGate(backend); console.log(`hello gate ok: ${backend.name} rejects malformed joins and a non-HELLO first frame with the host reasons`);
+    }
     catch (e) { failures++; console.error(`VERSION GATE FAIL: ${backend.name}: ${e.message}`); } finally { await backend.stop(); }
   }
   try { await relayOnly(); console.log('relay-only ok: malformed 0x32/0x34 ignored without disconnect, team scoping'); }
   catch (e) { failures++; console.error(`RELAY-ONLY FAIL: ${e.message}`); }
   if (failures) { console.error(`relay parity: ${failures} failure(s)`); process.exit(1); }
-  console.log('relay parity PASS: C host and Node relay agree on 0x12/0x32/0x34/0x35/0x36 delivery');
+  console.log('relay parity PASS: C host and Node relay agree on 0x12/0x32/0x33/0x34/0x35/0x36, FLAG/CHEST/world replay, reconnect and ERROR delivery');
 })().catch(e => { console.error(e); process.exit(1); });

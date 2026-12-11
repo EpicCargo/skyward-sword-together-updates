@@ -15,7 +15,7 @@ const questFlags = new Set([326,373,383,384,387,394,398,472,477,482,553,561,575,
 const questReserved = new Set([35,326,360,361,373,382,383,384,386,387,394,395,398,472,473,477,478,481,482,547,548,549,550,551,552,553,554,555,556,557,558,559,560,561,575,635,636,639,663,664,771,707,708,813,814]);
 const crystalReceipts = new Set([934,935,936,938,940,941,942,943,944,945,946,947,3620,3636,3639]);
 const containerScenes = new Set(require('./reward-catalogue.json').filter(([i]) => i >= 832).map(([i]) => i));
-const MAX_FRAME = 65536;
+const MAX_FRAME = 65536; // the built-in host refuses client frames over 512 bytes; the relay keeps its limit
 // Monotonic milliseconds (like sst_now_ms in the C host): a wall-clock step on the relay machine
 // must not keep an old pose fresh or a stale enemy-motion incumbent elected.
 const wallStart = Date.now(), monoStart = performance.now();
@@ -23,8 +23,14 @@ const nowMs = () => wallStart + Math.floor(performance.now() - monoStart);
 const T = {
   HELLO: 0x01, WELCOME: 0x02, PLAYER_JOIN: 0x03, PLAYER_LEAVE: 0x04, ERROR: 0x05, PING: 0x06, PONG: 0x07,
   SCENE: 0x10, POSE: 0x11, SKEL: 0x12, FLAG: 0x20, WORLD_REQUEST: 0x21, RESYNC: 0x22, CHEST: 0x23, WORLD_DONE: 0x24, ENEMY: 0x30, MOTION: 0x31,
-  PROP: 0x32, PROPS_ALL: 0x34, ANIM: 0x35, PROP_EVENT: 0x36,
+  PROP: 0x32, PICKUP: 0x33, PROPS_ALL: 0x34, ANIM: 0x35, PROP_EVENT: 0x36,
 };
+// sst_host.c fail() reasons: the peer gets ERROR(reason), then the connection closes.
+const FATAL = { [T.SCENE]: 'Invalid scene', [T.POSE]: 'Invalid pose', [T.FLAG]: 'Invalid shared flag',
+  [T.WORLD_REQUEST]: 'Invalid world request', [T.CHEST]: 'Invalid chest reward', [T.RESYNC]: 'Invalid resync request',
+  [T.ENEMY]: 'Invalid enemy event', [T.MOTION]: 'Invalid enemy movement', [T.PING]: 'Invalid ping',
+  [T.PICKUP]: 'Invalid pickup request', [T.HELLO]: 'Invalid join request' };
+class Fatal extends Error {}
 const regularEnemies = new Set([
   0x14f, 0x156, 0x158, 0x15a, 0x15c, 0x15f, 0x162, 0x163, 0x164, 0x166,
   0x169, 0x16a, 0x16d, 0x16e, 0x170, 0x173, 0x174, 0x175, 0x176, 0x177,
@@ -238,6 +244,106 @@ function createPropArbiter() {
   return { arbitrate, release, prune, snapshots };
 }
 
+// ---- collected pickups 0x33: a port of client/src/sst_pickup.c (codec, validation, host
+// receipts) and the sst_host.c gates. One receipt table per relay room and team, like chests.
+const PICKUP = { AREAS: 16, PER_AREA: 256, RECORDS: 4096, WIRE_MAX: 96, DROP_PARAMS: 0x001bfc00 };
+const pickupItems = new Set([2, 3, 4, 32, 33, 34, 6, 7, 8, 40, 41, 42, 57, 60]);
+const pickupItem = item => pickupItems.has(item) || (item >= 141 && item <= 152) || (item >= 161 && item <= 176);
+const pickupZeroToken = t => t.every(v => v === 0);
+function pickupValid(p) { // sst_pickup_valid
+  if (!propStageLength(p.scene.stage) || !pickupItem(p.item) ||
+    (p.placed === 0xffff ? pickupZeroToken(p.token) : !pickupZeroToken(p.token))) return false;
+  const raw = p.params & 511, kind = (p.params >>> 20) & 15;
+  if (kind === 1) return p.placed === 0xffff && ((p.params & ~511) >>> 0) === PICKUP.DROP_PARAMS && raw === p.item;
+  const flag = (p.params >>> 10) & 255;
+  if (kind || (flag !== 255 && (flag >= 128 || p.placed === 0xffff))) return false;
+  if (raw === p.item) return true;
+  if (raw === 61 || raw === 62) return [165, 166, 168].includes(p.item);
+  if (raw === 63) return p.item === 171 || p.item === 173;
+  if (raw === 64) return p.item >= 174 && p.item <= 176;
+  return false;
+}
+function pickupKeyEqual(a, fromA, b, fromB) { // sst_pickup_key_equal
+  if (!propStageLength(a.scene.stage) || !propStageLength(b.scene.stage) || !sameArea(a.scene, b.scene)) return false;
+  if (a.placed === 0xffff || b.placed === 0xffff)
+    return a.placed === 0xffff && b.placed === 0xffff && !!fromA && fromA === fromB && !pickupZeroToken(a.token) && a.token.equals(b.token);
+  return a.placed === b.placed && a.params === b.params;
+}
+function pickupSameReward(a, b) {
+  if (a.placed !== b.placed || a.params !== b.params || !a.token.equals(b.token)) return false;
+  if (a.item === b.item) return true;
+  const raw = a.params & 511;
+  return raw >= 61 && raw <= 64 && ((a.params >>> 20) & 15) === 0 && pickupValid(a) && pickupValid(b);
+}
+function pickupDecode(b) { // sst_pickup_decode: direction 0 request, exact length
+  if (b.length < 26 || b.length > PICKUP.WIRE_MAX || b[0] !== 0) return null;
+  const n = b[1];
+  if (!n || n > 7 || b.length !== 25 + n) return null;
+  for (let i = 0; i < n; i++) if (!b[2 + i]) return null;
+  const o = 2 + n;
+  const p = { scene: { stage: b.toString('latin1', 2, o), room: b[o], layer: b[o + 1], entrance: b[o + 2] },
+    placed: b.readUInt16LE(o + 3), params: b.readUInt32LE(o + 5), item: b.readUInt16LE(o + 9),
+    sequence: b.readUInt32LE(o + 11), token: Buffer.from(b.subarray(o + 15, o + 23)) };
+  return pickupValid(p) ? p : null;
+}
+function pickupCommitBody(c, snapshot) { // sst_pickup_commit_encode
+  const p = c.pickup, stage = Buffer.from(p.scene.stage, 'latin1'), b = Buffer.alloc(31 + stage.length);
+  let o = 0;
+  b[o++] = snapshot ? 2 : 1; b[o++] = stage.length; stage.copy(b, o); o += stage.length;
+  b[o++] = p.scene.room; b[o++] = p.scene.layer; b[o++] = p.scene.entrance;
+  b.writeUInt16LE(p.placed, o); o += 2; b.writeUInt32LE(p.params >>> 0, o); o += 4; b.writeUInt16LE(p.item, o); o += 2;
+  b.writeUInt32LE(p.sequence >>> 0, o); o += 4; p.token.copy(b, o); o += 8;
+  b.writeUInt32LE(c.epoch >>> 0, o); o += 4; b.writeUInt16LE(c.from, o);
+  return b;
+}
+// Host receipts (sst_pickup_host_*): fixed slots, first free reused; slot order is snapshot order.
+function createPickupHost() {
+  let serial = 0;
+  const areas = new Array(PICKUP.AREAS).fill(null), records = new Array(PICKUP.RECORDS).fill(null);
+  const areaOf = scene => areas.findIndex(a => a && sameArea(a.scene, scene));
+  function begin(scene) {
+    if (!propStageLength(scene.stage)) return 0;
+    const old = areaOf(scene);
+    if (old >= 0) return areas[old].epoch;
+    if (serial === 0xffffffff) return 0; // never reuse an epoch after counter wrap
+    const i = areas.indexOf(null);
+    if (i < 0) return 0;
+    areas[i] = { scene: propArea(scene), epoch: ++serial, count: 0 };
+    return areas[i].epoch;
+  }
+  function prune(occupied) { // invalid input never clears anything (relay teams have no 16-player bound)
+    if (occupied.some(s => !propStageLength(s.stage))) return;
+    areas.forEach((a, i) => {
+      if (!a || occupied.some(s => sameArea(a.scene, s))) return;
+      records.forEach((r, j) => { if (r && r.area === i) records[j] = null; });
+      areas[i] = null;
+    });
+  }
+  function claim(from, p) { // -> { result: 'new' | 'duplicate' | 'invalid' | 'full', commit }
+    if (!from || !pickupValid(p)) return { result: 'invalid' };
+    const area = areaOf(p.scene);
+    if (area < 0) return { result: 'invalid' };
+    let empty = -1;
+    for (let i = 0; i < PICKUP.RECORDS; i++) {
+      const r = records[i];
+      if (!r) { if (empty < 0) empty = i; continue; }
+      if (r.area !== area || !pickupKeyEqual(r.commit.pickup, r.commit.from, p, from)) continue;
+      if (!pickupSameReward(r.commit.pickup, p)) return { result: 'invalid' };
+      return { result: 'duplicate', commit: r.commit };
+    }
+    if (empty < 0 || areas[area].count >= PICKUP.PER_AREA) return { result: 'full' };
+    const commit = { pickup: p, epoch: areas[area].epoch, from };
+    records[empty] = { area, commit }; areas[area].count++;
+    return { result: 'new', commit };
+  }
+  function snapshots(scene) {
+    if (!propStageLength(scene.stage)) return [];
+    const area = areaOf(scene);
+    return area < 0 ? [] : records.filter(r => r && r.area === area).map(r => pickupCommitBody(r.commit, true));
+  }
+  return { begin, prune, claim, snapshots };
+}
+
 // ---- encoding helpers
 class Reader {
   constructor(buf) { this.b = buf; this.o = 0; }
@@ -247,6 +353,8 @@ class Reader {
   u32() { this.need(4); const v = this.b.readUInt32LE(this.o); this.o += 4; return v; }
   bytes(n) { this.need(n); const v = this.b.subarray(this.o, this.o + n); this.o += n; return v; }
   str() { const n = this.u8(); return this.bytes(n).toString('utf8'); }
+  // sst_host.c rdstr: under SST_STR (64) bytes, no NUL; raw bytes (stages compare byte-exact).
+  hstr() { const n = this.u8(); if (n >= 64) throw new Error('long string'); const b = this.bytes(n); if (b.includes(0)) throw new Error('NUL in string'); return b; }
 }
 function strBuf(s) {
   let b = Buffer.from(String(s), 'utf8');
@@ -265,12 +373,18 @@ function frame(type, ...parts) {
 function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test hook for id wraparound
   const rooms = new Map();   // room name -> { players: Map<id, Player>, teams: Map<team, Map<key, Buffer>> }
   const sessions = new Map(); // session hex -> Player
-  let nextId = 1;
+  const history = [];         // sst_host.c HISTORY: the last 32 sessions keep their id for a rejoin
+  let nextId = 1, nextHistory = 0;
 
   function room(name) {
     let r = rooms.get(name);
-    if (!r) rooms.set(name, (r = { players: new Map(), teams: new Map(), chests: new Map(), props: createPropArbiter() }));
+    if (!r) rooms.set(name, (r = { players: new Map(), teams: new Map(), chests: new Map(), props: createPropArbiter(), pickups: new Map() }));
     return r;
+  }
+  function pickupHost(p) {
+    const r = room(p.room);
+    if (!r.pickups.has(p.team)) r.pickups.set(p.team, createPickupHost());
+    return r.pickups.get(p.team);
   }
   function teamCache(p) {
     const r = room(p.room);
@@ -283,12 +397,44 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
     if (!r.chests.has(p.team)) r.chests.set(p.team, new Map());
     return r.chests.get(p.team);
   }
-  function send(p, buf) { if (p.sock && !p.sock.destroyed) p.sock.write(buf); }
+  function send(p, buf) { if (p.sock && !p.sock.destroyed && !p.sock.writableEnded) p.sock.write(buf); }
   function others(p) { return [...room(p.room).players.values()].filter(o => o !== p && o.sock); }
   function forwarded(type, p, body) { return frame(type, u16(p.id), body); }
   // ---- optional object events, gated like sst_host.c (prop_eligible, prop_rate, prop_relay)
   function propPrune(r) {
     r.props.prune([...r.players.values()].filter(o => o.sock && o.scene.stage).map(o => ({ team: o.team, scene: o.scene })));
+  }
+  // sst_host.c pickup_prune: an area's receipts end only when no teammate remains in it.
+  function pickupPrune(r, team) {
+    if (!r.pickups.has(team)) return;
+    r.pickups.get(team).prune([...r.players.values()].filter(o => o.sock && o.team === team && o.scene.stage).map(o => o.scene));
+  }
+  function poseValid(pose) {
+    for (const off of [4, 8, 12, 24]) { const v = pose.readFloatLE(off); if (!Number.isFinite(v) || Math.abs(v) > 1000000) return false; }
+    return true;
+  }
+  function pickupEligible(p, pickup, now) {
+    return !!p.pose && p.pose.length === 36 && now >= p.poseTime && now - p.poseTime <= 5000 && poseValid(p.pose) &&
+      p.pose.readUInt16LE(30) > 0 && !(p.pose[34] & 0xc0) && sameArea(p.scene, pickup.scene) && !bossStage(pickup.scene.stage);
+  }
+  // sst_host.c pickup_request: authenticated, per-peer ordered claims; a NEW commit goes to the
+  // whole team in every area (including the collector's ACK); a DUPLICATE only to the requester.
+  function onPickup(p, body) {
+    const pickup = pickupDecode(body);
+    if (!pickup) throw new Fatal(FATAL[T.PICKUP]);
+    if (!pickup.sequence || !pickupEligible(p, pickup, nowMs())) return;
+    if (p.pickupLast) {
+      const delta = (pickup.sequence - p.pickupLast.sequence) >>> 0;
+      if (!delta) {
+        if (!pickupKeyEqual(pickup, p.id, p.pickupLast, p.id) || pickup.item !== p.pickupLast.item) return;
+      } else if (delta >= 0x80000000) return;
+    }
+    p.pickupLast = pickup;
+    const { result, commit } = pickupHost(p).claim(p.id, pickup);
+    if (result === 'duplicate') send(p, frame(T.PICKUP, pickupCommitBody(commit, true)));
+    if (result !== 'new') return;
+    const out = frame(T.PICKUP, pickupCommitBody(commit, false));
+    for (const o of room(p.room).players.values()) if (o.sock && o.team === p.team) send(o, out);
   }
   function propEligible(p, prop, now) {
     if (!p.pose || p.pose.length !== 36 || now < p.poseTime || now - p.poseTime > PROP.FRESH_MS) return false;
@@ -317,14 +463,24 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
 
   // Ids wrap after 0xfff0 joins; skip any id a retained session still holds so a long-lived
   // relay never gives a newcomer the id of a live (or reconnectable) player.
+  // Like sst_host.c, ids reserved for a recent session's rejoin are skipped too; only when
+  // nothing else is free (the tiny maxId test hook) may a reserved id be handed out.
   function allocId() {
     const used = new Set([...sessions.values()].map(s => s.id));
-    for (let n = 0; n < maxId; n++) {
-      const id = nextId;
-      nextId = nextId >= maxId ? 1 : nextId + 1;
-      if (!used.has(id)) return id;
+    for (const reserve of [true, false]) {
+      const taken = reserve ? new Set([...used, ...history.map(h => h.id)]) : used;
+      for (let n = 0; n < maxId; n++) {
+        const id = nextId;
+        nextId = nextId >= maxId ? 1 : nextId + 1;
+        if (!taken.has(id)) return id;
+      }
     }
     return 0;
+  }
+  // A fresh connection: what sst_host.c's zeroed Peer slot starts with.
+  function resetConnection(p) {
+    p.scene = { stage: '', room: 0, layer: 0, entrance: 0 }; p.sceneBody = Buffer.from([0, 0, 0, 0]);
+    p.pose = null; p.poseTime = 0; p.motionAt = 0; p.propRate = null; p.lastRequest = 0; p.pickupLast = null;
   }
   function onHello(sock, r) {
     // Check the version before parsing the rest so any other build (or a body too short to
@@ -335,31 +491,42 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
       sock.end(frame(T.ERROR, strBuf(`Update the mod: protocol mismatch (${sent}, relay ${PROTO})`)));
       return null;
     }
-    const name = r.str(), roomName = r.str(), team = r.str();
+    const name = r.hstr().toString('utf8');
+    // The UI labels an empty Room as public: either spelling joins the same room (sst_host.c hello).
+    const roomName = r.hstr().toString('utf8') || 'public', team = r.hstr().toString('utf8');
+    if (r.b.length - r.o !== 16) throw new Fatal(FATAL[T.HELLO]);
     const session = r.bytes(16).toString('hex');
     let p = sessions.get(session);
     if (p && p.room === roomName && p.team === team) {
       if (p.sock && p.sock !== sock) p.sock.destroy();  // reconnect replaces the old socket, keeps the id
       p.sock = sock;
       p.name = name;
+      // The host starts the replacement from a zeroed connection (no scene, pose, rates or pickup
+      // order) and prunes areas nobody occupies any more; the holder's object holds stay.
+      resetConnection(p);
+      const here = room(p.room);
+      pickupPrune(here, p.team);
+      propPrune(here);
       log(`reconnect #${p.id} ${name}`);
     } else {
       if (p) leave(p);
-      const id = allocId();
+      const kept = history.find(h => h.session === session && ![...sessions.values()].some(s => s.id === h.id));
+      const id = kept ? kept.id : allocId();
       if (!id) { sock.end(frame(T.ERROR, strBuf('Relay full'))); return null; }
-      p = { id, name, room: roomName, team, session, sock, scene: { stage: '', room: 0, layer: 0, entrance: 0 } };
+      if (!kept) history[nextHistory++ % 32] = { session, id };
+      p = { id, name, room: roomName, team, session, sock };
+      resetConnection(p);
       sessions.set(session, p);
       room(roomName).players.set(p.id, p);
       log(`join #${p.id} ${name} room="${roomName}" team="${team}"`);
     }
     const list = others(p);
     send(p, frame(T.WELCOME, u16(p.id), Buffer.from([list.length]),
-      ...list.flatMap(o => [u16(o.id), strBuf(o.name), strBuf(o.team), strBuf(o.scene.stage), Buffer.from([o.scene.room])])));
+      ...list.flatMap(o => [u16(o.id), strBuf(o.name), strBuf(o.team), o.sceneBody.subarray(0, o.sceneBody.length - 2)])));
     // Like sst_host.c hello(): each peer's scene, then its pose if fresh (any area), so the
     // joiner has presence before the first streamed sample or WORLD_REQUEST snapshot.
     for (const o of list) {
-      send(p, forwarded(T.SCENE, o,
-        Buffer.concat([strBuf(o.scene.stage), Buffer.from([o.scene.room, o.scene.layer, o.scene.entrance])])));
+      send(p, forwarded(T.SCENE, o, o.sceneBody));
       if (o.team === p.team && o.pose && nowMs() - o.poseTime < 1000) send(p, forwarded(T.POSE, o, o.pose));
     }
     for (const o of list) send(o, frame(T.PLAYER_JOIN, u16(p.id), strBuf(p.name), strBuf(p.team)));
@@ -372,6 +539,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
     r.players.delete(p.id);
     sessions.delete(p.session);
     for (const o of r.players.values()) send(o, frame(T.PLAYER_LEAVE, u16(p.id)));
+    pickupPrune(r, p.team);
     r.props.release(p.id);
     propPrune(r);
     log(`leave #${p.id} ${p.name}`);
@@ -380,21 +548,29 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
   function onFrame(state, type, body) {
     const r = new Reader(body);
     if (!state.p) {
-      if (type !== T.HELLO) throw new Error('expected HELLO');
+      if (type !== T.HELLO) throw new Fatal('Expected join request');
       state.p = onHello(state.sock, r);
       return;
     }
     const p = state.p;
     switch (type) {
-      case T.PING: send(p, frame(T.PONG, body.subarray(0, 4))); break;
+      case T.PING:
+        if (body.length !== 4) throw new Fatal(FATAL[T.PING]);
+        send(p, frame(T.PONG, body)); break;
       case T.SCENE: {
-        p.scene = { stage: r.str(), room: r.u8(), layer: r.u8(), entrance: r.u8() };
+        p.scene = { stage: r.hstr().toString('latin1'), room: r.u8(), layer: r.u8(), entrance: r.u8() };
+        if (r.o !== body.length) throw new Fatal(FATAL[T.SCENE]);
+        p.sceneBody = Buffer.from(body);
         p.pose = null; p.motionAt = 0;
         p.propRate = null;
         for (const o of others(p)) send(o, forwarded(T.SCENE, p, body));
+        const here = room(p.room);
+        // sst_host.c order: prune empty pickup areas, then this area's receipts as snapshots.
+        pickupPrune(here, p.team);
+        if (pickupHost(p).begin(p.scene))
+          for (const snap of pickupHost(p).snapshots(p.scene)) send(p, frame(T.PICKUP, snap));
         // A holder's objects stay behind in the area it left; an arrival learns the settled
         // placements and tombstones (sender 0) that other occupants still see.
-        const here = room(p.room);
         here.props.release(p.id);
         propPrune(here);
         if (!bossStage(p.scene.stage))
@@ -402,7 +578,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
         break;
       }
       case T.POSE:
-        if (body.length !== 36) throw new Error('invalid pose');
+        if (body.length !== 36) throw new Fatal(FATAL[T.POSE]);
         p.pose = body; p.poseTime = nowMs();
         // Exact stage+room+layer like sst_host.c forward(); entrance is not area identity.
         for (const o of others(p)) if (sameArea(o.scene, p.scene)) send(o, forwarded(T.POSE, p, body));
@@ -412,6 +588,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
         for (const o of others(p)) if (sameArea(o.scene, p.scene) && o.sock.writableLength < 6144) send(o, forwarded(T.SKEL, p, body));
         break;
       case T.FLAG: {
+        if (body.length !== 4 || body[0] >= 16) throw new Fatal(FATAL[T.FLAG]);
         const kind = r.u8(), index = r.u16(), value = r.u8();
         if (kind === 0 && (questReserved.has(index) || index >= 206 && index <= 210)) break;
         if (kind === 1 && (index === 199 || index === 490 || index === 508 || index === 180 || index === 113 || pouchItems.has(index) || index >= 108 && index <= 111)) break; // receipt/pouch transactions only
@@ -420,26 +597,31 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
              crystalReceipts.has(832 + index) || containerScenes.has(832 + index) || chestCache(p).has(832 + index))) break;
         const key = (kind << 16) | index;
         const cache = teamCache(p);
-        const prev = cache.get(key);
-        if (prev !== undefined && (prev | value) === prev) break;  // nothing new: don't rebroadcast
-        cache.set(key, (prev ?? 0) | value);
-        for (const o of others(p)) if (o.team === p.team) send(o, forwarded(T.FLAG, p, body));
+        // OR-merge into the team cache; rebroadcast the merged byte only when it gained bits.
+        const prev = cache.get(key) ?? 0, merged = prev | value;
+        if (merged === prev) break;
+        cache.set(key, merged);
+        const out = forwarded(T.FLAG, p, Buffer.from([kind, body[1], body[2], merged]));
+        for (const o of others(p)) if (o.team === p.team) send(o, out);
         break;
       }
       case T.WORLD_REQUEST: {
         if (body.length !== 0 && body.length !== 4 || body.length === 4 && !body.readUInt32LE(0))
-          throw new Error('invalid world request');
-        const sys = { id: 0 };
-        for (const [index, item] of chestCache(p)) send(p, forwarded(T.CHEST, sys, Buffer.concat([u16(index), u16(item)])));
-        for (const [key, value] of teamCache(p))
-          send(p, forwarded(T.FLAG, sys, Buffer.from([key >>> 16, key & 0xff, (key >>> 8) & 0xff, value])));
+          throw new Fatal(FATAL[T.WORLD_REQUEST]);
+        // sst_host.c order: cached CHEST by index, fresh teammate poses, this area's pickup
+        // receipts, then the FLAG cache by key, then the tagged WORLD_DONE.
+        const sys = { id: 0 }, ascending = m => [...m].sort((a, b) => a[0] - b[0]);
+        for (const [index, item] of ascending(chestCache(p))) send(p, forwarded(T.CHEST, sys, Buffer.concat([u16(index), u16(item)])));
         for (const o of others(p)) if (o.team === p.team && o.pose && nowMs() - o.poseTime < 1000)
           send(p, forwarded(T.POSE, o, o.pose));
+        for (const snap of pickupHost(p).snapshots(p.scene)) send(p, frame(T.PICKUP, snap));
+        for (const [key, value] of ascending(teamCache(p))) if (value)
+          send(p, forwarded(T.FLAG, sys, Buffer.from([key >>> 16, key & 0xff, (key >>> 8) & 0xff, value])));
         if (body.length === 4) send(p, frame(T.WORLD_DONE, body));
         break;
       }
       case T.CHEST: {
-        if (body.length !== 4) throw new Error('invalid chest reward');
+        if (body.length !== 4) throw new Fatal(FATAL[T.CHEST]);
         const index = r.u16(), item = r.u16();
         const quest = index >= 4160 && (shopRewards.get(index - 4160) === item || shieldRewards.get(index - 4160) === item || ammoRewards.get(index - 4160) === item || (item === 35 && questFlags.has(index - 4160)) || trialRewards.get(index - 4160) === item || pouchGifts.get(index - 4160) === item || walletGifts.get(index - 4160) === item);
         const table = index < 832 ? Math.floor(index / 32) : Math.floor((index - 832) / 128);
@@ -448,39 +630,40 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
         const crystal = item === 48 && crystalReceipts.has(index);
         const dungeonItem = item === 50 ? [11, 12, 14, 15, 17, 18, 20].includes(table) :
           ({25: 12, 26: 15, 27: 18, 29: 11, 30: 14, 31: 17})[item] === table;
-        if (batreauxRewards.has(index) && batreauxRewards.get(index) !== item) throw new Error('unsupported NPC reward');
+        if (batreauxRewards.has(index) && batreauxRewards.get(index) !== item) throw new Fatal('Unsupported chest reward');
         if (index >= 5388 || !(quest || index < 4160 && (smallKey || keyPiece || crystal || dungeonItem || item === 113 || pouchItems.has(item) || [2, 3, 4, 9, 10, 11, 12, 13, 14, 19, 20, 32, 33, 49, 52, 53, 56, 68, 71, 75, 76, 77, 90, 91, 92, 94, 99, 105, 108, 109, 110, 111, 126, 137, 138, 140, 153].includes(item) || item >= 161 && item <= 176)))
-          throw new Error('unsupported chest reward');
+          throw new Fatal('Unsupported chest reward');
         const cache = chestCache(p);
         if (!cache.has(index)) {
           cache.set(index, item);
-          if (quest) teamCache(p).delete(index - 4160);
+          // sst_chest_quest_flag depends on the location only, not on the item.
+          if (index >= 4160 && questFlags.has(index - 4160)) teamCache(p).delete(index - 4160);
           else if (index >= 832) teamCache(p).delete((2 << 16) | (index - 832));
           for (const o of others(p)) if (o.team === p.team) send(o, forwarded(T.CHEST, p, body));
         }
         break;
       }
       case T.RESYNC:
-        if (body.length) throw new Error('invalid resync request');
+        if (body.length) throw new Fatal(FATAL[T.RESYNC]);
         if (nowMs() - (p.lastRequest || 0) >= 1000) {
           p.lastRequest = nowMs();
           for (const o of others(p)) if (o.team === p.team) send(o, forwarded(type, p, body));
         }
         break;
       case T.ENEMY: {
-        const stage = r.str(), areaRoom = r.u8(), layer = r.u8();
-        if (body.length - r.o !== 19 || body[body.length - 1] > 1) throw new Error('invalid enemy event');
+        const stage = r.hstr().toString('latin1'), areaRoom = r.u8(), layer = r.u8();
+        if (body.length - r.o !== 19 || body[body.length - 1] > 1) throw new Fatal(FATAL[T.ENEMY]);
         if (stage !== p.scene.stage || areaRoom !== p.scene.room || layer !== p.scene.layer) break;
         for (const o of others(p)) if (o.team === p.team && o.scene.stage === stage &&
           o.scene.room === areaRoom && o.scene.layer === layer) send(o, forwarded(type, p, body));
         break;
       }
       case T.MOTION: {
-        const area = { stage: r.str(), room: r.u8(), layer: r.u8() };
-        if (body.length - r.o !== 44) throw new Error('invalid enemy movement');
+        const area = { stage: r.hstr().toString('latin1'), room: r.u8(), layer: r.u8() };
+        if (body.length - r.o !== 44) throw new Fatal(FATAL[T.MOTION]);
         const data = r.bytes(44), profile = data.readUInt16LE(12);
         if (!regularEnemies.has(profile) || data.readUInt16LE(2) !== profile ||
-          data.readUInt16LE(0) === 0xffff || !/^[DF][A-Za-z0-9_]{0,6}$/.test(area.stage) ||
+          data.readUInt16LE(0) === 0xffff || !/^[DF][^]{0,6}$/.test(area.stage) || // sst_motion_valid
           ['F403', 'F406'].includes(area.stage) || !sameArea(p.scene, area) || !motionEligible(p)) break;
         let valid = true;
         for (const offset of [14, 18, 22, 32, 36, 40]) {
@@ -510,11 +693,12 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
         if (clip ? !(length > 0 && length <= 65536 && frameAt >= 0 && frameAt <= length)
           : frameAt !== 0 || length !== 0 || speed !== 0 || rate !== 0) break;
         if (motionOwner(p, area, others(p)) !== p.id) break;
-        // Host parity: dropped once the receiver's backlog reaches TX_MAX / 2 (64 KiB).
+        // Host parity: dropped once the receiver's backlog reaches 8 KiB.
         for (const o of others(p)) if (o.team === p.team && sameArea(o.scene, area) && o.sock.writableLength < 8192)
           send(o, forwarded(T.ANIM, p, body));
         break;
       }
+      case T.PICKUP: onPickup(p, body); break;
       case T.PROP:
       case T.PROPS_ALL: { // optional carried objects; malformed bodies are ignored, never fatal
         const prop = propDecode(body, false);
@@ -542,20 +726,26 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
     sock.setTimeout(30000, () => sock.destroy());
     sock.on('data', chunk => {
       state.buf = Buffer.concat([state.buf, chunk]);
+      if (state.closing) return;
+      let type = -1;
       try {
         while (state.buf.length >= 4) {
           const len = state.buf.readUInt32LE(0);
-          if (len < 1 || len > MAX_FRAME) throw new Error(`bad frame length ${len}`);
+          type = -1;
+          if (len < 1 || len > MAX_FRAME) throw new Fatal('Invalid packet size');
           if (state.buf.length < 4 + len) break;
-          const type = state.buf[4];
+          type = state.buf[4];
           const body = state.buf.subarray(5, 4 + len);
           state.buf = state.buf.subarray(4 + len);
           onFrame(state, type, body);
-          if (sock.destroyed) return;
+          if (sock.destroyed || sock.writableEnded) return;
         }
       } catch (e) {
-        log(`drop connection: ${e.message}`);
-        sock.destroy();
+        // Like sst_host.c fail(): ERROR(reason), then close. Clients treat it as final.
+        const why = e instanceof Fatal ? e.message : FATAL[type] || 'Invalid packet size';
+        log(`drop connection: ${why} (${e.message})`);
+        state.closing = true;
+        sock.end(frame(T.ERROR, strBuf(why)), () => sock.destroy());
       }
     });
     sock.on('close', () => { if (state.p && state.p.sock === sock) { state.p.sock = null; leave(state.p); } });
