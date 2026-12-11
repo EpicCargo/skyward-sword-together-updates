@@ -1,0 +1,439 @@
+"""Synthetic game data, keys, saves, links and personal paths must never pass the package guard.
+
+Every fixture is generated here; no game, console dump or real key is used.
+"""
+import contextlib
+import importlib.util
+import io
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+import zipfile
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+ROOT = SCRIPTS.parent
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+guard = load('sst_package_guard_tests', SCRIPTS / 'package_guard.py')
+
+HEX = '0123456789abcdef' * 4
+
+
+# This file ships inside co-op-source.zip, which the guard scans, so personal-looking
+# paths and addresses are assembled at run time instead of written literally.
+def home(user, kind='posix'):
+    sep, root = {'posix': ('/', ['', 'home']), 'mac': ('/', ['', 'Users']), 'win': ('\\', ['C:', 'Users']),
+                 'winfwd': ('/', ['C:', 'Users']), 'win2': ('\\\\', ['C:', 'Users'])}[kind]
+    return sep.join(root + [user]).encode()
+
+
+def mail(local, domain):
+    return (local + chr(64) + domain).encode()
+
+
+def at(offset, magic, size=0x4100):
+    data = bytearray(b'\x11' * size)
+    data[offset:offset + len(magic)] = magic
+    return bytes(data)
+
+
+class Fixture(unittest.TestCase):
+    def setUp(self):
+        self._folder = tempfile.TemporaryDirectory(prefix='sst-guard-test-')
+        self.addCleanup(self._folder.cleanup)
+        self.root = Path(self._folder.name)
+
+    def put(self, name, data=b'public fixture'):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return path
+
+    def blocking(self, target, **options):
+        findings, _ = guard.scan(target, **options)
+        return [f for f in findings if f.blocking]
+
+    def assertBlocked(self, target, text=None, **options):
+        found = self.blocking(target, **options)
+        self.assertTrue(found, 'expected a blocking finding for ' + str(target))
+        if text:
+            self.assertTrue(any(text in f.reason for f in found), [str(f) for f in found])
+        return found
+
+    def assertClean(self, target, **options):
+        self.assertEqual(self.blocking(target, **options), [])
+
+
+class NameTests(Fixture):
+    FORBIDDEN = (
+        'pkg/romfs/Object/NX/ObjectPack.arc', 'pkg/RomFS/x.txt', 'pkg/exefs/main', 'pkg/skygame.dll',
+        'pkg/SkyGame.PDB', 'pkg/lasgame.so', 'pkg/dump.nca', 'pkg/a.nso', 'pkg/a.nro', 'pkg/game.nsp',
+        'pkg/game.xci', 'pkg/game.nsz', 'pkg/prod.keys', 'pkg/title.keys', 'pkg/my.keys', 'pkg/save/slot0.bin',
+        'pkg/saves/x', 'pkg/savedata/x', 'pkg/sst-backups/save_0/a', 'pkg/cache/shaders/a.spv',
+        'pkg/cache/spirv/a', 'pkg/vk_pipelines.bin', 'pkg/romfs.bin', 'pkg/main.npdm', 'pkg/skyrecomp.ini',
+        'pkg/extracted/x', 'pkg/generated/x.c', 'pkg/keys/x', 'pkg/model.bfres', 'pkg/tex.bntx', 'pkg/a.szs',
+        'pkg/a.sarc', 'pkg/a.msbt', 'pkg/game.sav', 'pkg/save_1/x', 'pkg/Object/NX/ObjectPack.arc.LZ',
+        'pkg/textures/x.png', 'pkg/tex.dds', 'pkg/movie.webm', 'pkg/movie.mp4',
+    )
+
+    def test_each_forbidden_name_is_blocked_in_a_folder(self):
+        for name in self.FORBIDDEN:
+            with self.subTest(name=name):
+                with tempfile.TemporaryDirectory(dir=self.root) as folder:
+                    path = Path(folder) / name
+                    path.parent.mkdir(parents=True)
+                    path.write_bytes(b'synthetic')
+                    self.assertBlocked(folder)
+
+    def test_each_forbidden_name_is_blocked_inside_a_zip(self):
+        for index, name in enumerate(self.FORBIDDEN):
+            with self.subTest(name=name):
+                archive = self.root / ('names%d.zip' % index)
+                with zipfile.ZipFile(archive, 'w') as z:
+                    z.writestr('Skyward Sword Together/README.txt', 'ok')
+                    z.writestr(name, b'synthetic')
+                self.assertBlocked(archive)
+
+    def test_normal_runtime_layout_passes(self):
+        for name in ('pkg/skyrecomp.exe', 'pkg/SDL3.dll', 'pkg/skygen/skygen.exe', 'pkg/gamelib-src/gamelib.h',
+                     'pkg/compiler/lib/clang/23/include/profile/InstrProfData.inc', 'pkg/online/sst_online.py',
+                     'pkg/licenses/LLVM-LICENSE.txt', 'pkg/READ-ME-FIRST.txt', 'pkg/cache/README.txt'):
+            self.put(name, b'MZ public runtime fixture')
+        self.assertClean(self.root / 'pkg')
+
+    def test_empty_save_folder_carries_no_data(self):
+        (self.root / 'play/profile/saves').mkdir(parents=True)
+        self.put('play/READ-ME.txt', b'hello')
+        self.assertClean(self.root / 'play')
+        archive = self.root / 'play.zip'
+        with zipfile.ZipFile(archive, 'w') as z:
+            z.writestr('play/profile/saves/', b'')
+            z.writestr('play/READ-ME.txt', b'hello')
+        self.assertClean(archive)
+
+
+class HeaderTests(Fixture):
+    HEADERS = (
+        (0x0, b'NSO0'), (0x10, b'NRO0'), (0x0, b'PFS0'), (0x0, b'HFS0'), (0x100, b'HEAD'),
+        (0x200, b'NCA3'), (0x200, b'NCA2'), (0x0, b'IVFC'), (0x4000, b'NCZSECTN'), (0x0, b'Yaz0'),
+        (0x0, b'SARC'), (0x0, b'FRES'), (0x0, b'BNTX'), (0x0, b'MsgStdBn'), (0x0, b'META'),
+    )
+
+    def test_disguised_console_formats_are_blocked_by_header(self):
+        for offset, magic in self.HEADERS:
+            with self.subTest(magic=magic):
+                path = self.put('disguised/%s.dat' % magic.decode(), at(offset, magic))
+                self.assertBlocked(path, magic.decode())
+                archive = self.root / ('disguised-%s.zip' % magic.decode())
+                with zipfile.ZipFile(archive, 'w') as z:
+                    z.writestr('Skyward Sword Together/innocent.dll', at(offset, magic))
+                self.assertBlocked(archive, magic.decode())
+
+    def test_magic_at_the_wrong_offset_and_tiny_files_pass(self):
+        self.assertClean(self.put('ok/a.bin', at(0x20, b'NSO0')))
+        self.assertClean(self.put('ok/b.bin', b'NSO'))
+        self.assertClean(self.put('ok/empty.bin', b''))
+
+
+class KeyFileTests(Fixture):
+    def test_prod_keys_format_is_blocked_whatever_the_name(self):
+        text = 'header_key = %s\nmaster_key_00 = %s\n' % (HEX, HEX[:32])
+        self.assertBlocked(self.put('k/notes.txt', text.encode()), 'console key')
+        self.assertBlocked(self.put('k/crlf.cfg', text.replace('\n', '\r\n').encode()), 'console key')
+
+    def test_title_keys_format_is_blocked(self):
+        text = ''.join('%032x = %032x\n' % (n, n * 7) for n in range(1, 4))
+        self.assertBlocked(self.put('k/list.txt', text.encode()), 'title key')
+
+    def test_key_file_inside_nested_zip_is_blocked(self):
+        inner = io.BytesIO()
+        with zipfile.ZipFile(inner, 'w') as z:
+            z.writestr('config/x.ini', 'header_key = ' + HEX + '\n')
+        archive = self.root / 'outer.zip'
+        with zipfile.ZipFile(archive, 'w') as z:
+            z.writestr('pkg/co-op-source.zip', inner.getvalue())
+        found = self.assertBlocked(archive, 'console key')
+        self.assertIn('co-op-source.zip!config/x.ini', found[0].location)
+
+    def test_single_checksum_lines_are_not_keys(self):
+        self.assertClean(self.put('k/SHA256.txt', ('%s  skyrecomp.exe\nsha256 = %s\n' % (HEX, HEX)).encode()))
+
+
+class ContainerTests(Fixture):
+    def test_symlinked_file_and_folder_are_blocked(self):
+        outside = self.put('outside/romfs-like.bin', b'synthetic')
+        self.put('pkg/ok.txt', b'ok')
+        os.symlink(outside, self.root / 'pkg/linked.bin')
+        self.assertBlocked(self.root / 'pkg', 'symlink')
+        os.unlink(self.root / 'pkg/linked.bin')
+        os.symlink(outside.parent, self.root / 'pkg/linked-folder')
+        self.assertBlocked(self.root / 'pkg', 'symlinked folder')
+
+    def test_symlink_unsafe_and_duplicate_zip_members_are_blocked(self):
+        archive = self.root / 'links.zip'
+        with zipfile.ZipFile(archive, 'w') as z:
+            info = zipfile.ZipInfo('pkg/link')
+            info.create_system = 3
+            info.external_attr = (0o120777 << 16)
+            z.writestr(info, home('someone') + b'/game/romfs')
+        self.assertBlocked(archive, 'symlink')
+        archive = self.root / 'unsafe.zip'
+        with zipfile.ZipFile(archive, 'w') as z:
+            z.writestr('../escape.txt', 'x')
+        self.assertBlocked(archive, 'unsafe')
+
+    def test_archives_the_guard_cannot_open_fail_closed(self):
+        import gzip, tarfile
+        self.assertBlocked(self.put('opaque/a.bin', gzip.compress(b'x')), 'cannot inspect')
+        self.assertBlocked(self.put('opaque/b.7z', b'anything'), 'cannot inspect')
+        tar = self.root / 'opaque/c.dat'
+        with tarfile.open(tar, 'w') as t:
+            t.add(self.put('opaque-src/x.txt', b'x'), 'x.txt')
+        self.assertBlocked(tar, 'tar')
+
+    def test_corrupt_zip_fails_closed(self):
+        self.assertBlocked(self.put('bad.zip', b'PK\x03\x04 not really a zip'), 'unreadable')
+
+    def test_missing_target_fails_closed(self):
+        self.assertBlocked(self.root / 'missing.zip', 'does not exist')
+
+
+class PersonalInfoTests(Fixture):
+    def test_home_paths_in_binaries_are_blocked(self):
+        for text in (home('quinn') + b'/Projects/sst/x.c', home('Rowan', 'win') + b'\\Desktop',
+                     home('carol', 'winfwd') + b'/x', home('dave', 'win2') + b'\\\\x', home('erin', 'mac') + b'/Library'):
+            with self.subTest(text=text):
+                path = self.put('pii/runtime.exe', b'MZ\0\0' + text + b'\0tail')
+                self.assertBlocked(path, 'personal home folder')
+
+    def test_ci_and_placeholder_users_pass(self):
+        self.assertClean(self.put('pii/ci.exe', b'MZ ' + home('runner') + b'/work/x ' + home('runneradmin', 'win') + b' ' + home('Public', 'win') + b'\\x'
+                                       + b' https://www.example.net' + home('lock-free') + b' ' + home('bob', 'mac')))
+
+    def test_known_upstream_builder_is_only_a_warning(self):
+        path = self.put('pii/avutil-61.dll', b'MZ prefix=' + home('derek' + 'harne', 'winfwd') + b'/Developer/LARecomp\0')
+        findings, _ = guard.scan(path)
+        self.assertEqual([f.blocking for f in findings], [False])
+        self.assertIn('derek' + 'harne', findings[0].reason)
+
+    def test_allow_user_and_pii_modes(self):
+        path = self.put('pii/x.exe', b'MZ ' + home('quinn') + b'/x')
+        self.assertClean(path, allow_users=['quinn'])
+        self.assertClean(path, pii='warn')
+        self.assertEqual(guard.scan(path, pii='off')[0], [])
+
+    def test_home_path_across_a_read_chunk_is_found(self):
+        with mock.patch.object(guard, 'CHUNK', 7):
+            self.assertBlocked(self.put('pii/split.exe', b'x' * 0x5000 + home('quinn') + b'/x'), 'quinn')
+
+    def test_emails_in_first_party_text_are_blocked_but_not_in_notices(self):
+        self.assertBlocked(self.put('mail1/READ-ME-FIRST.cfg', b'contact me: ' + mail('someone.real', 'gmail.com')).parent, 'email')
+        self.assertBlocked(self.put('mail2/sst-updates.json', b'{"by": "' + mail('someone.real', 'gmail.com') + b'"}').parent, 'email')
+        # Folder scans judge notices by their place in the package.
+        self.put('mail3/licenses/FFmpeg.txt', mail('maintainer', 'ffmpeg.org'))
+        self.put('mail3/compiler/include/stdint.h', mail('author', 'example.edu'))
+        self.put('mail3/THIRD-PARTY.txt', mail('author', 'example.edu'))
+        self.put('mail3/notes.txt', mail('git', 'github.com') + b':x and ' + mail('123+x', 'users.noreply.github.com'))
+        self.put('mail3/blob.dll', b'MZ\0\0' + mail('someone.real', 'gmail.com'))
+        self.assertClean(self.root / 'mail3')
+
+
+class CommandLineTests(Fixture):
+    def run_cli(self, *args):
+        return subprocess.run([sys.executable, '-I', str(SCRIPTS / 'package_guard.py'), *map(str, args)],
+                              capture_output=True, text=True, timeout=60)
+
+    def test_exit_status(self):
+        clean = self.put('cli/clean/READ-ME.txt', b'ok').parent
+        self.assertEqual(self.run_cli(clean).returncode, 0)
+        bad = self.put('cli/bad/a.nso', b'NSO0').parent
+        result = self.run_cli(bad)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('FAIL', result.stdout)
+        self.assertEqual(self.run_cli(self.put('cli/w/x.exe', home('zed') + b'/x').parent, '--pii', 'warn').returncode, 0)
+
+
+class WindowsPackageIntegration(Fixture):
+    """build-windows.py package() refuses game data before any delivery appears."""
+
+    def setUp(self):
+        super().setUp()
+        self.builder = load('sst_windows_build_guard', SCRIPTS / 'build-windows.py')
+        r = self.root
+        for name in ('clang.exe', 'clang-23.exe', 'ld.lld.exe', 'libLLVM-23.dll', 'libclang-cpp.dll',
+                     'libc++.dll', 'libunwind.dll', 'libwinpthread-1.dll'):
+            self.put('native/bin/' + name)
+        for name in ('include/stdio.h', 'x86_64-w64-mingw32/lib/crt2.o', 'lib/clang/23/include/stddef.h',
+                     'lib/clang/23/lib/windows/libclang_rt.builtins-x86_64.a', 'LICENSE.TXT'):
+            self.put('native/' + name)
+        for name in ('libc++.dll', 'libunwind.dll', 'libwinpthread-1.dll'):
+            self.put('cross/x86_64-w64-mingw32/bin/' + name)
+        self.put('cross/LICENSE.TXT')
+        for name in ('COPYING', 'COPYING.MinGW-w64-runtime.txt', 'COPYING.MinGW-w64.txt', 'COPYING.winpthreads.txt'):
+            self.put('cross/x86_64-w64-mingw32/share/mingw32/' + name)
+        self.put('.deps/windows-licenses/public.txt')
+        for name in ('cpu.h', 'simd.h', 'simd_fp.h', 'gamelib.h', 'hle/hle_symbols.txt'):
+            self.put('engine/runtime/' + name)
+        self.put('engine/tools/gamelib_entry.c')
+        for name in ('sst_online_init.py', 'sst_online.py', 'sst_online_transport.py'):
+            self.put('launcher/' + name)
+        for name in ('windows-package-readme.txt', 'windows-testing.md', 'beedle-purchases.md', 'windows-third-party.txt'):
+            self.put('docs/' + name)
+        for name in ('skyrecomp.exe', 'skyrecomp.dll.a'):
+            self.put('runtime/' + name, b'MZ runtime fixture')
+        for name in ('sst-session-host.exe', 'sst-network-check.exe'):
+            self.put('helpers/' + name, b'MZ helper fixture')
+        self.source = r / 'source.zip'
+        with zipfile.ZipFile(self.source, 'w') as z:
+            z.writestr('client/src/a.c', 'int a;')
+        self.support = r / 'support'
+        self.put('support/SDL3.dll')
+
+    def package(self, target):
+        with mock.patch.object(self.builder, 'ROOT', self.root), mock.patch.object(self.builder, 'SUPPORT', self.support), \
+                mock.patch.object(self.builder, 'NATIVE_TC', self.root / 'native'), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.builder.package(self.root / 'cross', target, runtime_dir=self.root / 'runtime',
+                                 network_dir=self.root / 'helpers', game_source_root=self.root / 'engine',
+                                 source_archive=self.source)
+
+    def assertNoDelivery(self, target):
+        self.assertFalse(os.path.lexists(target))
+        self.assertEqual(list(target.parent.glob(target.name + '*')), [])
+
+    def test_clean_package_is_delivered(self):
+        target = self.root / 'dist/clean.zip'
+        self.package(target)
+        self.assertTrue(target.is_file())
+
+    def test_stray_game_files_in_support_cache_block_delivery(self):
+        for name, data in (('skygame.dll', b'MZ'), ('romfs/a.bin', b'x'), ('blob.bin', at(0, b'NSO0')),
+                           ('prod.keys', b'header_key = ' + HEX.encode())):
+            with self.subTest(name=name):
+                stray = self.put('support/' + name, data)
+                target = self.root / 'dist' / (Path(name).name + '.zip')
+                with self.assertRaisesRegex(self.builder.package_guard.PackageGuardError, 'guard'):
+                    self.package(target)
+                self.assertNoDelivery(target)
+                stray.unlink()
+
+    def test_symlink_in_support_cache_is_refused(self):
+        os.symlink(self.put('elsewhere/game.bin', b'x'), self.support / 'linked.dll')
+        target = self.root / 'dist/link.zip'
+        with self.assertRaisesRegex(ValueError, 'Symlink'):
+            self.package(target)
+        self.assertNoDelivery(target)
+
+    def test_symlink_in_compiler_or_license_inputs_is_refused(self):
+        for folder in ('native/include', '.deps/windows-licenses'):
+            with self.subTest(folder=folder):
+                link = self.root / folder / 'linked.h'
+                os.symlink(self.put('elsewhere/x.h', b'x'), link)
+                target = self.root / 'dist' / (Path(folder).name + '.zip')
+                with self.assertRaisesRegex(ValueError, 'Symlink'):
+                    self.package(target)
+                self.assertNoDelivery(target)
+                link.unlink()
+
+    def test_personal_home_path_in_runtime_blocks_delivery(self):
+        self.put('runtime/skyrecomp.exe', b'MZ ' + home('quinn') + b'/Projects/sst/engine/runtime/x.c')
+        target = self.root / 'dist/pii.zip'
+        with self.assertRaisesRegex(Exception, 'quinn'):
+            self.package(target)
+        self.assertNoDelivery(target)
+
+    def test_prefix_maps_hide_the_builder_home(self):
+        flags = self.builder.prefix_map_flags()
+        self.assertTrue(any(flag.startswith('-ffile-prefix-map=' + str(Path.home().resolve()) + '=') for flag in flags)
+                        or any(c.isspace() for c in str(Path.home())))
+
+
+class PlaytestIntegration(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.playtest = load('sst_make_playtest_guard', SCRIPTS / 'make-playtest.py')
+        self.put('ci/skyrecomp.exe', b'MZ ci runtime')
+        self.put('previous/SDL3.dll', b'MZ sdl')
+
+    def run_tool(self, game=r'D:\Games\SSHD', zip_output=False):
+        output = self.root / 'out/play'
+        argv = ['--ci-artifact', str(self.root / 'ci'), '--previous-runtime', str(self.root / 'previous'),
+                '--game-dir', game, '--output', str(output)] + (['--zip'] if zip_output else [])
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = self.playtest.main(argv)
+        return code, err.getvalue(), output
+
+    def test_disguised_game_file_in_previous_runtime_is_refused(self):
+        self.put('previous/data/blob.bin', at(0x200, b'NCA3'))
+        code, err, output = self.run_tool()
+        self.assertEqual(code, 2)
+        self.assertIn('NCA', err)
+        self.assertFalse(os.path.lexists(output))
+
+    def test_personal_path_in_previous_runtime_is_refused(self):
+        self.put('previous/sst-session-host.exe', b'MZ ' + home('quinn') + b'/build/client')
+        code, err, output = self.run_tool()
+        self.assertEqual(code, 2)
+        self.assertIn('quinn', err)
+        self.assertFalse(os.path.lexists(output))
+
+    def test_tester_chosen_game_folder_is_only_a_warning(self):
+        code, err, output = self.run_tool(game=home('Tester', 'win').decode() + r'\Games\SSHD', zip_output=True)
+        self.assertEqual(code, 0, err)
+        self.assertIn('WARN', err)
+        self.assertTrue(output.with_name('play.zip').is_file())
+
+
+class LauncherIntegration(Fixture):
+    def setUp(self):
+        super().setUp()
+        sys.path.insert(0, str(ROOT / 'launcher'))
+        self.addCleanup(sys.path.remove, str(ROOT / 'launcher'))
+        import publish
+        import build_bundle
+        self.publish, self.bundle = publish, build_bundle
+
+    def test_github_publish_refuses_before_any_gh_call(self):
+        folder = self.root / 'release'
+        self.put('release/sst-updates.json', b'{}')
+        self.put('release/SST-runtime.zip', b'')
+        with zipfile.ZipFile(folder / 'SST-runtime.zip', 'w') as z:
+            z.writestr('Skyward Sword Together/romfs/a.bin', b'synthetic')
+        with mock.patch.object(self.publish.subprocess, 'run') as run, \
+                mock.patch.object(self.publish.subprocess, 'check_output') as check:
+            with self.assertRaisesRegex(self.publish.UpdateError, 'romfs'):
+                self.publish.github_publish(Path('/bin/false'), 'EpicCargo/x', folder, 'tag', 'title')
+        run.assert_not_called()
+        check.assert_not_called()
+        self.assertFalse((folder / 'release-notes.txt').exists())
+
+    def test_launcher_source_zip_is_allowlisted_and_refuses_links(self):
+        self.put('launcher/sst_launcher.py', b'#')
+        self.put('launcher/README.txt', b'r')
+        self.put('launcher/tests/test_x.py', b'#')
+        self.put('launcher/tests/__pycache__/test_x.cpython-312.pyc', home('quinn') + b'/x')
+        self.put('launcher/settings.json', b'{"token": "x"}')
+        self.put('launcher/debug.log', home('quinn'))
+        self.put('launcher/.env', b'SECRET=1')
+        names = sorted(p.relative_to(self.root / 'launcher').as_posix()
+                       for p in self.bundle.source_files(self.root / 'launcher'))
+        self.assertEqual(names, ['README.txt', 'sst_launcher.py', 'tests/test_x.py'])
+        os.symlink(self.root / 'launcher/debug.log', self.root / 'launcher/linked.py')
+        with self.assertRaises(self.publish.UpdateError):
+            list(self.bundle.source_files(self.root / 'launcher'))
+
+
+if __name__ == '__main__':
+    unittest.main()

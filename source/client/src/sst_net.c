@@ -213,8 +213,37 @@ static bool queue_frame(uint8_t type, const Buf *body) {
     return body && body->n <= sizeof body->b && queue_bytes(type, body->b, body->n);
 }
 
+// (type, key) -> udp_out index + 1. Only a hint, checked against udp_out on every use: an entry's
+// (type, key) is unique (queue_live adds one only when none matches), so a verified hint is the match
+// the full scan would find, and a miss scans as before.
+#define UDP_HINTS 1024u
+#define UDP_HINT_PROBES 4u
+static uint16_t udp_hint[UDP_HINTS];
+static unsigned udp_hint_bucket(uint8_t type, uint64_t key) {
+    return (unsigned)(((key ^ (uint64_t)type << 56) * 0x9e3779b97f4a7c15ull) >> 54) & (UDP_HINTS - 1);
+}
+static int udp_hinted(uint8_t type, uint64_t key) {
+    unsigned b=udp_hint_bucket(type,key);
+    for (unsigned p=0;p<UDP_HINT_PROBES;p++) {
+        unsigned h=udp_hint[(b+p)&(UDP_HINTS-1)];
+        if (h && h<=SST_ENEMIES+1 && udp_out[h-1].type==type && udp_out[h-1].key==key) return (int)h-1;
+    }
+    return -1;
+}
+static void udp_remember(uint8_t type, uint64_t key, unsigned slot) {
+    unsigned b=udp_hint_bucket(type,key), victim=b;
+    for (unsigned p=0;p<UDP_HINT_PROBES;p++) {
+        unsigned at=(b+p)&(UDP_HINTS-1), h=udp_hint[at];
+        if (h==slot+1) return;
+        if (!h || h>SST_ENEMIES+1 || !udp_out[h-1].type) { victim=at; break; } // free or sent entry
+    }
+    udp_hint[victim]=(uint16_t)(slot+1);
+}
+static unsigned udp_live_epoch; // bumped whenever the live queue is discarded
 static void udp_clear_live(void) {
     memset(udp_out,0,sizeof udp_out); udp_out_n=0; udp_cursor=0;
+    memset(udp_hint,0,sizeof udp_hint);
+    udp_live_epoch++;
 }
 static void udp_scene_request(void) {
     udp_scene=0; udp_clear_live();
@@ -232,27 +261,88 @@ static void udp_ready(bool ready) {
 static void queue_live(uint8_t type, const Buf *body, uint64_t key) {
     if (!udp_active || !udp_scene) { queue_frame(type,body); return; }
     unsigned slot=SST_ENEMIES+1;
-    unsigned motions=0;
-    for (unsigned i=0;i<SST_ENEMIES+1;i++) {
-        motions+=udp_out[i].type==T_MOTION;
-        if (!udp_out[i].type && slot==SST_ENEMIES+1) slot=i;
-        if (udp_out[i].type==type && udp_out[i].key==key) { slot=i; break; }
-    }
+    unsigned motions=0; // only read for a new entry, which always takes the full scan
+    int known=udp_hinted(type,key);
+    if (known>=0) slot=(unsigned)known;
+    else
+        for (unsigned i=0;i<SST_ENEMIES+1;i++) {
+            motions+=udp_out[i].type==T_MOTION;
+            if (!udp_out[i].type && slot==SST_ENEMIES+1) slot=i;
+            if (udp_out[i].type==type && udp_out[i].key==key) { slot=i; break; }
+        }
     if (slot>=SST_ENEMIES+1 || body->n>sizeof udp_out[slot].body) return;
     Live *live=&udp_out[slot];
     if (!live->type && type==T_MOTION && motions>=SST_ENEMIES) return; // reserve the avatar's slot
-    if (!live->type) udp_out_n++;
+    if (!live->type) { udp_out_n++; udp_remember(type,key,slot); }
     live->type=type; live->key=key; live->n=(uint8_t)body->n; live->updated=(uint32_t)sst_now_ms();
     memcpy(live->body,body->b,body->n);
 }
-static bool udp_write(uint8_t type, const uint8_t *body, size_t size) {
-    uint8_t out[SST_UDP_MAX];
-    size_t n=sst_udp_pack(out,udp_token,++udp_tx_seq,type,body,size);
-    if (sst_socket_send(udp_sock,out,n)!=(ptrdiff_t)n) return false;
-    udp_sent++; return true;
+// udp_tick decides and packs datagrams under mu but sends them after releasing it, so the game
+// thread never waits on sendto(). Network thread only (it alone touches udp_sock and the outbox).
+typedef struct { uint8_t bytes[SST_UDP_MAX]; size_t n; int slot; Live entry; } UdpOutgoing;
+static UdpOutgoing udp_outbox[SST_ENEMIES + 2]; // every live entry plus a probe
+static unsigned udp_outbox_n;
+static int udp_motion_order[SST_ENEMIES + 1]; // motion sends in order: outbox index, or -1 for a TCP spill
+static unsigned udp_motion_slot[SST_ENEMIES + 1], udp_motion_order_n;
+// Caller holds mu. Packs now (sequence numbers in send order); slot -1 is a probe.
+static bool udp_write(uint8_t type, const uint8_t *body, size_t size, int slot) {
+    if (udp_outbox_n >= sizeof udp_outbox / sizeof *udp_outbox) return false;
+    UdpOutgoing *o=&udp_outbox[udp_outbox_n];
+    o->n=sst_udp_pack(o->bytes,udp_token,++udp_tx_seq,type,body,size);
+    o->slot=slot;
+    if (slot>=0) o->entry=udp_out[slot];
+    udp_outbox_n++;
+    return true;
 }
+static void udp_tick_locked(uint64_t now);
 static void udp_tick(uint64_t now) {
     pthread_mutex_lock(&mu);
+    udp_outbox_n=0; udp_motion_order_n=0;
+    unsigned epoch=udp_live_epoch, cursor0=udp_cursor;
+    uint64_t pose_at0=udp_pose_at, spill_at0=udp_motion_spill_at;
+    udp_tick_locked(now);
+    unsigned staged=udp_outbox_n;
+    SstSocket fd=udp_sock;
+    pthread_mutex_unlock(&mu);
+    if (!staged) return;
+    bool ok[sizeof udp_outbox / sizeof *udp_outbox];
+    unsigned failed=0;
+    for (unsigned i=0;i<staged;i++) {
+        ok[i]=sst_socket_send(fd,udp_outbox[i].bytes,udp_outbox[i].n)==(ptrdiff_t)udp_outbox[i].n;
+        failed+=!ok[i];
+    }
+    pthread_mutex_lock(&mu);
+    udp_sent+=staged-failed;
+    if (failed && epoch==udp_live_epoch) {
+        // As if the failed datagrams had never left: the entry stays queued (unless a newer sample for
+        // the same actor took its place meanwhile) and the cursor and pose/spill clocks follow real sends.
+        bool pose_failed=false, motion_ok=false;
+        for (unsigned i=0;i<staged;i++) {
+            const UdpOutgoing *o=&udp_outbox[i];
+            if (o->slot<0) continue;
+            if (ok[i]) { if (o->entry.type==T_MOTION) motion_ok=true; continue; }
+            if (o->entry.type==T_POSE) pose_failed=true;
+            Live *live=&udp_out[o->slot];
+            bool newer=udp_hinted(o->entry.type,o->entry.key)>=0;
+            for (unsigned j=0;j<SST_ENEMIES+1 && !newer;j++)
+                newer=udp_out[j].type==o->entry.type && udp_out[j].key==o->entry.key;
+            if (!live->type && !newer) {
+                *live=o->entry; udp_out_n++; udp_remember(live->type,live->key,(unsigned)o->slot);
+            }
+        }
+        bool spilled=false;
+        int last=-1;
+        for (unsigned k=0;k<udp_motion_order_n;k++) {
+            int i=udp_motion_order[k];
+            if (i<0) { spilled=true; last=(int)k; } else if (ok[i]) last=(int)k;
+        }
+        if (pose_failed) udp_pose_at=pose_at0; // the single pose entry left by UDP or not at all
+        if (!motion_ok && !spilled) udp_motion_spill_at=spill_at0;
+        udp_cursor=last<0 ? cursor0 : (udp_motion_slot[last]+1)%(SST_ENEMIES+1);
+    }
+    pthread_mutex_unlock(&mu);
+}
+static void udp_tick_locked(uint64_t now) {
     if (udp_offered && udp_sock!=SST_INVALID_SOCKET) {
         if (udp_active && now-udp_ack_at>=SST_UDP_TIMEOUT) udp_ready(false);
         if (now-udp_probe_at>=SST_UDP_PROBE_MS) {
@@ -266,7 +356,7 @@ static void udp_tick(uint64_t now) {
                 if (getenv("SST_TRACE")) fprintf(stderr,"[sst] UDP blocked: no reply to %u probes; movement uses TCP\n",udp_probes_sent);
             }
             udp_probe_times[udp_probe%4]=now;
-            uint8_t b[4]; sst_udp_put32(b,udp_probe); udp_write(0,b,sizeof b);
+            uint8_t b[4]; sst_udp_put32(b,udp_probe); udp_write(0,b,sizeof b,-1);
         }
         // Keep unsent samples through a budget shortage. Rotate after actual sends,
         // independently of empty network polls or the producer's snapshot interval.
@@ -283,13 +373,15 @@ static void udp_tick(uint64_t now) {
             if ((live->type==T_POSE)!=(pass==0)) continue;
             if (udp_active && live->type==T_POSE && udp_budget.rate<=3000 && now-udp_pose_at<100) continue;
             bool sent=false;
+            int staged_at=-1;
             if (!udp_active || !udp_scene) {
                 Buf b={0}; memcpy(b.b,live->body,live->n); b.n=live->n;
                 if (send_len<64*1024) { queue_frame(live->type,&b); sent=true; }
             } else if (live->type==T_MOTION ? sst_udp_spend_reserve(&udp_budget,now,SST_UDP_HEADER+4+live->n,SST_UDP_POSE_RESERVE)
                                             : sst_udp_spend(&udp_budget,now,SST_UDP_HEADER+4+live->n)) {
                 uint8_t body[132]; sst_udp_put32(body,udp_scene); memcpy(body+4,live->body,live->n);
-                sent=udp_write(live->type,body,live->n+4);
+                sent=udp_write(live->type,body,live->n+4,(int)slot); // the send itself happens after mu
+                if (sent) staged_at=(int)udp_outbox_n-1;
                 if (sent && live->type==T_POSE) udp_pose_at=now;
                 if (sent && live->type==T_MOTION) udp_motion_spill_at=now; // spill only when UDP carries none
             } else if (live->type==T_POSE && now-udp_pose_at>=100 && send_len<16*1024) {
@@ -305,13 +397,16 @@ static void udp_tick(uint64_t now) {
                 if (sent) udp_motion_spill_at=now;
             }
             if (sent) {
-                if (live->type==T_MOTION) udp_cursor=(slot+1)%(SST_ENEMIES+1);
+                if (live->type==T_MOTION) {
+                    udp_cursor=(slot+1)%(SST_ENEMIES+1);
+                    udp_motion_slot[udp_motion_order_n]=slot;
+                    udp_motion_order[udp_motion_order_n++]=staged_at;
+                }
                 live->type=0; udp_out_n--;
             }
           }
         }
     }
-    pthread_mutex_unlock(&mu);
 }
 
 // Flag values are OR-merged by the hosts too. Keep the latest source attribution.
@@ -942,11 +1037,22 @@ static void run_connection(SstSocket fd) {
         SstPoll pf=polls[0];
         if (pf.revents & (POLLERR | POLLHUP) && !(pf.revents & POLLIN)) { set_error(SST_FAIL_CLOSED,"connection lost"); break; }
         if (pf.revents & POLLOUT) {
+            // send() runs without mu: other threads only append to sendbuf (and may move it), and only
+            // this thread removes bytes, so the copied prefix is still the front of the queue afterwards.
+            // send_len keeps counting the unsent bytes for every backpressure check meanwhile.
+            static uint8_t chunk[64 * 1024];
             pthread_mutex_lock(&mu);
-            ptrdiff_t w = sst_socket_send(fd, sendbuf, send_len);
-            if (w > 0) { memmove(sendbuf, sendbuf + w, send_len - (size_t)w); send_len -= (size_t)w; }
+            size_t take = send_len < sizeof chunk ? send_len : sizeof chunk;
+            memcpy(chunk, sendbuf, take);
             pthread_mutex_unlock(&mu);
-            if (w < 0 && errno != EAGAIN && errno != EWOULDBLOCK) { set_error(SST_FAIL_CLOSED,"send: %s", sst_socket_strerror(errno)); break; }
+            ptrdiff_t w = sst_socket_send(fd, chunk, take);
+            int err = errno;
+            if (w > 0) {
+                pthread_mutex_lock(&mu);
+                memmove(sendbuf, sendbuf + w, send_len - (size_t)w); send_len -= (size_t)w;
+                pthread_mutex_unlock(&mu);
+            }
+            if (w < 0 && err != EAGAIN && err != EWOULDBLOCK) { set_error(SST_FAIL_CLOSED,"send: %s", sst_socket_strerror(err)); break; }
         }
         if ((pf.revents & POLLIN) && rlen < sizeof rbuf) {
             ptrdiff_t got = sst_socket_recv(fd, rbuf + rlen, sizeof rbuf - rlen);

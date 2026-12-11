@@ -14,7 +14,13 @@ const shopRewards = new Map([[813,94],[814,114],[1202,113],[1203,113],[1204,113]
 const questFlags = new Set([326,373,383,384,387,394,398,472,477,482,553,561,575,636,639]);
 const questReserved = new Set([35,326,360,361,373,382,383,384,386,387,394,395,398,472,473,477,478,481,482,547,548,549,550,551,552,553,554,555,556,557,558,559,560,561,575,635,636,639,663,664,771,707,708,813,814]);
 const crystalReceipts = new Set([934,935,936,938,940,941,942,943,944,945,946,947,3620,3636,3639]);
-const containerScenes = new Set(require('./reward-catalogue.json').filter(([i]) => i >= 832).map(([i]) => i));
+const rewardCatalogue = new Map(require('./reward-catalogue.json'));
+const containerScenes = new Set([...rewardCatalogue.keys()].filter(i => i >= 832));
+const keyPieces = new Set([1352, 1353, 1354, 1356, 1408]);
+const heartPickups = new Set([993, 1028, 1446, 1576, 2343]);
+// sst_chest_known_item for container identities (< 4160): the exact reviewed reward, or undefined.
+const knownContainerItem = i => rewardCatalogue.get(i) ?? batreauxRewards.get(i) ??
+  (keyPieces.has(i) ? 28 : heartPickups.has(i) ? 94 : crystalReceipts.has(i) ? 48 : undefined);
 const MAX_FRAME = 65536; // the built-in host refuses client frames over 512 bytes; the relay keeps its limit
 // Monotonic milliseconds (like sst_now_ms in the C host): a wall-clock step on the relay machine
 // must not keep an old pose fresh or a stale enemy-motion incumbent elected.
@@ -606,7 +612,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
         if (kind === 1 && (index === 199 || index === 490 || index === 508 || index === 180 || index === 113 || pouchItems.has(index) || index >= 108 && index <= 111)) break; // receipt/pouch transactions only
         if (kind === 2 && index < 3328 &&
             ([520, 521, 522, 524, 576, 161, 196, 614, 744, 1511].includes(index) ||
-             crystalReceipts.has(832 + index) || containerScenes.has(832 + index) || chestCache(p).has(832 + index))) break;
+             crystalReceipts.has(832 + index) || containerScenes.has(832 + index))) break;
         const key = (kind << 16) | index;
         const cache = teamCache(p);
         // OR-merge into the team cache; rebroadcast the merged byte only when it gained bits.
@@ -638,19 +644,22 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
         const quest = index >= 4160 && (shopRewards.get(index - 4160) === item || shieldRewards.get(index - 4160) === item || ammoRewards.get(index - 4160) === item || (item === 35 && questFlags.has(index - 4160)) || trialRewards.get(index - 4160) === item || pouchGifts.get(index - 4160) === item || walletGifts.get(index - 4160) === item);
         const table = index < 832 ? Math.floor(index / 32) : Math.floor((index - 832) / 128);
         const smallKey = item === 1 && [7, 11, 12, 15, 17, 18, 20].includes(table);
-        const keyPiece = item === 28 && [1352, 1353, 1354, 1356, 1408].includes(index);
+        const keyPiece = item === 28 && keyPieces.has(index);
         const crystal = item === 48 && crystalReceipts.has(index);
         const dungeonItem = item === 50 ? [11, 12, 14, 15, 17, 18, 20].includes(table) :
           ({25: 12, 26: 15, 27: 18, 29: 11, 30: 14, 31: 17})[item] === table;
-        if (batreauxRewards.has(index) && batreauxRewards.get(index) !== item) throw new Fatal('Unsupported chest reward');
+        // Known identities admit only their exact reviewed item (sst_chest_valid).
+        const known = index < 4160 ? knownContainerItem(index) : undefined;
+        if (known !== undefined && known !== item) throw new Fatal('Unsupported chest reward');
         if (index >= 5388 || !(quest || index < 4160 && (smallKey || keyPiece || crystal || dungeonItem || item === 113 || pouchItems.has(item) || [2, 3, 4, 9, 10, 11, 12, 13, 14, 19, 20, 32, 33, 49, 52, 53, 56, 68, 71, 75, 76, 77, 90, 91, 92, 94, 99, 105, 108, 109, 110, 111, 126, 137, 138, 140, 153].includes(item) || item >= 161 && item <= 176)))
           throw new Fatal('Unsupported chest reward');
         const cache = chestCache(p);
+        // Uncatalogued items are advisory (receivers grant their own native item), so the first claim
+        // cannot poison the reward. A claim never retires or suppresses scene switches.
         if (!cache.has(index)) {
           cache.set(index, item);
           // sst_chest_quest_flag depends on the location only, not on the item.
           if (index >= 4160 && questFlags.has(index - 4160)) teamCache(p).delete(index - 4160);
-          else if (index >= 832) teamCache(p).delete((2 << 16) | (index - 832));
           for (const o of others(p)) if (o.team === p.team) send(o, forwarded(T.CHEST, p, body));
         }
         break;

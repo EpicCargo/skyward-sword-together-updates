@@ -221,16 +221,40 @@ static void enemy_send(SstEnemies *s, SstEnemyTrack *a, unsigned damage, bool sn
         .profile = a->profile, .damage = damage, .health = a->health, .snapshot = snapshot};
     send(&e, user);
 }
+// A used track's key is unique in actors[] (a track is only created when no used track has the key),
+// so a hint whose track holds the key is the match the first-match scan would return; on a miss the
+// scan runs as before. 4 probes in a table 4x the actor count keep misses to newly seen actors.
+#define ENEMY_HINTS (sizeof ((SstEnemies *)0)->hint / sizeof *((SstEnemies *)0)->hint)
+static unsigned enemy_hint_bucket(uint64_t key) { return (unsigned)((key * 0x9e3779b97f4a7c15ull) >> 40) % ENEMY_HINTS; }
+static SstEnemyTrack *enemy_hinted(SstEnemies *s, uint64_t key) {
+    unsigned b = enemy_hint_bucket(key);
+    for (unsigned p = 0; p < 4; p++) {
+        unsigned h = s->hint[(b + p) % ENEMY_HINTS];
+        if (h && h <= SST_ENEMIES && s->actors[h - 1].used && s->actors[h - 1].key == key) return &s->actors[h - 1];
+    }
+    return NULL;
+}
+static void enemy_remember(SstEnemies *s, uint64_t key, unsigned index) {
+    unsigned b = enemy_hint_bucket(key), victim = b;
+    for (unsigned p = 0; p < 4; p++) {
+        unsigned at = (b + p) % ENEMY_HINTS, h = s->hint[at];
+        if (h == index + 1) return;
+        if (!h || h > SST_ENEMIES || !s->actors[h - 1].used) { victim = at; break; }
+    }
+    s->hint[victim] = (uint16_t)(index + 1);
+}
 static void observe_enemy(SstEnemies *s, uint64_t key, uint32_t instance, uint16_t profile,
                           uint16_t hp, SstEnemySend send, void *user, bool birth) {
     if (!sst_world_enemy_profile(profile) || hp > 1000) return;
-    SstEnemyTrack *a = NULL, *slot = NULL;
-    for (int i = 0; i < SST_ENEMIES; i++) {
-        if (s->actors[i].used && s->actors[i].key == key) { a = &s->actors[i]; break; }
-        if (!s->actors[i].used) slot = &s->actors[i];
-    }
+    SstEnemyTrack *a = enemy_hinted(s, key), *slot = NULL;
+    if (!a)
+        for (int i = 0; i < SST_ENEMIES; i++) {
+            if (s->actors[i].used && s->actors[i].key == key) { a = &s->actors[i]; break; }
+            if (!s->actors[i].used) slot = &s->actors[i];
+        }
     if (!a) a = slot;
     if (!a) return;
+    enemy_remember(s, key, (unsigned)(a - s->actors));
     if (!a->used || a->instance != instance) {
         *a = (SstEnemyTrack){.used = true, .seen = true, .key = key, .instance = instance,
                              .profile = profile, .health = hp, .provisional = birth && !hp};

@@ -97,6 +97,8 @@ typedef struct {
     uint32_t received[65536];
     uint32_t sender_generation[65536];
     SstEnemyTrack actors[SST_ENEMIES];
+    // key hash -> actors[] index + 1; a hint checked on use (zeroed or stale is valid), see observe_enemy.
+    uint16_t hint[4 * SST_ENEMIES];
 } SstEnemies;
 typedef void (*SstEnemySend)(const SstEnemyEvent *, void *);
 void sst_enemies_begin(SstEnemies *s, const SstScene *scene, uint32_t load);

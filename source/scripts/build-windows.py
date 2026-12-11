@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from engine_patchset import active_patchset, windows_build_paths
 from resource_runner import run as run_with_resources
+import package_guard
 
 DEFAULT_TC = ROOT / ".deps/llvm-mingw-20261020-ucrt-ubuntu-22.04-x86_64"
 NATIVE_TC = ROOT / ".deps/llvm-mingw-20261020-ucrt-x86_64"
@@ -193,6 +194,15 @@ def package(toolchain, output=None, *, runtime_dir=None, network_dir=None,
     target = package_target(output)
     target.parent.mkdir(parents=True, exist_ok=True)
     # A new staging folder prevents saves, logs or game files from entering a subsequent package.
+    # copytree dereferences links, so refuse any link in a copied input tree first.
+    for tree in (SUPPORT, NATIVE_TC / "include", NATIVE_TC / "x86_64-w64-mingw32",
+                 NATIVE_TC / "lib/clang/23/include", ROOT / ".deps/windows-licenses"):
+        if tree.is_symlink():
+            raise ValueError("Symlinked package input folder: " + str(tree))
+        for folder, directories, files in os.walk(tree, followlinks=False):
+            for name in directories + files:
+                if (Path(folder) / name).is_symlink():
+                    raise ValueError("Symlink in a package input folder: " + str(Path(folder) / name))
     with tempfile.TemporaryDirectory(prefix="sst-win-package-", dir=ROOT / "build") as work:
         stage = Path(work) / "Skyward Sword Together"
         shutil.copytree(SUPPORT, stage, ignore=shutil.ignore_patterns("zig"))
@@ -261,6 +271,8 @@ def package(toolchain, output=None, *, runtime_dir=None, network_dir=None,
                 for path in sorted(stage.rglob("*")):
                     if path.is_file():
                         archive.write(path, path.relative_to(Path(work)))
+            # Exactly the bytes about to ship: no game data, keys, saves or personal paths.
+            package_guard.enforce(temporary, label="Windows package")
             publish_archive(temporary, target)
         finally:
             temporary.unlink(missing_ok=True)
@@ -299,23 +311,40 @@ def main():
     package(tc, output)
 
 
+def prefix_map_flags():
+    """Keep the builder's home folder out of __FILE__ strings and debug info.
+
+    Either mapping removes the user name, so clang's choice between overlapping
+    maps does not matter. Paths with spaces would split the CC word; the package
+    guard still refuses any home path that remains.
+    """
+    flags = []
+    for folder, alias in ((ROOT.resolve(), "sst"), (Path.home().resolve(), "~")):
+        text = str(folder)
+        if text != "/" and not any(ch.isspace() for ch in text):
+            flags.append("-ffile-prefix-map=" + text + "=" + alias)
+    return flags
+
+
 def build_runtime(tc):
     # Called only inside the monitored worker's owned process group, including import-library tools.
     prepare(tc)
+    remap = " ".join(prefix_map_flags())
+    remap = " " + remap if remap else ""
     env = os.environ.copy()
     env["MAKEFLAGS"] = env["MFLAGS"] = ""
     inc = ":".join(str(ROOT / ".deps" / name / "include") for name in ("Vulkan-Headers", "VulkanMemoryAllocator"))
     env["C_INCLUDE_PATH"] = inc
     env["CPLUS_INCLUDE_PATH"] = inc
     command = ["make", "-C", str(ROOT / "engine"), "-j1", "PLATFORM=windows", "B=build/windows",
-               "DEPS=" + str(PREFIX), "CC=" + str(tc / "bin/x86_64-w64-mingw32-clang"),
-               "CXX=" + str(tc / "bin/x86_64-w64-mingw32-clang++"),
+               "DEPS=" + str(PREFIX), "CC=" + str(tc / "bin/x86_64-w64-mingw32-clang") + remap,
+               "CXX=" + str(tc / "bin/x86_64-w64-mingw32-clang++") + remap,
                "WINDRES=" + str(tc / "bin/x86_64-w64-mingw32-windres"), "build/windows/skyrecomp.exe"]
     subprocess.run(command, env=env, check=True)
     helper_dir = ROOT / "build/windows-network"
     helper_dir.mkdir(exist_ok=True)
     subprocess.run(["make", "-C", str(ROOT / "client"), "-j1", "B=" + str(helper_dir), "EXEEXT=.exe",
-                    "CC=" + str(tc / "bin/x86_64-w64-mingw32-clang"),
+                    "CC=" + str(tc / "bin/x86_64-w64-mingw32-clang") + remap,
                     "CFLAGS=-O2 -g -std=c11 -D_GNU_SOURCE -D_CRT_RAND_S -Wall -Wextra -static",
                     "LDLIBS=-lwinpthread -lws2_32 -lm", str(helper_dir / "sst-session-host.exe"),
                     str(helper_dir / "sst-network-check.exe")], env=env, check=True)

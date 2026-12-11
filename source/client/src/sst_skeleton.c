@@ -187,6 +187,70 @@ static bool overlaps(const void *a, size_t an, const void *b, size_t bn) {
     return x < y + bn && y < x + an;
 }
 
+// Envelope slots: the fmaf chain over the slot's influences in program order. A slot fails as soon as
+// any running element is non-finite or above 1e6 (the !(|x| <= 1e6) test is exactly that, NaN
+// included); checking the 12 lanes after each influence instead of after each element fails on the
+// same influence, so callers see the same result. fmaf is correctly rounded, so the FMA-instruction
+// build below returns the same bits as the libm call it replaces.
+#define ENVELOPE_SLOTS_BODY                                                                            \
+    for (unsigned s = 0; s < worlds; s++) {                                                            \
+        const SstMdl0Slot *slot = &m->slots[s];                                                        \
+        float r[12] = {0};                                                                             \
+        if (slot->direct) memcpy(r, joints[slot->node[0]], sizeof r);                                  \
+        else                                                                                           \
+            for (unsigned i = 0; i < slot->count; i++) {                                               \
+                float w = slot->weight[i];                                                             \
+                const float *x = envelope[slot->node[i]];                                              \
+                bool bad = false;                                                                      \
+                for (unsigned k = 0; k < 12; k++) {                                                    \
+                    r[k] = FMAF(w, x[k], r[k]);                                                        \
+                    bad |= !(fabsf(r[k]) <= 1e6f);                                                     \
+                }                                                                                      \
+                if (bad) return false;                                                                 \
+            }                                                                                          \
+        if (s >= views) continue;                                                                      \
+        for (unsigned k = 0; k < 12; k++) { p[s][k] = r[k]; n[s][k] = k % 4 == 3 ? 0 : r[k]; }         \
+    }                                                                                                  \
+    return true;
+#define FMAF fmaf
+static bool envelope_slots(const SstSkelModel *m, const float (*joints)[12], const float (*envelope)[12],
+                           float (*p)[12], float (*n)[12], unsigned worlds, unsigned views) {
+    ENVELOPE_SLOTS_BODY
+}
+#undef FMAF
+// SST_SKEL_NO_FMA_DISPATCH: always the libm path (the test suite checks both give the same bits).
+#if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__)) && !defined(SST_SKEL_NO_FMA_DISPATCH)
+#include <cpuid.h>
+#include <stdatomic.h>
+#define FMAF __builtin_fmaf
+__attribute__((target("fma"))) static bool envelope_slots_fma(const SstSkelModel *m, const float (*joints)[12],
+                                                              const float (*envelope)[12], float (*p)[12],
+                                                              float (*n)[12], unsigned worlds, unsigned views) {
+    ENVELOPE_SLOTS_BODY
+}
+#undef FMAF
+// FMA instructions need the CPU flag and the OS saving AVX state (OSXSAVE + XCR0 SSE|AVX).
+static bool cpu_fma(void) {
+    static atomic_int known; // 0 unknown, 1 no, 2 yes
+    int k = atomic_load_explicit(&known, memory_order_relaxed);
+    if (!k) {
+        unsigned a, b, c, d;
+        bool yes = false;
+        if (__get_cpuid(1, &a, &b, &c, &d) && (c & (1u << 12)) && (c & (1u << 27))) {
+            unsigned lo, hi;
+            __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+            yes = (lo & 6u) == 6u;
+        }
+        k = yes ? 2 : 1;
+        atomic_store_explicit(&known, k, memory_order_relaxed);
+    }
+    return k == 2;
+}
+#define ENVELOPE_SLOTS(...) (cpu_fma() ? envelope_slots_fma(__VA_ARGS__) : envelope_slots(__VA_ARGS__))
+#else
+#define ENVELOPE_SLOTS(...) envelope_slots(__VA_ARGS__)
+#endif
+
 // Same result as sst_mdl0_palettes(&m->model, ...) but from the influences decoded at load instead
 // of re-interpreting the MDL0 programs: direct slots copy a joint world; envelope slots are the
 // fmaf-chained weighted sum of world*inverse_bind in program order.
@@ -195,32 +259,24 @@ bool sst_skeleton_palettes(const SstSkelModel *m, const float (*joints)[12], flo
     size_t size = (size_t)cap * sizeof *p;
     if (overlaps(p, size, n, size) || overlaps(p, size, m, sizeof *m) || overlaps(n, size, m, sizeof *m) ||
         overlaps(p, size, m->model.data, m->model.bytes) || overlaps(n, size, m->model.data, m->model.bytes)) return false;
-    unsigned nodes = m->model.nodes;
+    unsigned nodes = m->model.nodes, views = m->model.view_matrices;
     if (joints && (overlaps(p, size, joints, (size_t)nodes * sizeof *joints) || overlaps(n, size, joints, (size_t)nodes * sizeof *joints)))
         return false;
-    memset(p, 0, size); memset(n, 0, size);
-    if (!joints || cap < m->model.view_matrices) return false;
-    for (unsigned i = 0; i < nodes; i++) if (!rigid(joints[i])) return false;
+    // Every failure leaves both outputs zeroed; success writes rows [0, views) and zeroes the rest.
+    if (!joints || cap < views) goto fail;
+    for (unsigned i = 0; i < nodes; i++) if (!rigid(joints[i])) goto fail;
     float envelope[SST_SKEL_MAX_JOINTS][12];
     for (unsigned i = 0; i < nodes; i++)
-        if (m->envelope_node[i] && !multiply_checked(joints[i], m->inverse[i], envelope[i])) return false;
-    for (unsigned s = 0; s < m->model.world_matrices; s++) {
-        const SstMdl0Slot *slot = &m->slots[s];
-        float r[12] = {0};
-        if (slot->direct) memcpy(r, joints[slot->node[0]], sizeof r);
-        else
-            for (unsigned i = 0; i < slot->count; i++) {
-                float w = slot->weight[i];
-                const float *x = envelope[slot->node[i]];
-                for (unsigned k = 0; k < 12; k++) {
-                    r[k] = fmaf(w, x[k], r[k]);
-                    if (!isfinite(r[k]) || fabsf(r[k]) > 1e6f) { memset(p, 0, size); memset(n, 0, size); return false; }
-                }
-            }
-        if (s >= m->model.view_matrices) continue;
-        for (unsigned k = 0; k < 12; k++) { p[s][k] = r[k]; n[s][k] = k % 4 == 3 ? 0 : r[k]; }
-    }
+        if (m->envelope_node[i] && !multiply_checked(joints[i], m->inverse[i], envelope[i])) goto fail;
+    if (!ENVELOPE_SLOTS(m, joints, (const float (*)[12])envelope, p, n, m->model.world_matrices, views)) goto fail;
+    // Rows the slots did not write (fewer world matrices than views, or past the views).
+    unsigned written = m->model.world_matrices < views ? m->model.world_matrices : views;
+    memset(p + written, 0, (size_t)(cap - written) * sizeof *p);
+    memset(n + written, 0, (size_t)(cap - written) * sizeof *n);
     return true;
+fail:
+    memset(p, 0, size); memset(n, 0, size);
+    return false;
 }
 
 bool sst_skeleton_solve_palettes(const SstSkelModel *m, const float (*palette)[12], unsigned count, float (*joints)[12],

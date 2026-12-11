@@ -158,8 +158,20 @@ reviewed tools (19, 20, 49, 52, 53, 71, 75, 76, 77, 90, 91, 92, 105, 137, 140), 
 Small keys are valid only in source tables 7, 11, 12, 15, 17, 18 and 20. Their source table stays part
 of the receipt identity; receivers defer the grant until that same table is loaded by both the chest
 and dungeon managers. Keys at the carrying limit also wait without consuming their receipt. Both hosts validate the
-payload and retain the first reward for each location. Duplicate or conflicting submissions cannot
-replace or OR that reward. Forwarded bodies prepend the sender ID; cached replies use sender 0.
+payload and retain the first claim for each location. Duplicate or conflicting submissions cannot
+replace or OR that claim. Forwarded bodies prepend the sender ID; cached replies use sender 0.
+
+Known identities (`sst_chest_known_item`: every `docs/reward-catalogue.tsv` row including
+Batreaux, the five key-piece spots, five freestanding hearts, fifteen crystals, and every identity
+at or above 4160) admit exactly their reviewed item in the client, the C host and the relay; any
+other item is refused with `Unsupported chest reward`. Other container identities (for example the
+conflicting variants 29/483/692 and dungeon chests the catalogue does not list) still admit the
+plausible reward classes above, but their wire item is advisory only. A receiver records just
+"a teammate opened this identity" and never grants, conflicts or protects anything from it. The
+reward becomes grantable only when the receiver's own loaded TBox, wardrobe or dig-spot actor at
+that identity supplies native item metadata, and the native item is what gets granted. A forged or
+buggy first claim therefore cannot inject an item, cannot block the real reward, and is never
+re-announced. Uncatalogued rewards consequently wait for an area visit.
 
 The 15 reviewed active tool IDs above are admitted in both container receipt ranges. Receivers
 validate native boolean ownership and prerequisite classification, use the native item-ID setter,
@@ -295,9 +307,10 @@ and repeatable/temporary receipts remain personal. Reward metadata is kept for t
 and re-announced on recovery; it is not an independently persisted inventory ledger.
 
 Receipt flags are protected from ordinary SCENE FLAG application. Native actor metadata marks
-all recognized container receipt flags, including unsupported rewards. Incoming scene CHEST
-identities also protect their flag before world application. Hosts retire a matching cached switch
-when a scene reward arrives and suppress subsequent switch packets for it. Generic scene updates
+all recognized container receipt flags, including unsupported rewards. Incoming CHEST messages
+never protect, retire or suppress a scene switch (or prune its scene history): catalogued scene
+receipts are already excluded from switch sync, and a remote claim for any other index is
+unverified. Generic scene updates
 wait until their target scene table is loaded, allowing local container metadata to be checked.
 For boxes with both receipt types, the auxiliary scene switch is mirrored only after the TBox
 receipt proves reward delivery. Wardrobes stay interactive and use their native empty/collected

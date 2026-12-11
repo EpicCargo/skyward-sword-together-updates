@@ -462,7 +462,7 @@ const scenarios = [
     assert.strictEqual(lines(t.C, 2).length, 5);
     assert.ok(t.D.some(l => l.startsWith('5 ')) && t.D.at(-1) === 'closed');
   } },
-  { name: 'FLAG merge/validation, CHEST cache clearing, WORLD_REQUEST replay order', compare: new Set([POSE, FLAG, CHEST, WORLD_DONE, ERROR]), async run(s) {
+  { name: 'FLAG merge/validation, exact CHEST identities, claims never retire switches, WORLD_REQUEST replay order', compare: new Set([POSE, FLAG, CHEST, WORLD_DONE, ERROR]), async run(s) {
     await s.join('A', 'B');
     for (const n of ['A', 'B']) await s.place(n, 'F001r', 1, 1);
     await s.send('A', FLAG, flag(2, 10, 1));
@@ -472,24 +472,40 @@ const scenarios = [
     await s.send('A', FLAG, flag(0, 6, 0));     // zero value: neither forwarded nor cached
     await s.send('A', FLAG, flag(0, 206, 1));   // reserved trial flag: never shared
     await s.send('A', FLAG, flag(2, 4141, 1));  // beyond the scene-chest range: cached
-    await s.send('A', CHEST, chest(4973, 94));  // shop location: clears scene index 4141, not story 813
+    await s.send('A', FLAG, flag(2, 32, 1));    // catalogued scene receipt 864: never a switch
+    await s.send('A', CHEST, chest(4973, 94));  // shop location: leaves scene 2/4141 and story 813 alone
     await s.send('A', CHEST, chest(2000, 2));
-    await s.send('A', CHEST, chest(900, 3));
-    await s.send('A', CHEST, chest(900, 4));    // a location keeps its first reward
-    await s.send('A', FLAG, flag(2, 68, 1));    // chest 900's own receipt: owned by the CHEST
+    await s.send('A', CHEST, chest(900, 3));    // uncatalogued: the item is advisory, receivers use native data
+    await s.send('A', CHEST, chest(900, 4));    // one cached claim per location
+    await s.send('A', FLAG, flag(2, 68, 1));    // chest 900's switch: a claim never suppresses or retires it
+    await s.send('A', FLAG, flag(2, 1026, 1));
+    await s.send('A', CHEST, chest(1858, 3));   // uncatalogued scene claim after its switch 2/1026 was cached
     await s.pose('A');
     await s.request('B', 9);                     // CHEST by index, POSE, FLAG by key, WORLD_DONE
     await s.join('C', 'D');
     await s.fatal('C', FLAG, Buffer.concat([flag(0, 7, 1), Buffer.from([0])]));
     await s.fatal('D', FLAG, flag(16, 7, 1));
+    await s.join('E', 'F');
+    await s.fatal('E', CHEST, chest(2, 14));     // catalogued Practice Sword chest: forged True Master Sword
+    await s.fatal('F', CHEST, chest(864, 33));   // catalogued scene heart piece: forged Gold Rupee
+    await s.join('G', 'H');
+    await s.fatal('G', CHEST, chest(993, 33));   // freestanding heart receipt: only item 94
+    await s.fatal('H', CHEST, chest(1352, 3));   // key-piece dig spot: only item 28
     await s.sync();
   }, check(t) {
-    assert.strictEqual(count(t.B, FLAG, 'A'), 4);
+    assert.strictEqual(count(t.B, FLAG, 'A'), 6);
     assert.ok(t.B.includes(`20 from=A 00050003`));
-    assert.strictEqual(count(t.B, FLAG, 'host'), 2);   // 0/5 and 2/10; the shop CHEST cleared 2/4141
-    assert.deepStrictEqual(t.B.filter(l => l.startsWith('23 from=host')).map(l => l.slice(-8)), ['84030300', 'd0070200', '6d135e00']);
+    assert.ok(t.B.includes(`20 from=A 02440001`)); // 2/68 forwarded after CHEST 900
+    assert.strictEqual(count(t.B, FLAG, 'host'), 5);   // 0/5, 2/10, 2/68, 2/1026 and 2/4141 all survive the CHESTs
+    assert.ok(t.B.includes(`20 from=host 02020401`));
+    assert.deepStrictEqual(t.B.filter(l => l.startsWith('23 from=host')).map(l => l.slice(-8)), ['84030300', '42070300', 'd0070200', '6d135e00']);
     assert.deepStrictEqual(t.C.slice(-2), ['5 13496e76616c69642073686172656420666c6167', 'closed']);
     assert.strictEqual(t.D.at(-1), 'closed');
+    for (const n of ['E', 'F', 'G', 'H']) {
+      assert.strictEqual(t[n].at(-1), 'closed');
+      assert.strictEqual(Buffer.from(t[n].at(-2).split(' ')[1], 'hex').subarray(1).toString(), 'Unsupported chest reward');
+    }
+    assert.ok(!t.B.some(l => /^23 from=[EFGH]/.test(l)));
   } },
   { name: 'reconnect starts a fresh connection, rejoin keeps the id, fatal ERROR replies', compare: new Set([POSE, PICKUP, ERROR]), async run(s) {
     await s.join('A', 'B');

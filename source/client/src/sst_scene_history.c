@@ -75,13 +75,22 @@ bool sst_scene_history_save(SstSceneHistory *h,const char *path) {
     uint8_t data[FILE_BYTES]={0};memcpy(data,magic,sizeof magic);
     put32(data+8,SST_WORLD_BITS);put32(data+12,GAME_TAG);memcpy(data+HEADER,h->bits,SST_WORLD_BYTES);
     put32(data+16,checksum(data));
-    char temporary[1200];int n=snprintf(temporary,sizeof temporary,"%s.tmp.%lu",path,(unsigned long)history_pid());
-    if (n<0 || (size_t)n>=sizeof temporary) return false;
+    char temporary[1200];
     int flags=O_WRONLY|O_CREAT|O_EXCL;
 #ifdef _WIN32
     flags|=O_BINARY;
 #endif
-    int fd=history_open(temporary,flags,0600);if (fd<0) return false;
+    // An existing temporary is never clobbered. One left by a crashed process that had the same
+    // pid would otherwise fail every later save, so fall back to a few alternative names.
+    int fd=-1;
+    for (unsigned attempt=0;attempt<8 && fd<0;attempt++) {
+        int n=attempt?snprintf(temporary,sizeof temporary,"%s.tmp.%lu.%u",path,(unsigned long)history_pid(),attempt):
+            snprintf(temporary,sizeof temporary,"%s.tmp.%lu",path,(unsigned long)history_pid());
+        if (n<0 || (size_t)n>=sizeof temporary) return false;
+        fd=history_open(temporary,flags,0600);
+        if (fd<0 && errno!=EEXIST) return false;
+    }
+    if (fd<0) return false;
     FILE *f=history_fdopen(fd,"wb");
     if (!f) {history_close(fd);remove(temporary);return false;}
     bool ok=fwrite(data,1,sizeof data,f)==sizeof data && !fflush(f) && !history_sync(fileno(f));
@@ -91,6 +100,11 @@ bool sst_scene_history_save(SstSceneHistory *h,const char *path) {
         ok=MoveFileExA(temporary,path,MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
 #else
         ok=rename(temporary,path)==0;
+        if (ok) { // make the rename itself durable
+            char dir[1200];snprintf(dir,sizeof dir,"%s",path);
+            char *slash=strrchr(dir,'/');
+            if (slash) { *slash=0; int dfd=open(*dir?dir:"/",O_RDONLY); if (dfd>=0) { fsync(dfd); close(dfd); } }
+        }
 #endif
     }
     if (!ok) remove(temporary);

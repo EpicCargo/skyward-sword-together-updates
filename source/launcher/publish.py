@@ -13,6 +13,14 @@ def source_protocol(root:Path=Path(__file__).resolve().parents[1])->int:
         from sst_online import SST_PROTO
         return SST_PROTO
 
+def enforce_clean(path:Path,label:str):
+    """Fail closed unless scripts/package_guard.py finds no game data or personal info."""
+    guard=Path(__file__).resolve().parents[1]/'scripts/package_guard.py'
+    if guard.is_symlink() or not guard.is_file():raise UpdateError('scripts/package_guard.py is required before packaging or publishing.')
+    spec=importlib.util.spec_from_file_location('sst_package_guard',guard);module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    try:return module.enforce(path,label=label)
+    except module.PackageGuardError as error:raise UpdateError(str(error)) from None
+
 def windows_release(source: Path,out:Path,rid:str,platform='windows-x86_64',previous:Path|None=None):
     out.mkdir(parents=True,exist_ok=True);prefix='Skyward Sword Together/'
     name=f'SST-runtime-{platform}-{rid}.zip';archive=out/name
@@ -67,6 +75,8 @@ def linux_release(binary:Path,out:Path,rid:str,project:Path):
 
 def github_publish(gh:Path,repo:str,folder:Path,tag:str,title:str,notes:str|None=None):
     if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+',repo):raise UpdateError('Invalid GitHub repository.')
+    # Last gate before anything leaves this machine, ahead of every gh call: all assets that would upload.
+    enforce_clean(folder,'Release folder')
     owner=repo.split('/')[0];actual=subprocess.check_output([str(gh),'api','user','--jq','.login'],text=True).strip()
     if actual.casefold()!=owner.casefold():raise UpdateError(f'GitHub CLI is signed in as {actual}; expected {owner}.')
     exists=subprocess.run([str(gh),'repo','view',repo,'--json','isPrivate'],capture_output=True,text=True)
@@ -86,6 +96,7 @@ def main():
     entry,manifest=windows_release(a.windows,a.out,a.id,previous=a.previous);platforms={'windows-x86_64':entry}
     if a.linux:platforms['linux-x86_64']=linux_release(a.linux,a.out,a.id,Path(__file__).resolve().parents[1])[0]
     atomic_json(a.out/'sst-updates.json',{'schema':1,'app':APP_ID,'channel':'testing','release':{'id':a.id,'sequence':a.sequence,'protocol':a.protocol,'notes':'Experimental co-op; boss/miniboss sync off.','platforms':platforms}})
+    enforce_clean(a.out,'Release folder')
     print(a.out/'sst-updates.json')
     if a.publish:
         if not a.gh:p.error('--gh is required for publishing')

@@ -53,22 +53,38 @@ bool sst_chest_dungeon(uint16_t item, unsigned table, unsigned *flag) {
     if (flag) *flag = logical;
     return true;
 }
-bool sst_chest_valid(const SstChestReward *r) {
-    if (!r) return false;
-    if (sst_chest_batreaux_item(r->index) && r->item != sst_chest_batreaux_item(r->index)) return false;
-    if (r->index >= SST_CONTAINER_CHESTS)
-        return (r->item == 35 && sst_chest_quest_flag(r->index)) ||
-            (sst_chest_shop_item(r->index) && r->item == sst_chest_shop_item(r->index)) ||
-            (sst_chest_first_pouch_item(r->index) && r->item == sst_chest_first_pouch_item(r->index)) ||
-            (sst_chest_pouch_gift_item(r->index) && r->item == sst_chest_pouch_gift_item(r->index)) ||
-            (sst_chest_wallet_gift_item(r->index) && r->item == sst_chest_wallet_gift_item(r->index)) ||
-            (sst_chest_trial_flag(r->index) && r->item == sst_chest_trial_item(r->index));
+uint16_t sst_chest_known_item(unsigned index) {
+    if (index >= SST_CHESTS) return 0;
+    if (index >= SST_CONTAINER_CHESTS) {
+        uint16_t fixed = sst_chest_shop_item(index);
+        if (!fixed) fixed = sst_chest_first_pouch_item(index);
+        if (!fixed) fixed = sst_chest_pouch_gift_item(index);
+        if (!fixed) fixed = sst_chest_wallet_gift_item(index);
+        if (!fixed) fixed = sst_chest_trial_item(index);
+        if (!fixed && sst_chest_quest_flag(index)) fixed = 35;
+        return fixed;
+    }
+    if (saved_rewards[index]) return saved_rewards[index];
+    if (sst_chest_batreaux_item(index)) return sst_chest_batreaux_item(index);
+    if (sst_chest_key_piece(index)) return 28;
+    if (sst_chest_heart_pickup(index)) return 94;
+    if (sst_chest_crystal_pickup(index)) return 48;
+    return 0;
+}
+static bool container_plausible(const SstChestReward *r) {
     unsigned table;
-    return r && sst_chest_location(r->index, NULL, &table, NULL) &&
+    return sst_chest_location(r->index, NULL, &table, NULL) &&
         ((r->item != 35 && sst_chest_item(r->item, NULL, NULL) && (r->item != 1 || sst_chest_key_table(table)) &&
           (r->item != 28 || sst_chest_key_piece(r->index)) &&
           (r->item != 48 || sst_chest_crystal_pickup(r->index))) ||
          sst_chest_dungeon(r->item, table, NULL) || sst_chest_sword_tier(r->item) || sst_chest_tool(r->item) || sst_chest_gear(r->item) || sst_chest_wallet(r->item) || sst_chest_pouch_expansion(r->item) || sst_chest_pouch_quantity(r->item));
+}
+bool sst_chest_valid(const SstChestReward *r) {
+    if (!r || r->index >= SST_CHESTS) return false;
+    // A reviewed identity has exactly one reward; any other item is a forged or buggy claim.
+    uint16_t known = sst_chest_known_item(r->index);
+    if (r->index >= SST_CONTAINER_CHESTS) return known && r->item == known;
+    return (!known || r->item == known) && container_plausible(r);
 }
 uint16_t sst_chest_sword_item(unsigned tier) {
     static const uint16_t items[] = {10,11,12,9,13,14};
@@ -314,6 +330,20 @@ bool sst_chest_learn(SstChests *s, const SstChestReward *r) {
     if (*item && *item != r->item) { s->conflict[r->index] = true; return false; }
     if (*item) return false;
     *item = r->item; return true;
+}
+bool sst_chest_receive(SstChests *s, const SstChestReward *r) {
+    if (!s || !sst_chest_valid(r) || s->conflict[r->index]) return false;
+    if (sst_chest_known_item(r->index)) return sst_chest_learn(s, r); // exact pair, checked above
+    // Uncatalogued: the wire item is advisory. Remember only that a teammate opened this identity;
+    // a wrong item can neither grant, conflict, nor displace the native reward found later.
+    if (!s->item[r->index]) s->claimed[r->index] = true;
+    return false;
+}
+bool sst_chest_confirm(SstChests *s, const SstChestReward *r) {
+    if (!s || !sst_chest_valid(r) || r->index >= SST_CONTAINER_CHESTS || sst_chest_known_item(r->index) ||
+        !s->claimed[r->index]) return false;
+    s->claimed[r->index] = false;
+    return sst_chest_learn(s, r);
 }
 bool sst_chest_pickup(uint32_t params, uint16_t placed, uint16_t item, unsigned table, SstChestReward *out) {
     unsigned flag = (params >> 10) & 255;

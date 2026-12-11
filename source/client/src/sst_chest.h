@@ -99,14 +99,28 @@ unsigned sst_chest_quest_target(unsigned story_flag, bool toilet, bool karane);
 // Keep existing TBox identities; permanent scene receipts occupy the following range.
 unsigned sst_chest_index(bool scene, unsigned table, unsigned flag);
 bool sst_chest_location(unsigned index, bool *scene, unsigned *table, unsigned *flag);
+// Reviewed exact reward for a known identity: docs/reward-catalogue.tsv, Batreaux, key pieces,
+// freestanding hearts/crystals and every NPC/shop/pouch identity at or above SST_CONTAINER_CHESTS.
+// Zero means an uncatalogued container, whose wire item is never trusted (see sst_chest_receive).
+uint16_t sst_chest_known_item(unsigned index);
+// Wire check shared by the client, C host and relay: known identities require their exact item;
+// uncatalogued containers only a plausible reward class.
 bool sst_chest_valid(const SstChestReward *reward);
 typedef struct {
-    uint16_t item[SST_CHESTS];
+    uint16_t item[SST_CHESTS]; // proven: exact known pair, or this player's own native metadata
     bool conflict[SST_CHESTS];
+    bool claimed[SST_CONTAINER_CHESTS]; // teammate opened an uncatalogued identity; not yet proven
     uint16_t pickup[SST_SCENE_CHESTS]; // native metadata retained after placed actors disappear
 } SstChests;
 // Only placed, fixed-ID, normal pickups with permanent scene receipts qualify as sources.
 bool sst_chest_pickup(uint32_t params, uint16_t placed, uint16_t item, unsigned table, SstChestReward *out);
 void sst_chest_remember_pickup(SstChests *state, const SstChestReward *reward);
+// Local native evidence (this player's own actor metadata or receipts).
 bool sst_chest_learn(SstChests *state, const SstChestReward *reward);
+// A teammate's CHEST. Known identities learn their exact pair. Uncatalogued identities only record
+// a claim: never a grant, conflict or scene-switch protection, so forged/bad first claims are inert.
+bool sst_chest_receive(SstChests *state, const SstChestReward *reward);
+// Native metadata of a loaded TBox/wardrobe/dig-spot actor promotes a teammate claim to that
+// native item (whatever item the claim carried). Returns true when the reward became grantable.
+bool sst_chest_confirm(SstChests *state, const SstChestReward *native);
 void sst_chest_announce(const SstChests *state, SstChestFn send, void *user);

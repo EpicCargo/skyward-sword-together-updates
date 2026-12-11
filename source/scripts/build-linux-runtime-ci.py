@@ -109,6 +109,10 @@ def build():
     (artifacts / 'ARTIFACT-SHA256.json').write_text(json.dumps(inventory, indent=2) + '\n')
     native_identity()
     inputs()
+    import sys
+    sys.path.insert(0, str(ROOT / 'scripts'))
+    import package_guard
+    package_guard.enforce(artifacts, label='Linux runtime CI artifact')
     print(json.dumps({k:report[k] for k in ('passed', 'source_commit', 'engine_tree', 'binary_sha256', 'runtime_executed')}), flush=True)
 
 def main():

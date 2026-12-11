@@ -66,6 +66,7 @@ typedef struct {
     float local[3];      // native transform observed while no remote sample was live
     int16_t start_rot[3], target_rot[3], local_rot[3];
 } SstMotionTrack;
+#define SST_MOTION_HINTS 1024u // power of two, 4x SST_ENEMIES
 typedef struct {
     SstScene scene;
     uint32_t load;
@@ -73,6 +74,9 @@ typedef struct {
     uint64_t owner_since_ms;
     unsigned owner_changes, accepted, rejected; // diagnostics
     SstMotionTrack actors[SST_ENEMIES];
+    // Lookup hints: key hash -> actors[] index + 1 (0 = none). Only a hint: every hit is checked
+    // against actors[], and a miss falls back to the full scan, so a zeroed or stale table is valid.
+    uint16_t hint[SST_MOTION_HINTS];
 } SstMotionState;
 // Tracks survive an owner change (handoff): only a new load or area wipes them.
 void sst_motion_begin(SstMotionState *s, const SstScene *scene, uint32_t load, uint16_t owner);

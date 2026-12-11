@@ -69,6 +69,10 @@ typedef struct {
     bool built[SST_RIG_MODELS];
     float positions[SST_RIG_MODELS][SST_RIG_PALETTE][12]; // canonical palettes, lazily built
     float normals[SST_RIG_MODELS][SST_RIG_PALETTE][12];
+    // Last view-space palette per buffer (3 positions, 4 normals) and the exact model matrix bits it was
+    // made with: the body's meshes share one palette, so later draws copy it instead of transforming again.
+    struct { bool valid; int8_t model; unsigned count; float mv[12]; } placed[2];
+    float placed_palette[2][SST_RIG_PALETTE][12];
 } SstRigPose;
 // Skeleton frame shown at the displayed pose tick tick_a + t * (tick_c - tick_a): the received
 // frames on either side of it are blended; outside the history the nearest end is held.

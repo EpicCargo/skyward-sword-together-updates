@@ -23,8 +23,11 @@ int main(void) {
     assert(sst_backup_saves("source",root,1,result,sizeof result,why,sizeof why));
     char first[1200]; snprintf(first,sizeof first,"%s",result);
     assert(sst_backup_saves("source",root,1,result,sizeof result,why,sizeof why));
+    char second[1200]; snprintf(second,sizeof second,"%s",result);
     assert(strcmp(first,result));
-    struct stat st; assert(stat(first,&st));
+    assert(sst_backup_saves("source",root,1,result,sizeof result,why,sizeof why));
+    struct stat st; assert(!stat(first,&st)); // oldest (pre-co-op) baseline is always retained
+    assert(stat(second,&st)); // keep=1: the middle backup is pruned
     char path[1500],bytes[22]={0}; snprintf(path,sizeof path,"%s/save.bin",result);
     f=fopen(path,"rb"); assert(f); assert(fread(bytes,1,21,f)==21); fclose(f);
     assert(!strcmp(bytes,"portable save fixture"));

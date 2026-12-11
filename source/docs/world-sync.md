@@ -195,8 +195,12 @@ The menu shows how many received rewards are waiting, including rewards deferred
 The first remote progress application/recovery makes a backup under
 `<SST data directory>/sst-backups/save_0/YYYYmmdd-HHMMSS/`. It copies the slot directory's regular
 files, including `wiiking2.sav`, and records both in-memory world buffers as `unsaved-world.bin` for
-diagnosis. Twenty backup directories are retained. A failed backup blocks progress changes and
-recovery. To restore disk progress, close the game and copy the backed-up regular save files into
+diagnosis, all in one atomic step: files are copied into a hidden `.partial-*` folder, flushed to disk
+and only then renamed, so an interrupted backup (crash, power loss, full disk) never looks complete and
+is removed by the next backup. A save file that changes during the copy fails the backup. The newest
+twenty backups are retained plus the oldest one, so the copy from before the first co-op session is
+never pruned; the backup just made is never pruned even if the clock moved backwards. A failed backup
+blocks progress changes and recovery and is retried once per second; existing backups are untouched. To restore disk progress, close the game and copy the backed-up regular save files into
 `save/save_0/`; `unsaved-world.bin` is a memory capture, not a loadable save file.
 
 ## Current limits

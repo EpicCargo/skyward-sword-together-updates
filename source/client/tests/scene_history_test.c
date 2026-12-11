@@ -59,9 +59,12 @@ int main(void) {
     assert(sst_world_learn(&w,SST_WORLD_SCENE,124));assert(sst_scene_history_record(&h,&w,124));
     snprintf(temporary,sizeof temporary,"%s.tmp.%lu",path,(unsigned long)history_test_pid());
     f=fopen(temporary,"wb");assert(f);fputs("existing file must survive",f);fclose(f);
-    assert(!sst_scene_history_save(&h,path) && h.dirty); // exclusive temp prevents clobber
-    assert(sst_scene_history_load(&loaded,path)==SST_HISTORY_OK && !memcmp(loaded.bits,before.bits,sizeof loaded.bits));
-    assert(!remove(temporary));assert(sst_scene_history_save(&h,path));
+    // A leftover temporary (crashed process with the same pid) is never clobbered, and it no
+    // longer blocks saving: an alternative temporary name is used.
+    assert(sst_scene_history_save(&h,path) && !h.dirty);
+    {char kept[64]={0};f=fopen(temporary,"rb");assert(f && fread(kept,1,sizeof kept-1,f)>0);fclose(f);
+     assert(!strcmp(kept,"existing file must survive"));}
+    assert(!remove(temporary));h.dirty=true;assert(sst_scene_history_save(&h,path));
     assert(sst_scene_history_load(&loaded,path)==SST_HISTORY_OK && !memcmp(loaded.bits,h.bits,sizeof h.bits));
     snprintf(block,sizeof block,"%s/directory.bin",dir);assert(!history_test_mkdir(block));
     h.dirty=true;assert(!sst_scene_history_save(&h,block) && h.dirty);

@@ -1,5 +1,7 @@
 CC ?= clang
 CFLAGS ?= -O2 -g -Wall -Wextra -std=c11 -D_GNU_SOURCE
+# Keep the builder's home folder out of binaries (debug info, __FILE__).
+override CFLAGS += $(if $(HOME),-ffile-prefix-map=$(HOME)=~)
 B := build
 LIB := src/sst_origin.c src/sst_net.c src/sst_host.c src/sst_pose_buffer.c src/sst_remote.c src/sst_avatar.c src/sst_hand.c src/sst_animation.c src/sst_pose_probe.c src/sst_resource_pose.c src/sst_resource_model.c src/sst_resource_world.c src/sst_skeleton.c src/sst_rig.c src/sst_flags.c src/sst_backup.c src/sst_world.c src/sst_enemy_motion.c src/sst_enemy_anim.c src/sst_chest.c src/sst_game.c src/sst_scene_history.c src/sst_props.c src/sst_pickup.c src/sst_census.c src/sst_debug.c src/sst_dev_tools.c src/sst_destinations.c src/sst_teleport.c
 HDR := $(wildcard src/*.h) $(wildcard src/*.inc)
@@ -83,7 +85,18 @@ $(B)/rig_bench_test: tests/rig_bench_test.c $(RIG_SRC) $(HDR) | $(B)
 $(B)/rig_bench: tests/rig_bench_test.c $(RIG_SRC) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -o $@ tests/rig_bench_test.c $(RIG_SRC) -lpthread -lm
 
-test: $(B)/resource_pose_test $(B)/resource_model_test $(B)/resource_world_test $(B)/rig_test $(B)/rig_bench_test $(B)/motion_reconcile_test
+# The same equivalence with the skinning palette forced onto the libm fmaf path (no FMA dispatch).
+$(B)/rig_bench_libm_test: tests/rig_bench_test.c $(RIG_SRC) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -DSST_SKEL_NO_FMA_DISPATCH -fsanitize=address,undefined -o $@ tests/rig_bench_test.c $(RIG_SRC) -lpthread -lm
+# Per-game-frame co-op costs outside the rig (motion, enemy health, remote, props, notices, network lock).
+# The test build also proves the lookup hints change no result; ./build/frame_bench [repeats] for timings.
+FRAME_BENCH_SRC := $(filter-out src/sst_net.c,$(LIB)) src/sst_notice.c
+$(B)/frame_bench_test: tests/frame_bench_test.c $(LIB) src/sst_notice.c $(HDR) | $(B)
+	$(CC) $(CFLAGS) -DSST_FRAME_BENCH_EQUIVALENCE -fsanitize=address,undefined -o $@ tests/frame_bench_test.c $(FRAME_BENCH_SRC) $(LDLIBS)
+$(B)/frame_bench: tests/frame_bench_test.c $(LIB) src/sst_notice.c $(HDR) | $(B)
+	$(CC) $(CFLAGS) -DSST_FRAME_BENCH_EQUIVALENCE -o $@ tests/frame_bench_test.c $(FRAME_BENCH_SRC) $(LDLIBS)
+
+test: $(B)/resource_pose_test $(B)/resource_model_test $(B)/resource_world_test $(B)/rig_test $(B)/rig_bench_test $(B)/rig_bench_libm_test $(B)/frame_bench_test $(B)/motion_reconcile_test
 
 # Optional ENEMY_ANIM 0x35 (docs/enemy-animation-sync.md): policy/codec, client queue, embedded host, Node relay.
 $(B)/enemy_anim_test: tests/enemy_anim_test.c $(LIB) $(HDR) | $(B)
@@ -173,6 +186,11 @@ $(B):
 $(B)/scene_history_test: tests/scene_history_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/scene_history_test.c $(LIB) $(LDLIBS)
 
+$(B)/backup_safety_test: tests/backup_safety_test.c src/sst_backup.c src/sst_backup.h | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/backup_safety_test.c src/sst_backup.c
+
+test: $(B)/backup_safety_test
+
 test: $(B)/prop_roster_test $(B)/origin_test $(B)/geometry_only_test $(B)/phase_admission_test $(B)/remote_frame_test $(B)/drawn_context_test $(B)/dev_tools_test $(B)/teleport_test $(B)/destinations_test $(B)/sword_state_test $(B)/carry_reader_test $(B)/carry_context_test $(B)/carry_cohort_test $(B)/carry_transport_test $(B)/carry_playout_test $(B)/render_local_test $(B)/pose_cadence_test $(B)/hand_offset_test $(B)/motion_queue_test $(B)/session_lifecycle_test $(B)/census_test $(B)/pickup_state_test $(B)/pickup_net_test $(B)/pickup_host_test $(B)/prop_state_test $(B)/prop_net_test $(B)/prop_host_test $(B)/prop_capacity_test $(B)/prop_lifecycle_test $(B)/prop_contention_test $(B)/prop_event_net_test $(B)/prop_event_host_test $(B)/scene_history_test $(B)/defeat_test $(B)/stream_test $(B)/spawn_test $(B)/unit $(B)/overlay_test $(B)/net_e2e $(B)/two_player_sim $(B)/host_fixture $(B)/remote_test $(B)/four_player $(B)/avatar_test $(B)/animation_test $(B)/world_test $(B)/motion_test $(B)/chest_test $(B)/diagnostics_test $(B)/rejoin_test $(B)/network_check $(B)/queue_fixture $(B)/udp_fixture $(B)/udp_queue_test
 	./$(B)/presence_frame_test
 	./$(B)/notice_test
@@ -194,6 +212,8 @@ test: $(B)/prop_roster_test $(B)/origin_test $(B)/geometry_only_test $(B)/phase_
 	./$(B)/resource_world_test
 	./$(B)/rig_test
 	./$(B)/rig_bench_test 50
+	./$(B)/rig_bench_libm_test 20
+	./$(B)/frame_bench_test 1
 	./$(B)/motion_reconcile_test
 	./$(B)/enemy_anim_test
 	./$(B)/anim_net_test
@@ -232,6 +252,7 @@ test: $(B)/prop_roster_test $(B)/origin_test $(B)/geometry_only_test $(B)/phase_
 	./$(B)/prop_event_net_test
 	./$(B)/prop_event_host_test
 	./$(B)/scene_history_test
+	./$(B)/backup_safety_test
 	./$(B)/unit
 	./$(B)/overlay_test
 	./$(B)/origin_test

@@ -191,6 +191,12 @@ jobs:
               found = bool(avcodec.avcodec_find_decoder_by_name(name))
               print('decoder', name.decode(), 'present' if found else 'absent'); failed |= found != expected
           sys.exit(1 if failed else 0)
+      - name: Refuse game data, keys, saves and personal paths in the artifact
+        # The upstream BUILD_ROOT user name embedded in these DLLs is reported as a warning.
+        shell: pwsh
+        run: |
+          python repo/source/scripts/package_guard.py $env:OUT_DIR
+          if ($LASTEXITCODE) { throw 'package guard failed' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ffmpeg-binutils-${{ matrix.binutils }}
@@ -209,6 +215,12 @@ jobs:
       - name: Use a CRLF checkout, as the upstream Windows build did
         shell: pwsh
         run: git config --global core.autocrlf true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repo
+          persist-credentials: false
+          sparse-checkout: source/scripts/package_guard.py
+          sparse-checkout-cone-mode: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.ENGINE_BASE_REF }}
@@ -380,6 +392,11 @@ jobs:
           } | Sort-Object { $_.Substring(66) } | Set-Content -Encoding ascii "$out\SHA256SUMS"
           Get-Content "$out\SHA256SUMS"
           "OUT_DIR=$out" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Refuse game data, keys, saves and personal paths in the artifact
+        shell: pwsh
+        run: |
+          python repo/source/scripts/package_guard.py $env:OUT_DIR
+          if ($LASTEXITCODE) { throw 'package guard failed' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: skygen
@@ -393,6 +410,12 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repo
+          persist-credentials: false
+          sparse-checkout: source/scripts/package_guard.py
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: in
@@ -433,6 +456,8 @@ jobs:
           print('\nAll 7 match the official pins.' if not failed else '\nSome files do NOT match the official pins.')
           open('status', 'w').write('fail' if failed else 'ok')
           EOF
+      - name: Refuse game data, keys, saves and personal paths in the artifact
+        run: python3 -I repo/source/scripts/package_guard.py out/
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-support-rebuilt-7

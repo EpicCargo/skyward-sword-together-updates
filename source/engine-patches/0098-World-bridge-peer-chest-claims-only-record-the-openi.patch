@@ -1,0 +1,44 @@
+From a571f976431c5dfb1d9db57b3aeaaf5730aaee42 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Fri, 11 Dec 2026 05:37:58 -0500
+Subject: [PATCH] World bridge: peer chest claims only record the opening;
+ grants need the receiver's own chest actor to confirm
+
+A CHEST message no longer protects or prunes scene switches.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/hle/sst_world.c | 10 ++++++----
+ 1 file changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index e1a37bb..b8b0a67 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -458,10 +458,10 @@ static bool find_actors(uint64_t player, uint8_t room) {
+ static void send_chest(const SstChestReward *r, void *u) { (void)u; sst_net_send_chest(r); }
+ static void incoming_chest(const SstChestReward *r, void *u) {
+     (void)u;
+-    bool scene; unsigned table, bit;
+-    if (sst_chest_location(r->index, &scene, &table, &bit) && scene)
+-        sst_world_protect_scene(&world, table * 128 + bit);
+-    sst_chest_learn(&chests, r);
++    // A teammate's claim never protects (and so never prunes) a scene switch: known identities are
++    // already excluded from switch sync, and uncatalogued ones are protected by protect_chest_flags
++    // once this player's own native actor metadata proves the container.
++    sst_chest_receive(&chests, r);
+ }
+ typedef struct {
+     uint64_t mgr, space, raw, saved, dirty;
+@@ -1541,6 +1541,8 @@ static void chest_rewards(Cpu *c, uint64_t fm, bool apply, bool announce) {
+             chests.conflict[r.index] = true; continue;
+         }
+         if (!sst_chest_valid(&r)) continue;
++        // A teammate's uncatalogued claim becomes grantable only with this actor's native item.
++        if (sst_chest_confirm(&chests, &r)) LOG("[sst-chest] confirmed index=%u item=%u\n", r.index, r.item);
+         ChestReceipt receipt;
+         if (apply && chest_receipt(fm, r.index, &receipt) && receipt_opened(&receipt) &&
+             sst_chest_learn(&chests, &r)) send_chest(&r, NULL);
+-- 
+2.43.0
+

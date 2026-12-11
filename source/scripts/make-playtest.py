@@ -32,6 +32,9 @@ import sys
 import tempfile
 import zipfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import package_guard  # noqa: E402
+
 RUNTIME_EXE = 'skyrecomp.exe'
 BAT_NAME = 'Play SST.bat'
 README_NAME = 'READ-ME.txt'
@@ -210,6 +213,25 @@ file in this folder so both players can confirm they have the same copy.
     return text.replace('\n', '\r\n')
 
 
+def guard(path, pii=None):
+    """Refuse game data, keys, saves and personal paths in the playtest.
+
+    The .bat and manifest intentionally carry the tester-chosen --game-dir, so
+    personal-path findings in those two files are warnings; everything copied
+    into runtime/ and ci-receipt/ must be free of them.
+    """
+    path = Path(path)
+    try:
+        if pii is not None:
+            package_guard.enforce(path, pii=pii, label='Playtest ZIP')
+            return
+        for child in sorted(path.iterdir()):
+            chosen = 'warn' if child.name in (BAT_NAME, MANIFEST_NAME) else 'fail'
+            package_guard.enforce(child, pii=chosen, label='Playtest ' + child.name)
+    except package_guard.PackageGuardError as error:
+        raise PlaytestError(str(error)) from None
+
+
 def read_optional_text(path, fallback):
     if path is None:
         return fallback
@@ -303,6 +325,8 @@ def build(args):
             if sha256(staging / relative) != files[relative.as_posix()]['sha256']:
                 raise PlaytestError('Checksum changed after copy: ' + relative.as_posix())
 
+        guard(staging)
+
         manifest = dict(
             format='sst-playtest-1',
             label=label,
@@ -339,6 +363,8 @@ def build(args):
             with zipfile.ZipFile(partial) as archive:
                 if archive.testzip() is not None:
                     raise PlaytestError('ZIP verification failed')
+            # Game data recheck of the exact ZIP; personal info was checked per file above.
+            guard(partial, pii='warn')
             if os.path.lexists(zip_path):
                 raise PlaytestError('ZIP appeared while building; refusing to overwrite: ' + str(zip_path))
             os.rename(partial, zip_path)

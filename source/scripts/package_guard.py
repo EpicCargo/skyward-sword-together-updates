@@ -1,0 +1,399 @@
+#!/usr/bin/env python3
+"""Refuse any SST package, ZIP or CI artifact that carries game data or personal paths.
+
+Scans folders and ZIP files (nested ZIPs included) for:
+  * game data, console dumps and saves, by path name and extension
+    (romfs, exefs, skygame.dll, NSO/NRO/NCA/NSP/XCI, saves, shader caches);
+  * file headers (NSO0, NRO0, PFS0, HFS0, XCI HEAD, decrypted NCA, IVFC,
+    NCZ, Yaz0/SARC/BFRES/BNTX/MSBT game formats, NPDM META);
+  * the NX key file format (prod.keys / title.keys lines, whatever the name);
+  * symlinks, special files, unsafe ZIP names and unreadable archives;
+  * personal info: home folders such as /home/<name>/ or C:\\Users\\<name>\\, and
+    email addresses in first-party text files.
+
+Encrypted NCA files carry no readable header; they are refused by name only.
+Exit status 0 means clean, 1 means at least one blocking finding. Reads only;
+nothing is extracted to disk except a nested ZIP into a private temporary file.
+"""
+import argparse
+import os
+from pathlib import Path, PurePosixPath
+import re
+import stat
+import sys
+import tempfile
+import zipfile
+
+# Folder names that only ever hold game data, saves or game-derived output.
+FORBIDDEN_DIRS = {
+    'romfs', 'exefs', 'extracted', 'generated', 'generated-x86_64', 'generated-aarch64',
+    'save', 'saves', 'savedata', 'sst-backups', 'private-game', 'keys', 'nand', 'sdmc',
+    'shader-cache', 'shadercache', 'shader_cache', 'pipeline-cache', 'pipeline_cache',
+    # Also refused by fetch-windows-support.py: game texture packs.
+    'textures', 'texturepack', 'texturepacks',
+}
+# make-playtest.py's numbered save slots (save_0, save_1, ...).
+FORBIDDEN_DIR_PATTERN = re.compile(r'^save_\d+$')
+# Engine cache folders: cache/shaders, cache/spirv hold game-derived shaders.
+FORBIDDEN_CACHE_CHILDREN = {'shaders', 'spirv', 'pipelines'}
+FORBIDDEN_FILES = {
+    'prod.keys', 'title.keys', 'dev.keys', 'console.keys', 'keys.txt', 'keys.dat',
+    'romfs.bin', 'romfs_metadata.bin', 'main.npdm', 'vk_pipelines.bin', 'vk_pipelines.bin.tmp',
+    # Player settings carry the player's own game folder path.
+    'skyrecomp.ini',
+}
+FORBIDDEN_PREFIXES = ('skygame', 'lasgame')
+FORBIDDEN_SUFFIXES = {
+    '.nca', '.ncz', '.nso', '.nro', '.nsp', '.nsz', '.xci', '.xcz', '.nax0', '.keys', '.sav',
+    '.npdm', '.bfres', '.bntx', '.szs', '.sarc', '.msbt', '.bars', '.bfsar', '.bfstm', '.bwav',
+    '.bfsha', '.arc',
+    # Also refused by make-playtest.py / fetch-windows-support.py: compressed game
+    # archives (ObjectPack.arc.LZ), game textures and cutscene video.
+    '.lz', '.dds', '.webm', '.mp4',
+}
+# (offset, magic, description)
+MAGIC = (
+    (0x0, b'NSO0', 'NSO executable header'),
+    (0x10, b'NRO0', 'NRO executable header'),
+    (0x0, b'PFS0', 'PFS0/NSP container header'),
+    (0x0, b'HFS0', 'HFS0 container header'),
+    (0x100, b'HEAD', 'XCI cartridge image header'),
+    (0x200, b'NCA3', 'decrypted NCA header'),
+    (0x200, b'NCA2', 'decrypted NCA header'),
+    (0x200, b'NCA0', 'decrypted NCA header'),
+    (0x0, b'IVFC', 'IVFC RomFS header'),
+    (0x4000, b'NCZSECTN', 'NCZ compressed NCA'),
+    (0x0, b'META', 'NPDM program metadata'),
+    (0x0, b'Yaz0', 'Yaz0 compressed game file'),
+    (0x0, b'SARC', 'SARC game archive'),
+    (0x0, b'FRES', 'BFRES game model'),
+    (0x0, b'BNTX', 'BNTX game texture'),
+    (0x0, b'MsgStdBn', 'MSBT game text'),
+)
+# Archives this guard cannot look inside fail closed, like encrypted ZIP members.
+OPAQUE_SUFFIXES = ('.7z', '.rar', '.tar', '.tgz', '.txz', '.tbz2', '.gz', '.xz', '.bz2', '.zst', '.lzma', '.cab')
+OPAQUE_MAGIC = (
+    (0x0, b"7z\xbc\xaf'\x1c", '7-Zip'), (0x0, b'Rar!\x1a\x07', 'RAR'), (0x0, b'\xfd7zXZ\x00', 'XZ'),
+    (0x0, b'\x1f\x8b\x08', 'gzip'), (0x0, b'\x28\xb5\x2f\xfd', 'Zstandard'), (0x0, b'BZh', 'bzip2'),
+    (0x101, b'ustar', 'tar'), (0x0, b'MSCF', 'CAB'),
+)
+HEAD_BYTES = 0x4010
+KEY_SCAN_LIMIT = 4 * 1024 * 1024
+KEY_LINE = re.compile(rb'^[ \t]*([A-Za-z0-9_]+)[ \t]*=[ \t]*([0-9A-Fa-f]{32,})[ \t]*\r?$', re.M)
+KNOWN_KEY = re.compile(
+    rb'^(header_key|header_kek_source|header_key_source|master_key_[0-9a-f]{2}|master_kek_[0-9a-f]{2}|'
+    rb'titlekek_[0-9a-f]{2}|key_area_key_\w+|package[12]_key_[0-9a-f]{2}|eticket_rsa_kek\w*|'
+    rb'aes_kek_generation_source|aes_key_generation_source|sd_card_\w+|tsec_\w+|keyblob\w*|'
+    rb'mariko_\w+|bis_key\w*|save_mac\w*|secure_boot_key|device_key\w*|ssl_rsa_kek\w*)$', re.I)
+RIGHTS_ID = re.compile(rb'^[0-9A-Fa-f]{32}$')
+
+# Personal info. Build-farm and placeholder account names are not personal.
+HOME_PATH = re.compile(rb'(?:/home/|/Users/|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/))([A-Za-z0-9][A-Za-z0-9._-]{0,63})(?![A-Za-z0-9._-])', re.I)
+GENERIC_USERS = {
+    'runner', 'runneradmin', 'user', 'username', 'users', 'builder', 'build', 'builduser', 'abuild',
+    'mockbuild', 'buildbot', 'jenkins', 'travis', 'circleci', 'appveyor', 'vsts', 'cloudtest',
+    'docker', 'vagrant', 'ubuntu', 'root', 'admin', 'administrator', 'public', 'default',
+    'default user', 'all users', 'shared', 'guest', 'me', 'you', 'name', 'yourname', 'your-name',
+    'example', 'someone', 'player', 'codespace', 'vscode', 'runner-admin', 'x', 'xxx', 'foo',
+    'linuxbrew', 'p', 'u',
+    # Placeholder names in bundled documentation (SDL headers, Python's pydoc topics).
+    'bob', 'alice', 'galahad', 'jdoe', 'johndoe', 'janedoe', 'jsmith', 'someuser', 'myuser',
+    'yourusername', 'your_user', 'your-user',
+}
+# "/home/" inside a URL (https://host/home/page) is a web page, not a home folder.
+URL_BEFORE = re.compile(rb'(?:[A-Za-z][A-Za-z0-9+.-]*://|www\.)[^\s/"\'<>]+$')
+# Public upstream build accounts already embedded in pinned official binaries. These
+# are reported as warnings on every scan, never silently accepted.
+UPSTREAM_USERS = {
+    'derekharne': 'upstream builder path in the pinned official FFmpeg DLLs '
+                  '(the same BUILD_ROOT windows-support-rebuild.yml reproduces)',
+}
+EMAIL = re.compile(rb'(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]{1,64})@([A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})*\.[A-Za-z]{2,24})(?![A-Za-z0-9-])')
+# Upstream notices legitimately list maintainers' addresses.
+NOTICE_NAME = re.compile(r'(licen[cs]e|copying|notice|authors|credits|contributors|third[-_]?party|'
+                         r'changelog|copyright|readme|metadata|record|wheel|patents)', re.I)
+NOTICE_DIRS = {'licenses', 'license', 'licences', 'notices', 'third_party', 'third-party'}
+# Bundled third-party trees (compiler headers, embedded Python, upstream setup tools)
+# credit their authors by address; only first-party text is checked for emails.
+THIRD_PARTY_DIRS = NOTICE_DIRS | {'compiler', 'include', 'lib', 'launcher-runtime', 'skygen', 'lasgen',
+                                  'gamelib-src', 'site-packages', '_internal'}
+EMAIL_DOMAINS_OK = re.compile(rb'(^|\.)(example\.(com|org|net)|example|invalid|localhost|test|'
+                              rb'users\.noreply\.github\.com|noreply\.github\.com|anthropic\.com)$', re.I)
+EMAILS_OK = {b'git@github.com', b'git@gitlab.com', b'git@bitbucket.org', b'noreply@github.com'}
+TEXT_SUFFIXES = {'.txt', '.md', '.json', '.py', '.c', '.h', '.inc', '.ini', '.cfg', '.toml', '.yml',
+                 '.yaml', '.sh', '.bat', '.cmd', '.ps1', '.mjs', '.js', '.html', '.csv', '.tsv', '.xml', ''}
+CHUNK = 4 * 1024 * 1024
+OVERLAP = 256
+MAX_NESTED_DEPTH = 4
+
+
+class PackageGuardError(RuntimeError):
+    pass
+
+
+class Finding:
+    __slots__ = ('location', 'reason', 'blocking')
+
+    def __init__(self, location, reason, blocking=True):
+        self.location, self.reason, self.blocking = location, reason, blocking
+
+    def __str__(self):
+        return ('BLOCK ' if self.blocking else 'WARN  ') + self.location + ': ' + self.reason
+
+    def __repr__(self):
+        return 'Finding(%r, %r, %r)' % (self.location, self.reason, self.blocking)
+
+
+def name_reason(relative):
+    """Return why this package path is forbidden by name, else None."""
+    parts = [part for part in PurePosixPath(relative.replace('\\', '/')).parts if part not in ('', '/')]
+    if not parts:
+        return None
+    lowered = [part.lower() for part in parts]
+    for index, part in enumerate(lowered[:-1]):
+        if part in FORBIDDEN_DIRS or FORBIDDEN_DIR_PATTERN.match(part):
+            return 'game, key or save folder "' + parts[index] + '"'
+        if part == 'cache' and lowered[index + 1] in FORBIDDEN_CACHE_CHILDREN:
+            return 'game-derived shader cache folder'
+    name = lowered[-1]
+    if name in FORBIDDEN_FILES:
+        return 'forbidden game, key or settings file "' + parts[-1] + '"'
+    if name.startswith(FORBIDDEN_PREFIXES):
+        return 'game library "' + parts[-1] + '"'
+    suffix = PurePosixPath(name).suffix
+    if suffix in FORBIDDEN_SUFFIXES:
+        return 'game, console dump, key or save file type "' + suffix + '"'
+    return None
+
+
+def header_reason(head):
+    for offset, magic, description in MAGIC:
+        if head[offset:offset + len(magic)] == magic:
+            return description + ' (' + magic.decode() + ' at 0x%x)' % offset
+    return None
+
+
+def key_reason(data):
+    known = rights = 0
+    for match in KEY_LINE.finditer(data):
+        if KNOWN_KEY.match(match.group(1)):
+            known += 1
+        elif RIGHTS_ID.match(match.group(1)) and len(match.group(2)) == 32:
+            rights += 1
+    if known:
+        return 'NX key file content (%d console key line(s))' % known
+    if rights >= 2:
+        return 'NX title key file content (%d rights ID line(s))' % rights
+    return None
+
+
+def is_notice(relative):
+    parts = PurePosixPath(relative.replace('\\', '/')).parts
+    return bool(NOTICE_NAME.search(parts[-1])) or any(part.lower() in THIRD_PARTY_DIRS for part in parts[:-1])
+
+
+class Scanner:
+    def __init__(self, pii='fail', allow_users=()):
+        if pii not in ('fail', 'warn', 'off'):
+            raise ValueError('pii must be fail, warn or off')
+        self.pii = pii
+        self.allowed = {name.casefold() for name in GENERIC_USERS} | {name.casefold() for name in allow_users}
+        self.findings = []
+        self.files = 0
+
+    def add(self, location, reason, blocking=True):
+        self.findings.append(Finding(location, reason, blocking))
+
+    def personal(self, location, reason):
+        if self.pii != 'off':
+            self.add(location, reason, self.pii == 'fail')
+
+    # -- content -----------------------------------------------------------------
+    def scan_stream(self, location, relative, stream, size, depth):
+        self.files += 1
+        head = stream.read(HEAD_BYTES)
+        reason = header_reason(head)
+        if reason:
+            self.add(location, reason)
+        opaque = next((kind for offset, magic, kind in OPAQUE_MAGIC if head[offset:offset + len(magic)] == magic), None)
+        if opaque or relative.lower().endswith(OPAQUE_SUFFIXES):
+            self.add(location, 'archive this guard cannot inspect (%s); ship ZIP or plain files'
+                     % (opaque or PurePosixPath(relative).suffix))
+        if head[:4] == b'PK\x03\x04' or relative.lower().endswith('.zip'):
+            if depth >= MAX_NESTED_DEPTH:
+                self.add(location, 'ZIP nested too deeply to inspect')
+                return
+            with tempfile.TemporaryFile(prefix='sst-guard-') as nested:
+                nested.write(head)
+                while block := stream.read(CHUNK):
+                    nested.write(block)
+                nested.seek(0)
+                self.scan_zip_file(nested, location + '!', depth + 1)
+            return
+        text_like = PurePosixPath(relative).suffix.lower() in TEXT_SUFFIXES and b'\0' not in head[:8192]
+        check_email = self.pii != 'off' and text_like and not is_notice(relative)
+        users, emails = set(), set()
+        key_buffer = bytearray() if size <= KEY_SCAN_LIMIT else None
+        tail = b''
+        block = head
+        while block:
+            if key_buffer is not None:
+                key_buffer += block
+            window = tail + block
+            if self.pii != 'off':
+                for match in HOME_PATH.finditer(window):
+                    if URL_BEFORE.search(window, max(0, match.start() - 256), match.start()):
+                        continue
+                    user = match.group(1).decode('utf-8', 'replace').strip()
+                    if user.casefold() not in self.allowed:
+                        users.add(user)
+                if check_email:
+                    for match in EMAIL.finditer(window):
+                        if match.group(0).lower() not in EMAILS_OK and not EMAIL_DOMAINS_OK.search(match.group(2)):
+                            emails.add(match.group(0).decode('ascii', 'replace'))
+            tail = window[-OVERLAP:]
+            block = stream.read(CHUNK)
+        if key_buffer is not None:
+            reason = key_reason(bytes(key_buffer))
+            if reason:
+                self.add(location, reason)
+        for user in sorted(users):
+            note = UPSTREAM_USERS.get(user.casefold())
+            if note:
+                if self.pii != 'off':
+                    self.add(location, 'home folder path for user "' + user + '": ' + note, blocking=False)
+            else:
+                self.personal(location, 'personal home folder path for user "' + user + '"')
+        for email in sorted(emails):
+            self.personal(location, 'email address "' + email + '"')
+
+    # -- containers --------------------------------------------------------------
+    def scan_zip_file(self, file, prefix, depth):
+        try:
+            archive = zipfile.ZipFile(file)
+        except (zipfile.BadZipFile, OSError, ValueError) as error:
+            self.add(prefix.rstrip('!'), 'unreadable ZIP (%s); refusing to trust it' % error)
+            return
+        with archive:
+            seen = set()
+            for info in archive.infolist():
+                name = info.filename
+                location = prefix + name
+                if (not name or '\0' in name or '\\' in name or name.startswith('/') or
+                        re.match(r'^[A-Za-z]:', name) or any(part == '..' for part in name.split('/'))):
+                    self.add(location, 'unsafe ZIP member name')
+                    continue
+                if name in seen:
+                    self.add(location, 'duplicate ZIP member name')
+                seen.add(name)
+                mode = info.external_attr >> 16
+                if info.create_system == 3 and stat.S_ISLNK(mode):
+                    self.add(location, 'symlink stored in ZIP')
+                    continue
+                if info.is_dir():
+                    continue
+                reason = name_reason(name)
+                if reason:
+                    self.add(location, reason)
+                if info.flag_bits & 0x1:
+                    self.add(location, 'encrypted ZIP member cannot be inspected')
+                    continue
+                try:
+                    with archive.open(info) as stream:
+                        self.scan_stream(location, name, stream, info.file_size, depth)
+                except (zipfile.BadZipFile, OSError, NotImplementedError, RuntimeError, EOFError) as error:
+                    self.add(location, 'unreadable ZIP member (%s)' % error)
+
+    def scan_folder(self, root):
+        root = Path(root)
+        for current, dirs, files in os.walk(root, followlinks=False):
+            current = Path(current)
+            kept = []
+            for name in sorted(dirs):
+                path = current / name
+                relative = path.relative_to(root).as_posix()
+                if path.is_symlink():
+                    self.add(str(path), 'symlinked folder (could pull outside files into the package)')
+                    continue
+                # An empty folder carries no data (a playtest ships an empty
+                # profile/saves); every file inside is judged by its full path.
+                kept.append(name)
+            dirs[:] = kept
+            for name in sorted(files):
+                path = current / name
+                relative = path.relative_to(root).as_posix()
+                info = path.lstat()
+                if stat.S_ISLNK(info.st_mode):
+                    self.add(str(path), 'symlink (could pull outside files into the package)')
+                    continue
+                if not stat.S_ISREG(info.st_mode):
+                    self.add(str(path), 'special file')
+                    continue
+                reason = name_reason(relative)
+                if reason:
+                    self.add(str(path), reason)
+                try:
+                    with path.open('rb') as stream:
+                        self.scan_stream(str(path), relative, stream, info.st_size, 0)
+                except OSError as error:
+                    self.add(str(path), 'unreadable file (%s)' % error)
+
+    def scan(self, target):
+        target = Path(target)
+        if target.is_symlink():
+            self.add(str(target), 'package path is a symlink')
+        elif target.is_dir():
+            self.scan_folder(target)
+        elif target.is_file():
+            reason = name_reason(target.name)
+            if reason:
+                self.add(str(target), reason)
+            with target.open('rb') as stream:
+                self.scan_stream(str(target), target.name, stream, target.stat().st_size, 0)
+        else:
+            self.add(str(target), 'package path does not exist')
+        return self.findings
+
+
+def scan(paths, pii='fail', allow_users=()):
+    """Return (findings, files scanned) for one or more folders/files."""
+    scanner = Scanner(pii, allow_users)
+    for path in ([paths] if isinstance(paths, (str, os.PathLike)) else paths):
+        scanner.scan(path)
+    return scanner.findings, scanner.files
+
+
+def enforce(paths, pii='fail', allow_users=(), label='package'):
+    """Raise PackageGuardError if any blocking finding exists; return warnings."""
+    findings, files = scan(paths, pii, allow_users)
+    blocking = [finding for finding in findings if finding.blocking]
+    if blocking:
+        shown = '\n'.join('  ' + str(finding) for finding in blocking[:40])
+        more = '' if len(blocking) <= 40 else '\n  ... and %d more' % (len(blocking) - 40)
+        raise PackageGuardError('%s failed the game-data/personal-info guard (%d finding(s)):\n%s%s'
+                                % (label, len(blocking), shown, more))
+    for finding in findings:
+        print('package-guard: ' + str(finding), file=sys.stderr)
+    return findings
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    parser.add_argument('paths', nargs='+', type=Path, help='package folders, ZIPs or files to scan')
+    parser.add_argument('--pii', choices=('fail', 'warn', 'off'), default='fail',
+                        help='personal home paths/emails: fail (default), warn or off')
+    parser.add_argument('--allow-user', action='append', default=[], metavar='NAME',
+                        help='home-folder user name known to be public (repeatable)')
+    args = parser.parse_args(argv)
+    findings, files = scan(args.paths, args.pii, args.allow_user)
+    for finding in findings:
+        print(finding)
+    blocking = sum(finding.blocking for finding in findings)
+    status = 'FAIL' if blocking else 'PASS'
+    print('package-guard %s: %d file(s) scanned, %d blocking, %d warning(s)'
+          % (status, files, blocking, len(findings) - blocking))
+    return 1 if blocking else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

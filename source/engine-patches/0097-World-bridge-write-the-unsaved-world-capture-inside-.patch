@@ -1,0 +1,73 @@
+From 4a7babf0a82b4bf0c8948ab9a80bb832c814ceaa Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Fri, 11 Dec 2026 05:04:30 -0500
+Subject: [PATCH] World bridge: write the unsaved-world capture inside the
+ atomic backup and retry at most once a second
+
+A failed unsaved-world.bin write used to make a new backup folder every tick, pruning older backups away.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/hle/sst_world.c | 27 ++++++++++++++++-----------
+ 1 file changed, 16 insertions(+), 11 deletions(-)
+
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index 65b7603..e1a37bb 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -187,20 +187,25 @@ static void notify(const char *msg, bool boss) {
+     sst_world_status_set(boss, applied, enemy_updates, msg);
+     if (msg && ENV("SST_TRACE")) LOG("[sst-world] %s\n", msg);
+ }
++static uint64_t backup_retry_at; // failed backups (disk full, locked save) retry at most once per second
+ static bool backup(uint64_t fm) {
+     if (backed_up) return true;
++    uint64_t now = sst_now_ms();
++    if (now < backup_retry_at) return false;
+     extern const char *g_save_dir;
+-    char source[1024], dest[1024], why[200];
+-    snprintf(source, sizeof source, "%s/save_0", g_save_dir);
+-    if (!sst_backup_saves(source, "sst-backups/save_0", 20, dest, sizeof dest, why, sizeof why)) {
++    char source[1024], dest[2048], why[200];
++    int n = snprintf(source, sizeof source, "%s/save_0", g_save_dir);
++    // The in-memory world capture is part of the same atomic backup: a failure can no longer leave a
++    // finished backup folder behind, which made every retry create (and prune toward) another copy.
++    if (n < 0 || (size_t)n >= sizeof source ||
++        !sst_backup_saves_extra(source, "sst-backups/save_0", 20, "unsaved-world.bin",
++                                (const void *)(uintptr_t)(fm + 16), 2 * 21440,
++                                dest, sizeof dest, why, sizeof why)) {
++        if (n < 0 || (size_t)n >= sizeof source) snprintf(why, sizeof why, "save folder path too long");
+         char msg[240]; snprintf(msg, sizeof msg, "Sync waiting: save backup failed: %.170s", why);
+-        notify(msg, false); return false;
++        notify(msg, false); backup_retry_at = now + 1000; return false;
+     }
+-    char path[1200]; snprintf(path, sizeof path, "%s/unsaved-world.bin", dest);
+-    FILE *f = fopen(path, "wb");
+-    bool ok = f && fwrite((void *)(uintptr_t)(fm + 16), 1, 2 * 21440, f) == 2 * 21440;
+-    if (f && fclose(f)) ok = false;
+-    if (!ok) { notify("Sync waiting: could not back up unsaved world state", false); return false; }
++    backup_retry_at = 0;
+     backed_up = true; LOG("[sst-world] pre-sync save backup: %s\n", dest); return true;
+ }
+ typedef struct { uint64_t mgr, raw, defs; unsigned count, words; } Flags;
+@@ -2575,7 +2580,7 @@ static void file_epoch_reset(void) {
+     held_songs = 0; held_sword_tier = 0;
+     memset(deferred_shop_counts, 0, sizeof deferred_shop_counts); deferred_shop_flags = 0;
+     deferred_pouch_flags = 0;
+-    backed_up = false; scene_primed = false; sst_scene_catchup_reset(&scene_catchup);
++    backed_up = false; backup_retry_at = 0; scene_primed = false; sst_scene_catchup_reset(&scene_catchup);
+     loaded_player = 0; memset(&loaded_scene, 0, sizeof loaded_scene);
+ }
+ static bool file_epoch_tick(void) {
+@@ -2834,7 +2839,7 @@ RT_ON_RESET(sst_world_bridge_reset) {
+     last_ms = paused_until = scratch = generation = applied = enemy_updates = recovery_refreshed = 0;
+     area_request_at = loaded_player = 0; memset(&loaded_scene, 0, sizeof loaded_scene);
+     previous_progress = previous_enemy = false;
+-    backed_up = scene_primed = boss_latch = false; recovery = 0; actor_count = chest_count = 0; actor_overflow = false;
++    backed_up = scene_primed = boss_latch = false; backup_retry_at = 0; recovery = 0; actor_count = chest_count = 0; actor_overflow = false;
+     recovery_loader_wait = false;
+     recovery_token = recovery_generation = 0; recovery_snapshot_wait = recovery_snapshot_reported = false;
+     recovery_load_action = SST_RECOVER_NONE; recovery_load_player = 0;
+-- 
+2.43.0
+

@@ -572,6 +572,176 @@ static void sender_path(void) {
     sst_rig_unload();
 }
 
+// ------------------------------------------------------------------ receiver path (sst_rig_remote_* / sst_rig_uniform)
+// Verbatim copies of the sst_rig.c placement and palette transform: the golden reference for every uniform.
+static bool ref_finite_n(const float *a, unsigned n) {
+    for (unsigned i = 0; i < n; i++) if (!isfinite(a[i]) || fabsf(a[i]) > 1e6f) return false;
+    return true;
+}
+static bool ref_model_view(const SstPose *p, const float view[12], float out[12]) {
+    if (!p || !view || !ref_finite_n(view, 12) || !ref_finite_n(p->pos, 3)) return false;
+    float angle = p->rot[1] * (6.2831853071795864769f / 65536.0f);
+    float c = cosf(angle), s = sinf(angle);
+    for (unsigned i = 0; i < 3; i++) {
+        out[i * 4] = view[i * 4] * c - view[i * 4 + 2] * s;
+        out[i * 4 + 1] = view[i * 4 + 1];
+        out[i * 4 + 2] = view[i * 4] * s + view[i * 4 + 2] * c;
+        out[i * 4 + 3] = view[i * 4 + 3];
+        for (unsigned j = 0; j < 3; j++) out[i * 4 + 3] += view[i * 4 + j] * p->pos[j];
+    }
+    return true;
+}
+static void ref_transform_palette(float (*dst)[12], const float (*src)[12], unsigned count, const float t[12], bool normal) {
+    for (unsigned i = 0; i < count; i++) {
+        float m[12];
+        for (unsigned r = 0; r < 3; r++)
+            for (unsigned c = 0; c < 4; c++) {
+                float x = (c == 3 && !normal) ? t[4 * r + 3] : 0;
+                for (unsigned k = 0; k < 3; k++) x += t[4 * r + k] * src[i][4 * k + c];
+                m[4 * r + c] = (normal && c == 3) ? 0 : x;
+            }
+        memcpy(dst[i], m, sizeof m);
+    }
+}
+static uint64_t fnv(uint64_t h, const void *p, size_t n) {
+    const uint8_t *b = p;
+    for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 0x100000001b3ull; }
+    return h;
+}
+
+// 4-player session seen from one client: 3 remote peers, 60 fps rendering of 30 Hz pose ticks.
+// Per peer and frame: SKEL receive (2 segments on every other frame), prepare (bracket + blend), then the
+// draws of the body (meshes 6/9/12 share the 368-matrix palette), the head and a model-only sword,
+// buffers 0/3/4 for skinned meshes as the Vulkan uniform hook issues them.
+enum { PEERS = 3, RX_FRAMES = 600, BODY2_MESH = 9, BODY3_MESH = 12 };
+static void receiver_path(void) {
+    sst_rig_remote_reset();
+    CHECK(sst_rig_load_brres(brres_data, brres_size));
+    const SstSkelModel *body = sst_rig_model(sst_rig_model_index("pl_body")), *head = sst_rig_model(sst_rig_model_index("pl_head"));
+    CHECK(body && head);
+    if (!body || !head) return;
+    // Learn the mesh -> model association the way the client does: from its own draws.
+    sst_rig_set_remote_players(1);
+    SstPose me = {0};
+    me.tick = 1;
+    uint64_t frame = 50000;
+    sst_rig_local_frame(frame++);
+    sst_rig_local_draw(BODY_MESH, &me, view_identity, view_identity, tick_palette[0][0], 368 * 48);
+    sst_rig_local_draw(BODY2_MESH, &me, view_identity, view_identity, tick_palette[0][0], 368 * 48);
+    sst_rig_local_draw(BODY3_MESH, &me, view_identity, view_identity, tick_palette[0][0], 368 * 48);
+    sst_rig_local_draw(SWORD_MESH, &me, view_identity, sword, NULL, 0);
+    sst_rig_local_draw(HEAD_MESH, &me, view_identity, view_identity, tick_palette[0][1], 24 * 48);
+    sst_rig_local_frame(frame++);
+    CHECK(sst_rig_mesh_model(BODY2_MESH) == sst_rig_model_index("pl_body") && sst_rig_mesh_model(BODY3_MESH) == sst_rig_model_index("pl_body"));
+    sst_rig_set_remote_players(0);
+
+    // Encoded skeleton segments per peer and tick (the sender's genuine solves of the tick palettes).
+    static uint8_t seg[PEERS][TICKS][2][SST_RIG_SEGMENT_MAX];
+    static size_t seg_n[PEERS][TICKS][2];
+    for (unsigned p = 0; p < PEERS; p++)
+        for (unsigned t = 0; t < TICKS; t++) {
+            static SstRigFrame f;
+            memset(&f, 0, sizeof f);
+            f.classes = (1u << SST_RIG_BODY) | (1u << SST_RIG_HEAD);
+            f.joint_count[SST_RIG_BODY] = 35; f.joint_count[SST_RIG_HEAD] = 10;
+            f.part_count = 1; f.part_mesh[0] = SWORD_MESH; memcpy(f.part[0], sword, sizeof sword);
+            float e;
+            unsigned which = (t + 5 * p) % TICKS;
+            CHECK(ref_solve(body, (const float (*)[12])tick_palette[which][0], 368, f.joints[SST_RIG_BODY], &e));
+            CHECK(ref_solve(head, (const float (*)[12])tick_palette[which][1], 24, f.joints[SST_RIG_HEAD], &e));
+            f.tick = t; // rewritten per use below
+            seg_n[p][t][0] = sst_rig_encode(&f, 0, seg[p][t][0], SST_RIG_SEGMENT_MAX);
+            seg_n[p][t][1] = sst_rig_encode(&f, 1, seg[p][t][1], SST_RIG_SEGMENT_MAX);
+            CHECK(seg_n[p][t][0] && seg_n[p][t][1]);
+        }
+    static SstRigPose pose[PEERS];
+    static float uniform[368 * 12 + 32], want[368][12];
+    static float pal_p[SST_RIG_PALETTE][12], pal_n[SST_RIG_PALETTE][12];
+    float view[12] = {0.8f, 0, -0.6f, 10, 0, 1, 0, -120, 0.6f, 0, 0.8f, -300};
+    const uint16_t skinned[] = {BODY_MESH, BODY2_MESH, BODY3_MESH, HEAD_MESH};
+    double t_rx = 0, t_prepare = 0, t_uniform = 0;
+    uint64_t hash = 0xcbf29ce484222325ull;
+    unsigned golden = 0, golden_total = 0, drawn = 0;
+    for (unsigned f = 0; f < RX_FRAMES; f++) {
+        uint32_t tick = 100 + f / 2;
+        uint64_t now = 1000000 + f * 16;
+        double t0 = now_s();
+        if (!(f & 1))
+            for (unsigned p = 0; p < PEERS; p++)
+                for (unsigned s = 0; s < 2; s++) {
+                    uint8_t b[SST_RIG_SEGMENT_MAX];
+                    memcpy(b, seg[p][tick % TICKS][s], seg_n[p][tick % TICKS][s]);
+                    b[1] = (uint8_t)tick; b[2] = (uint8_t)(tick >> 8); b[3] = (uint8_t)(tick >> 16); b[4] = (uint8_t)(tick >> 24);
+                    sst_rig_remote_receive((uint16_t)(2 + p), 7, b, seg_n[p][tick % TICKS][s], now);
+                }
+        double t1 = now_s();
+        for (unsigned p = 0; p < PEERS; p++)
+            sst_rig_remote_prepare((uint16_t)(2 + p), 7, tick - 3, tick - 2, (f & 1) ? .75f : .25f, now, &pose[p]);
+        double t2 = now_s();
+        t_rx += t1 - t0; t_prepare += t2 - t1;
+        // Only the uniform calls are timed; hashing their output is not.
+        for (unsigned p = 0; p < PEERS; p++) {
+            SstPose remote = {0};
+            remote.pos[0] = 100.0f * p; remote.pos[2] = 40.0f + f; remote.rot[1] = (int16_t)(3000 * p + 17 * f);
+            for (unsigned m = 0; m < sizeof skinned / sizeof *skinned; m++) {
+                unsigned count = skinned[m] == HEAD_MESH ? 24 : 368;
+                double u = now_s();
+                bool ok = sst_rig_uniform(&pose[p], skinned[m], &remote, view, 0, uniform, 112 + 64);
+                t_uniform += now_s() - u;
+                CHECK(ok);
+                hash = fnv(hash, uniform, 112 + 64);
+                for (unsigned buffer = 3; buffer <= 4; buffer++) {
+                    u = now_s();
+                    ok = sst_rig_uniform(&pose[p], skinned[m], &remote, view, buffer, uniform, count * 48);
+                    t_uniform += now_s() - u;
+                    CHECK(ok);
+                    hash = fnv(hash, uniform, count * 48);
+                    drawn++;
+                }
+            }
+            double u = now_s();
+            bool ok = sst_rig_uniform(&pose[p], SWORD_MESH, &remote, view, 0, uniform, 112 + 64);
+            t_uniform += now_s() - u;
+            CHECK(ok);
+            hash = fnv(hash, uniform, 112 + 64);
+        }
+        // Golden (untimed): every 7th frame, rebuild one peer's last body/head uniforms from the reference path.
+        if (f % 7 == 0) {
+            unsigned p = f % PEERS;
+            SstPose remote = {0};
+            remote.pos[0] = 100.0f * p; remote.pos[2] = 40.0f + f; remote.rot[1] = (int16_t)(3000 * p + 17 * f);
+            // A second camera (shadow/other pass) and the main one again: cached view-space palettes must follow.
+            const float shadow[12] = {1, 0, 0, -40, 0, 0.6f, -0.8f, 20, 0, 0.8f, 0.6f, -500};
+            for (unsigned pass = 0; pass < 3; pass++) {
+            const float *cam = pass == 1 ? shadow : view;
+            float mv[12];
+            CHECK(ref_model_view(&remote, cam, mv));
+            for (unsigned m = 0; m < sizeof skinned / sizeof *skinned; m++) {
+                const SstSkelModel *model = skinned[m] == HEAD_MESH ? head : body;
+                int cls = skinned[m] == HEAD_MESH ? SST_RIG_HEAD : SST_RIG_BODY;
+                unsigned count = model->model.view_matrices;
+                CHECK(sst_skeleton_palettes(model, (const float (*)[12])pose[p].frame.joints[cls], pal_p, pal_n, SST_RIG_PALETTE));
+                for (unsigned buffer = 3; buffer <= 4; buffer++) {
+                    ref_transform_palette(want, buffer == 3 ? (const float (*)[12])pal_p : (const float (*)[12])pal_n, count, mv, buffer == 4);
+                    golden_total++;
+                    if (sst_rig_uniform(&pose[p], skinned[m], &remote, cam, buffer, uniform, count * 48) &&
+                        same_bits(uniform, want, count * 48)) golden++;
+                }
+            }
+            }
+        }
+    }
+    CHECK(golden == golden_total && golden_total > 0);
+    printf("rig_bench: receiver golden %u/%u palette uniforms bit-identical to the reference; output hash %016llx (%u palette draws)\n",
+           golden, golden_total, (unsigned long long)hash, drawn);
+    printf("rig_bench: receiver per render frame, %u peers: SKEL receive+decode %.2f us, prepare (bracket+blend) %.2f us, "
+           "uniforms (palette build + transforms) %.2f us, total %.2f us\n", PEERS,
+           t_rx / RX_FRAMES * 1e6, t_prepare / RX_FRAMES * 1e6, t_uniform / RX_FRAMES * 1e6,
+           (t_rx + t_prepare + t_uniform) / RX_FRAMES * 1e6);
+    sst_rig_remote_reset();
+    sst_rig_unload();
+}
+
 int main(int argc, char **argv) {
     unsigned rounds = argc > 1 ? (unsigned)atoi(argv[1]) : 200;
     build_brres();
@@ -585,6 +755,7 @@ int main(int argc, char **argv) {
         solver_costs(&head, "head");
     }
     sender_path();
+    receiver_path();
     printf("rig_bench_test: %u checks, %u failures\n", checks, failures);
     return failures != 0;
 }

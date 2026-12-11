@@ -6,6 +6,9 @@ import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
+# Keep the builder's home folder out of __FILE__ strings and debug info in shipped helpers.
+PREFIX_MAPS = [f"-ffile-prefix-map={folder}={alias}" for folder, alias in
+               ((ROOT.resolve(), "sst"), (Path.home().resolve(), "~")) if str(folder) != "/"]
 
 
 def main():
@@ -24,7 +27,7 @@ def main():
     tests["sst-network-check"] = ROOT / "client/tools/network_check.c"
     with (out / "compile.log").open("w") as log:
         for name, source in tests.items():
-            subprocess.run([args.cc, "-O1", "-g", "-std=c11", "-D_GNU_SOURCE", "-D_CRT_RAND_S",
+            subprocess.run([args.cc, *PREFIX_MAPS, "-O1", "-g", "-std=c11", "-D_GNU_SOURCE", "-D_CRT_RAND_S",
                             "-Wall", "-Wextra", "-static", "-o", str(out / (name + ".exe")), str(source),
                             *[str(ROOT / "client" / path) for path in libraries if name!="udp_queue_test" or path!="src/sst_net.c"],
                             "-lwinpthread", "-lws2_32", "-lm"], check=True, stdout=log, stderr=subprocess.STDOUT)

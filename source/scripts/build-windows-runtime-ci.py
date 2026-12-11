@@ -193,6 +193,8 @@ def build():
     verify_sdk()
     for name,expected in native['native_file_sha256'].items():
         if digest(ROOT/name)!=expected:raise RuntimeError('Build modified native source: '+name)
+    import sys;sys.path.insert(0,str(ROOT/'scripts'));import package_guard
+    package_guard.enforce(artifacts,label='Windows runtime CI artifact')
     print(json.dumps(report),flush=True)
 
 

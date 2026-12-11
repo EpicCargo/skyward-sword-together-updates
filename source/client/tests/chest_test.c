@@ -1,8 +1,17 @@
 #include "../src/sst_chest.h"
+#include "../src/sst_scene_history.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 static int sent;
+// Uncatalogued containers admit the plausible class; known identities only their exact item.
+static bool open_item(unsigned index, uint16_t item) {
+    uint16_t known = sst_chest_known_item(index);
+    return !known || known == item;
+}
+static bool container_ok(unsigned index, uint16_t item) {
+    return index < SST_CONTAINER_CHESTS && open_item(index, item);
+}
 static void send_reward(const SstChestReward *r, void *user) {
     (void)user; assert(sst_chest_valid(r)); sent++;
 }
@@ -34,8 +43,8 @@ int main(void) {
         unsigned index = sst_chest_index(true, table, bit), t, b; bool scene;
         assert(sst_chest_location(index, &scene, &t, &b) && scene && t == table && b == bit);
         SstChestReward scene_reward = {.index = index, .item = 94};
-        assert(sst_chest_valid(&scene_reward) == (!sst_chest_batreaux_item(index) || sst_chest_batreaux_item(index) == 94));
-        scene_reward.item = 1; assert(sst_chest_valid(&scene_reward) == sst_chest_key_table(table));
+        assert(sst_chest_valid(&scene_reward) == open_item(index, 94));
+        scene_reward.item = 1; assert(sst_chest_valid(&scene_reward) == (sst_chest_key_table(table) && open_item(index, 1)));
     }
     assert(sst_chest_index(true, 26, 0) == SST_CHESTS);
     assert(sst_chest_index(true, 0, 128) == SST_CHESTS); // temporary/zone flags have no durable receipt
@@ -78,7 +87,7 @@ int main(void) {
             if (valid) assert(flag == dungeon[i].flag);
             for (unsigned scene = 0; scene < 2; scene++) {
                 SstChestReward d = {.index = sst_chest_index(scene, t, 0), .item = dungeon[i].item};
-                assert(sst_chest_valid(&d) == valid);
+                assert(sst_chest_valid(&d) == (valid && open_item(d.index, d.item)));
                 d.item = 51; assert(!sst_chest_valid(&d));
                 d.item = 28; assert(!sst_chest_valid(&d));
             }
@@ -95,7 +104,7 @@ int main(void) {
     for (unsigned index = 0; index <= SST_CHESTS; index++) {
         for (unsigned id = 0; id < 19; id++) {
             SstChestReward r = {.index = index, .item = (uint16_t[]){19,20,49,52,53,71,75,76,77,90,91,92,105,137,140,56,68,99,138}[id]};
-            assert(sst_chest_valid(&r) == (index < SST_CONTAINER_CHESTS && !sst_chest_batreaux_item(index) ||
+            assert(sst_chest_valid(&r) == (container_ok(index, r.item) ||
                 (sst_chest_trial_flag(index) && r.item == sst_chest_trial_item(index))));
         }
     }
@@ -131,10 +140,10 @@ int main(void) {
     for (unsigned item = 0; item < 512; item++) assert(sst_chest_bottle(item) == (item == 126 || item == 153));
     for (unsigned i = 0; i <= SST_CHESTS; i++) {
         SstChestReward r = {.index = i, .item = 153};
-        assert(sst_chest_valid(&r) == (i < SST_CONTAINER_CHESTS && !sst_chest_batreaux_item(i) || i == 4195));
+        assert(sst_chest_valid(&r) == (container_ok(i, 153) || i == 4195));
         assert(sst_chest_pouch_gift_item(i) == (i == 4195 ? 153 : i == 4974 ? 114 : 0));
         SstChestReward filled = {.index=i,.item=126};
-        assert(sst_chest_valid(&filled) == (i < SST_CONTAINER_CHESTS && !sst_chest_batreaux_item(i)));
+        assert(sst_chest_valid(&filled) == container_ok(i, 126));
         if (i == 4195) {
             for (unsigned item = 0; item < 512; item++) {
                 r.item = item; assert(sst_chest_valid(&r) == (item == 153));
@@ -179,13 +188,13 @@ int main(void) {
     for (unsigned item=0;item<512;item++) assert(sst_chest_pouch_expansion(item)==(item==113));
     for (unsigned index=0;index<=SST_CHESTS;index++) {
         SstChestReward expansion={.index=index,.item=113};
-        assert(sst_chest_valid(&expansion)==((index<SST_CONTAINER_CHESTS && !sst_chest_batreaux_item(index)) || (index>=SST_SHOP_CHESTS && index<SST_SHOP_CHESTS+3)));
+        assert(sst_chest_valid(&expansion)==(container_ok(index,113) || (index>=SST_SHOP_CHESTS && index<SST_SHOP_CHESTS+3)));
     }
     for (unsigned i=0;i<=SST_CHESTS;i++) {
         assert(sst_chest_shield_item(i)==(i>=SST_SHIELD_CHESTS&&i<SST_AMMO_CHESTS?116+i-SST_SHIELD_CHESTS:0));
         for(unsigned item=116;item<=125;item++) {
             SstChestReward r={.index=i,.item=item};
-            assert(sst_chest_valid(&r)==((i<SST_CONTAINER_CHESTS&&!sst_chest_batreaux_item(i))||sst_chest_shield_item(i)==item));
+            assert(sst_chest_valid(&r)==(container_ok(i,item)||sst_chest_shield_item(i)==item));
         }
     }
     const unsigned ammo_quantities[] = {10,20,30,5,10,15,5,10,15};
@@ -205,7 +214,7 @@ int main(void) {
         assert(sst_chest_first_pouch_item(index)==(expected?expected:sst_chest_shield_item(index)));
         for(unsigned item=128;item<=136;item++) {
             SstChestReward r={.index=index,.item=item};
-            assert(sst_chest_valid(&r)==((index<SST_CONTAINER_CHESTS&&!sst_chest_batreaux_item(index))||expected==item));
+            assert(sst_chest_valid(&r)==(container_ok(index,item)||expected==item));
         }
     }
     const uint16_t sword_ids[]={10,11,12,9,13,14};
@@ -213,7 +222,7 @@ int main(void) {
         unsigned tier=0;for(unsigned i=0;i<6;i++)if(sword_ids[i]==item)tier=i+1;
         assert(sst_chest_sword_tier(item)==tier);
         for(unsigned index=0;tier&&index<=SST_CHESTS;index++) {
-            SstChestReward r={.index=index,.item=item};assert(sst_chest_valid(&r)==(index<SST_CONTAINER_CHESTS&&!sst_chest_batreaux_item(index)));
+            SstChestReward r={.index=index,.item=item};assert(sst_chest_valid(&r)==container_ok(index,item));
         }
     }
     for(unsigned tier=0;tier<8;tier++)assert(sst_chest_sword_item(tier)==(tier&&tier<=6?sword_ids[tier-1]:0));
@@ -234,7 +243,7 @@ int main(void) {
         uint16_t item = pouch_items[j];
         for (unsigned index = 0; index <= SST_CHESTS; index++) {
             SstChestReward reward = {.index=index,.item=item};
-            assert(sst_chest_valid(&reward) == ((index < SST_CONTAINER_CHESTS && !sst_chest_batreaux_item(index)) || (index == 4195 && item == 153) || (index == 4974 && item == 114) || (index == SST_BUG_MEDAL_CHEST && item == 70) || (sst_chest_first_pouch_item(index) == item)));
+            assert(sst_chest_valid(&reward) == (container_ok(index, item) || (index == 4195 && item == 153) || (index == 4974 && item == 114) || (index == SST_BUG_MEDAL_CHEST && item == 70) || (sst_chest_first_pouch_item(index) == item)));
         }
         for (unsigned slot = 0; slot < SST_POUCH_SLOTS; slot++) {
             uint32_t before[8] = {0x00030037,0x00010099,0x00320074,0x00010046,0x00050080,0x00010064,0x00010099,0x00010099}, after[8];
@@ -355,12 +364,13 @@ int main(void) {
     assert(!s.item[pickup.index] && s.pickup[1 * 128 + 33] == 94);
     assert(sst_chest_learn(&s, &pickup));
     assert(!sst_chest_learn(&s, &pickup));
+    // A catalogued heart identity admits only item 94, so a wrong claim is refused outright and
+    // can neither be recorded first nor mark the location conflicted.
     SstChestReward wrong = pickup; wrong.item = 3;
-    assert(!sst_chest_learn(&s, &wrong) && s.conflict[pickup.index]);
+    assert(!sst_chest_valid(&wrong) && !sst_chest_learn(&s, &wrong) && !s.conflict[pickup.index]);
     s = (SstChests){0};
-    assert(sst_chest_learn(&s, &wrong)); // a remote claim that predates native discovery
-    sst_chest_remember_pickup(&s, &pickup);
-    assert(s.conflict[pickup.index]);
+    assert(!sst_chest_receive(&s, &wrong) && !s.item[pickup.index]); // before native discovery too
+    assert(sst_chest_receive(&s, &pickup) && s.item[pickup.index] == 94 && !s.conflict[pickup.index]);
     for (unsigned kind = 0; kind < 16; kind++) {
         uint32_t params = (0xff0c865e & ~0xf00000u) | kind << 20;
         assert(sst_chest_pickup(params, 255, 94, 1, NULL) == (kind == 0));
@@ -394,11 +404,94 @@ int main(void) {
                      table == 17 || table == 18 || table == 20;
         for (unsigned bit = 0; bit < 32; bit++) {
             r.index = table * 32 + bit;
-            assert(sst_chest_valid(&r) == valid);
+            assert(sst_chest_valid(&r) == (valid && open_item(r.index, 1)));
         }
     }
-    r.index = 11 * 32 + 2;
+    r.index = 11 * 32 + 3; // catalogued Skyview key (11*32+2 is its boss key)
     assert(sst_chest_learn(&s, &r)); assert(!sst_chest_learn(&s, &r));
-    r.index = 12 * 32 + 2; assert(sst_chest_learn(&s, &r)); // another dungeon is a distinct receipt
+    r.index = 12 * 32 + 3; assert(sst_chest_learn(&s, &r)); // another dungeon is a distinct receipt
+    // Save-safety audit: a known identity admits exactly one item, and every reviewed source agrees.
+    unsigned known = 0;
+    for (unsigned i = 0; i <= SST_CHESTS; i++) {
+        uint16_t expected = sst_chest_known_item(i);
+        if (sst_chest_saved_reward(i)) assert(expected == sst_chest_saved_reward(i));
+        if (sst_chest_batreaux_item(i)) assert(expected == sst_chest_batreaux_item(i));
+        if (sst_chest_key_piece(i)) assert(expected == 28);
+        if (sst_chest_heart_pickup(i)) assert(expected == 94);
+        if (sst_chest_crystal_pickup(i)) assert(expected == 48);
+        if (i >= SST_CONTAINER_CHESTS && i < SST_CHESTS) {
+            bool any = false;
+            for (unsigned item = 0; item < 512; item++) {
+                SstChestReward q = {.index = i, .item = item};
+                if (sst_chest_valid(&q)) { assert(item == expected); any = true; }
+            }
+            assert(any == (expected != 0));
+        }
+        if (!expected || i >= SST_CONTAINER_CHESTS) continue;
+        known++;
+        for (unsigned item = 0; item < 512; item++) {
+            SstChestReward q = {.index = i, .item = item};
+            assert(sst_chest_valid(&q) == (item == expected));
+        }
+    }
+    assert(known == 125 - 6 + 6 + 5 + 5 + 15); // catalogue (incl. Batreaux) + key pieces/hearts/crystals
+    assert(!sst_chest_known_item(SST_CHESTS) && !sst_chest_known_item(65535));
+    // Before the fix any sword/tool/gear/wallet/pouch item was admitted at a catalogued chest.
+    const SstChestReward forged[] = {{.index = 2, .item = 14}, {.index = 2, .item = 20}, {.index = 162, .item = 10},
+        {.index = 320, .item = 111}, {.index = 228, .item = 113}, {.index = 15, .item = 116}, {.index = 3, .item = 94}};
+    for (unsigned i = 0; i < sizeof forged / sizeof *forged; i++) {
+        s = (SstChests){0};
+        assert(!sst_chest_valid(&forged[i]) && !sst_chest_receive(&s, &forged[i]) && !sst_chest_learn(&s, &forged[i]));
+        assert(!s.item[forged[i].index] && !s.conflict[forged[i].index]);
+        SstChestReward real = {.index = forged[i].index, .item = sst_chest_saved_reward(forged[i].index)};
+        assert(sst_chest_receive(&s, &real) && s.item[real.index] == real.item); // the real reward still wins
+    }
+    // Uncatalogued containers (e.g. conflicting variant 29): the wire item is advisory only.
+    s = (SstChests){0};
+    SstChestReward bad = {.index = 29, .item = 14}, native = {.index = 29, .item = 4};
+    assert(!sst_chest_known_item(29) && sst_chest_valid(&bad));
+    assert(!sst_chest_receive(&s, &bad)); // a True Master Sword claim never becomes grantable
+    assert(!s.item[29] && !s.conflict[29] && s.claimed[29]);
+    SstChestReward good = {.index = 29, .item = 4};
+    assert(!sst_chest_receive(&s, &good) && !s.item[29] && !s.conflict[29]); // a later claim is not blocked
+    sent = 0; sst_chest_announce(&s, send_reward, NULL); assert(sent == 0); // never re-broadcast claims
+    assert(sst_chest_confirm(&s, &native) && s.item[29] == 4 && !s.conflict[29] && !s.claimed[29]);
+    assert(!sst_chest_confirm(&s, &native)); // one promotion
+    sent = 0; sst_chest_announce(&s, send_reward, NULL); assert(sent == 1);
+    // Native metadata decides, whatever item the claim carried; without a claim it grants nothing.
+    s = (SstChests){0};
+    assert(!sst_chest_confirm(&s, &native) && !s.item[29]);
+    assert(!sst_chest_receive(&s, &bad) && sst_chest_confirm(&s, &native) && s.item[29] == 4);
+    // Confirmation never applies to known identities or to invalid native metadata.
+    s = (SstChests){0};
+    SstChestReward stray = {.index = 29, .item = 93};
+    assert(!sst_chest_receive(&s, &bad) && !sst_chest_confirm(&s, &stray) && s.claimed[29]);
+    SstChestReward practice = {.index = 2, .item = 10};
+    s.claimed[2] = true; assert(!sst_chest_confirm(&s, &practice) && !s.item[2]);
+    // A proven local item ignores later claims; a claim cannot clear a native conflict.
+    s = (SstChests){0};
+    assert(sst_chest_learn(&s, &native) && !sst_chest_receive(&s, &bad) && !s.claimed[29] && s.item[29] == 4);
+    s = (SstChests){0}; s.conflict[29] = true;
+    assert(!sst_chest_receive(&s, &good) && !s.claimed[29]);
+    assert(!sst_chest_receive(&s, NULL) && !sst_chest_receive(NULL, &good) && !sst_chest_confirm(NULL, &good));
+    // A forged scene CHEST must not retire an admitted switch or its durable history. The engine's
+    // incoming_chest now only calls sst_chest_receive; it used to call sst_world_protect_scene first.
+    {
+        static SstWorld w; static SstSceneHistory h; memset(&w, 0, sizeof w); memset(&h, 0, sizeof h);
+        s = (SstChests){0};
+        const unsigned bit = 8 * 128 + 2; // scene table 8, flag 2: an ordinary uncatalogued switch
+        SstChestReward forged_scene = {.index = SST_TBOX_CHESTS + bit, .item = 3};
+        assert(!sst_chest_known_item(forged_scene.index) && sst_chest_valid(&forged_scene));
+        assert(sst_world_receive(&w, SST_WORLD_SCENE, bit, 1));
+        sst_world_applied(&w, SST_WORLD_SCENE, bit);
+        assert(sst_scene_history_record(&h, &w, bit));
+        assert(!sst_chest_receive(&s, &forged_scene));
+        assert(!sst_scene_history_prune(&h, &w) && (h.bits[bit / 8] & (1u << (bit % 8))));
+        assert(!(w.scene_receipts[bit / 8] & (1u << (bit % 8))) && (w.known[SST_WORLD_SCENE][bit / 8] & (1u << (bit % 8))));
+        assert(sst_world_receive(&w, SST_WORLD_SCENE, bit, 1)); // the switch still syncs
+        // Only this player's own native chest metadata protects a receipt bit (protect_chest_flags).
+        sst_world_protect_scene(&w, bit);
+        assert(sst_scene_history_prune(&h, &w) == 1);
+    }
     puts("chests: TBox/scene receipt identities, permanent bounds, counter/heart rewards, dungeon keys and duplicates PASS");
 }

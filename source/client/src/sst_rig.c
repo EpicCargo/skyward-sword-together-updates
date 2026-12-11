@@ -599,11 +599,11 @@ static void remote_start(Remote *r, uint16_t id, uint32_t presence) {
 }
 
 void sst_rig_remote_receive(uint16_t id, uint32_t presence, const uint8_t *body, size_t n, uint64_t now) {
-    static SstRigFrame f; // guarded by remote_mu
+    SstRigFrame f; // decoded before taking remote_mu: the render thread never waits on the decode
     unsigned segment = 0;
     if (!id) { STAT(rejected); return; }
+    if (!sst_rig_decode(body, n, &f, &segment)) { STAT(rejected); return; }
     pthread_mutex_lock(&remote_mu);
-    if (!sst_rig_decode(body, n, &f, &segment)) { pthread_mutex_unlock(&remote_mu); STAT(rejected); return; }
     Remote *r = NULL, *free_slot = NULL, *stale = NULL;
     for (unsigned i = 0; i < SST_MAX_PLAYERS; i++) {
         if (remotes[i].used && remotes[i].id == id) { r = &remotes[i]; break; }
@@ -695,6 +695,7 @@ bool sst_rig_remote_prepare(uint16_t id, uint32_t presence, uint32_t tick_a, uin
                             uint64_t now, SstRigPose *out) {
     out->ready = false;
     memset(out->built, 0, sizeof out->built);
+    memset(out->placed, 0, sizeof out->placed);
     if (!atomic_load(&ready)) return false;
     out->ready = sst_rig_remote_frame(id, presence, tick_a, tick_c, t, now, &out->frame);
     if (out->ready) STAT(prepared);
@@ -755,10 +756,19 @@ bool sst_rig_uniform(SstRigPose *pose, uint16_t mesh, const SstPose *remote, con
     if (buffer != 3 && buffer != 4) goto deny;
     if (!info->count || info->model < 0 || !build_model(pose, info->model) || !size || size % 48 ||
         size > (size_t)models[info->model].model.view_matrices * 48) goto deny;
-    unsigned count = (unsigned)(size / 48);
-    transform_palette((float (*)[12])uniform, buffer == 3 ? (const float (*)[12])pose->positions[info->model]
-                                                           : (const float (*)[12])pose->normals[info->model],
-                      count, mv, buffer == 4);
+    unsigned count = (unsigned)(size / 48), b = buffer - 3;
+    // transform_palette is a pure per-matrix function of (palette, mv): a cached result made from the same
+    // built palette and bit-identical mv is exactly what this draw would compute. prepare() clears the cache.
+    if (!pose->placed[b].valid || pose->placed[b].model != info->model || pose->placed[b].count < count ||
+        memcmp(pose->placed[b].mv, mv, sizeof mv)) {
+        unsigned all = models[info->model].model.view_matrices;
+        transform_palette(pose->placed_palette[b], buffer == 3 ? (const float (*)[12])pose->positions[info->model]
+                                                               : (const float (*)[12])pose->normals[info->model],
+                          all, mv, buffer == 4);
+        pose->placed[b].valid = true; pose->placed[b].model = info->model; pose->placed[b].count = all;
+        memcpy(pose->placed[b].mv, mv, sizeof mv);
+    }
+    memcpy(uniform, pose->placed_palette[b], (size_t)count * 48);
     STAT(uniform_ok);
     return true;
 deny:

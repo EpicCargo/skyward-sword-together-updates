@@ -39,7 +39,7 @@ static void chest_reward(const SstChestReward *r, void *user) {
         if (r->index == crystal_index[i] && r->item == 48) crystals_seen |= 1u << i;
     if (r->index >= 912 && r->index < 916 && r->item == (r->index % 2 ? 52 : 19)) ranged_seen |= 1u << (r->index - 912);
     if (r->index >= 100 && r->index < 104 && r->item == 169) chest_seen |= 1u << (r->index - 100);
-    if (r->index >= 356 && r->index < 360 && r->item == 1) keys_seen |= 1u << (r->index - 356);
+    if (r->index >= 376 && r->index < 380 && r->item == 1) keys_seen |= 1u << (r->index - 376); // uncatalogued Skyview keys (358 is a catalogued rupee)
     if (r->index >= 600 && r->index < 604 && r->item == 94) hearts_seen |= 1u << (r->index - 600);
     if (r->index >= 896 && r->index < 900 && r->item == 94) scene_chests_seen |= 1u << (r->index - 896);
     if (r->index >= 362 && r->index < 366 && r->item == 50) maps_seen |= 1u << (r->index - 362);
@@ -121,7 +121,7 @@ int main(int argc, char **argv) {
             }
             SstChestReward r = {.index = 100 + index, .item = 169};
             sst_net_send_chest(&r);
-            r.index = 356 + index; r.item = 1; sst_net_send_chest(&r);
+            r.index = 376 + index; r.item = 1; sst_net_send_chest(&r);
             r.index = 600 + index; r.item = 94; sst_net_send_chest(&r);
             r.index = 896 + index; sst_net_send_chest(&r);
             r.index = 362 + index; r.item = 50; sst_net_send_chest(&r);

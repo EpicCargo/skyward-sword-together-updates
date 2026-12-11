@@ -4,7 +4,7 @@ from pathlib import Path
 import argparse,json,os,re,shutil,subprocess,sys,tempfile,zipfile,hashlib
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import sst_launcher as updater
-from publish import windows_release,linux_release,source_protocol
+from publish import windows_release,linux_release,source_protocol,enforce_clean
 ROOT=Path(__file__).resolve().parents[1]
 RELEASE='2026.10.29-scenes48'
 SEQUENCE=202610290048
@@ -49,6 +49,19 @@ def seed_version(stage,feed,manifest,source_zip):
             staged.rename(folder)
     updater.atomic_json(stage/'launcher-state.json',{'active':{'id':rid,'sequence':feed['release']['sequence'],'protocol':feed['release']['protocol'],'entrypoint':manifest['entrypoint']},'previous':None})
 
+SOURCE_SUFFIXES={'.py','.c','.txt'}
+
+def source_files(folder):
+    """Launcher sources for the public source ZIP; links and unlisted file types are refused/skipped."""
+    for current,dirs,files in os.walk(folder,followlinks=False):
+        current=Path(current)
+        for name in dirs+files:
+            if (current/name).is_symlink():raise updater.UpdateError('Symlink in launcher sources: '+str(current/name))
+        dirs[:]=sorted(d for d in dirs if d!='__pycache__' and not d.startswith('.'))
+        for name in sorted(files):
+            path=current/name
+            if path.suffix in SOURCE_SUFFIXES and not name.startswith('.') and path.is_file():yield path
+
 def zip_stage(stage,target):
     try:
         with zipfile.ZipFile(target,'x',zipfile.ZIP_DEFLATED,compresslevel=6) as z:
@@ -60,6 +73,8 @@ def zip_stage(stage,target):
 def main():
     p=argparse.ArgumentParser();p.add_argument('--out',type=Path,required=True);p.add_argument('--windows',type=Path,default=ROOT/f'build/dist/SST-Windows-coop-protocol{source_protocol(ROOT)}.zip');p.add_argument('--linux',type=Path,default=ROOT/'engine/build/skyrecomp');p.add_argument('--id',default=RELEASE);p.add_argument('--sequence',type=int,default=SEQUENCE);p.add_argument('--protocol',type=int,default=source_protocol(ROOT));p.add_argument('--previous',type=Path);a=p.parse_args();out=a.out.absolute();out.mkdir(parents=True,exist_ok=True)
     windows=a.windows;runtime=ROOT/'.deps/sst-launcher/python-windows';assert (runtime/'pythonw.exe').is_file()
+    # The embedded runtime is copied with links dereferenced; check it first.
+    enforce_clean(runtime,'Embedded launcher Python')
     # Preserve source release ZIPs; publish update-friendly names with a separate manifest.
     wentry,wm=windows_release(windows,out,a.id,previous=a.previous)
     lentry,lm=linux_release(a.linux,out,a.id,ROOT)
@@ -82,11 +97,13 @@ def main():
                 start=stage/'Start SST.sh';start.write_text('#!/bin/sh\nset -eu\nSST_LAUNCHER_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\nexec python3 "$SST_LAUNCHER_DIR/sst_launcher.py" --app-dir "$SST_LAUNCHER_DIR" "$@"\n');start.chmod(0o755)
                 target=out/'SST-Launcher-Linux.zip'
             zip_stage(stage,target)
+            enforce_clean(target,target.name)
     # Public source for the launcher and publisher; no credentials or local settings.
+    # Allowlist: only source and text files, never caches, logs or links.
     source=out/'SST-Launcher-Source.zip';assert not source.exists()
     with zipfile.ZipFile(source,'w',zipfile.ZIP_DEFLATED) as z:
-        for p in sorted((ROOT/'launcher').rglob('*')):
-            if p.is_file() and '__pycache__' not in p.parts:z.write(p,p.relative_to(ROOT))
+        for p in sorted(source_files(ROOT/'launcher')):z.write(p,p.relative_to(ROOT))
+    enforce_clean(out,'Launcher release folder')
     (out/'SHA256SUMS.txt').write_text(''.join(updater.digest(p)+'  '+p.name+'\n' for p in sorted(out.iterdir()) if p.is_file()))
     print(json.dumps({'output':str(out),'windows_launcher_bytes':(out/'SST-Launcher-Windows.zip').stat().st_size,'linux_launcher_bytes':(out/'SST-Launcher-Linux.zip').stat().st_size,'runtime':a.id,'protocol':a.protocol},indent=2))
 

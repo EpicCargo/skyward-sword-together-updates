@@ -111,9 +111,11 @@ try:
     receipt_flag = struct.pack("<BHB", 2, 33, 1)
     peers[0].send(0x20, receipt_flag)
     peers[1].until(0x20, lambda b: b[2:] == receipt_flag)
-    peers[0].send(0x23, scene_heart)  # retires an accidentally cached ordinary switch
+    # 865 is uncatalogued: its CHEST is an unverified claim and must not retire or suppress the
+    # switch (receivers protect receipts from their own native chest metadata instead).
+    peers[0].send(0x23, scene_heart)
     peers[1].until(0x23, lambda b: b[2:] == scene_heart)
-    peers[0].send(0x20, receipt_flag)  # cannot return to the switch cache
+    peers[0].send(0x20, receipt_flag)  # already cached: nothing new to forward
     dungeon_map = struct.pack("<HH", 362, 50)
     boss_key = struct.pack("<HH", 372, 29)
     peers[0].send(0x23, dungeon_map); peers[0].send(0x23, boss_key)
@@ -198,7 +200,8 @@ try:
         peers[0].send(0x23,reward)
         peers[1].until(0x23,lambda b:b[2:]==reward)
         peers[1].send(0x23,reward)
-    swords = {struct.pack("<HH",2,10)} | {struct.pack("<HH",700+i,item) for i,item in enumerate([10,11,12,9,13,14])}
+    # Uncatalogued TBoxes (700 is a catalogued Gold Rupee chest and now refuses a sword).
+    swords = {struct.pack("<HH",2,10)} | {struct.pack("<HH",720+i,item) for i,item in enumerate([10,11,12,9,13,14])}
     for reward in sorted(swords):
         peers[0].send(0x23,reward)
         peers[1].until(0x23,lambda b:b[2:]==reward)
@@ -234,9 +237,10 @@ try:
         if kind == 0x20 and body == struct.pack("<HBHB", 0, 1, 321, 1):
             progress_received = True
     late.send(0x21); late.send(6, b"rcpt")
+    switch_kept = False
     while True:
         kind, body = late.recv()
-        assert kind != 0x20 or body[2:] != receipt_flag, "chest receipt leaked into ordinary switch catch-up"
+        switch_kept |= kind == 0x20 and body[2:] == receipt_flag
         assert kind != 0x20 or body[2] != 2 or struct.unpack_from("<H", body, 3)[0] not in [70,71,72,73,74,75,520, 521, 522, 524, 576, 161, 196, 614, 744, 1511] + [i - 832 for i in crystal_indices], "pickup receipt leaked into switch catch-up"
         assert kind != 0x20 or body[2:] != struct.pack("<BHB",1,180,1), "unpaired Stone ownership leaked into catch-up"
         assert kind != 0x20 or body[2] != 1 or struct.unpack_from("<H",body,3)[0] not in [108,109,110,111], "unpaired wallet ownership leaked"
@@ -246,6 +250,7 @@ try:
         assert kind != 0x20 or body[2] != 1 or not 116 <= struct.unpack_from("<H",body,3)[0] <= 125, "raw shield ownership bypassed personal delivery"
         assert kind != 0x20 or body[2] != 1 or not 128 <= struct.unpack_from("<H",body,3)[0] <= 136, "raw spare ammo bypassed personal delivery"
         if kind == 7: break
+    assert switch_kept, "an unverified CHEST claim retired a cached scene switch"
     # Every player sees a fresh pose from each of the other three.
     for i, p in enumerate(peers):
         expected = p.pose(tick=100+i, x=400+i*100)

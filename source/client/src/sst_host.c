@@ -548,8 +548,7 @@ static void receive_frame(Host *h, Peer *p, unsigned type, const uint8_t *b, siz
             if (b[0] == 2 && index < SST_SCENE_CHESTS &&
                 (sst_chest_key_piece(SST_TBOX_CHESTS + index) || sst_chest_heart_pickup(SST_TBOX_CHESTS + index) ||
                  sst_chest_crystal_pickup(SST_TBOX_CHESTS + index) ||
-                 sst_chest_saved_reward(SST_TBOX_CHESTS + index) ||
-                 h->chests[SST_TBOX_CHESTS + index])) break;
+                 sst_chest_saved_reward(SST_TBOX_CHESTS + index))) break;
             unsigned k = (unsigned)b[0] * 65536 + rd16(b + 1);
             uint8_t v = h->flags[k] | b[3];
             if (v != h->flags[k]) {
@@ -582,13 +581,13 @@ static void receive_frame(Host *h, Peer *p, unsigned type, const uint8_t *b, siz
         if (n != 4) { fail(p, "Invalid chest reward"); break; }
         SstChestReward reward = {.index = rd16(b), .item = rd16(b + 2)};
         if (!sst_chest_valid(&reward)) { fail(p, "Unsupported chest reward"); break; }
-        // A location has one immutable reward. Never OR item IDs or replace cached rewards.
+        // A location has one cached claim. Known identities admit only their exact item; for an
+        // uncatalogued container the item is advisory (receivers grant their own native item), so
+        // a bad first claim cannot poison it. A claim never retires or suppresses scene switches.
         if (!h->chests[reward.index]) {
             h->chests[reward.index] = reward.item;
             unsigned quest = sst_chest_quest_flag(reward.index);
             if (quest) h->flags[quest] = 0;
-            else if (reward.index >= SST_TBOX_CHESTS)
-                h->flags[2 * 65536 + reward.index - SST_TBOX_CHESTS] = 0;
             forward(h, p, CHEST, b, n);
         }
         break;

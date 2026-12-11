@@ -214,12 +214,17 @@ static void test_backup(void) {
     CHECK(fp && fread(buf, 1, sizeof buf, fp) == 8 && !strcmp(buf, "slot one"));
     if (fp) fclose(fp);
 
-    // keep=2: the third backup removes the first
-    char first[1024];
+    // keep=2: the newest two are kept plus the oldest (pre-co-op baseline); the fourth backup
+    // removes the second, never the first.
+    char first[1024], second[1024];
     snprintf(first, sizeof first, "%s", out);
     CHECK(sst_backup_saves(saves, backups, 2, out, sizeof out, why, sizeof why));
+    snprintf(second, sizeof second, "%s", out);
     CHECK(sst_backup_saves(saves, backups, 2, out, sizeof out, why, sizeof why));
-    CHECK(access(first, F_OK) != 0);
+    CHECK(access(second, F_OK) == 0);
+    CHECK(sst_backup_saves(saves, backups, 2, out, sizeof out, why, sizeof why));
+    CHECK(access(first, F_OK) == 0);
+    CHECK(access(second, F_OK) != 0);
     CHECK(access(out, F_OK) == 0);
 
     // missing save dir fails cleanly

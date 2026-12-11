@@ -64,6 +64,8 @@ jobs:
           python3 scripts/resource_runner.py --rss-mib 512 --available-mib 6144 --nice 10 --seconds 120 --lock build/queue-checks.lock -- build/queue-checks/gpu
           python3 scripts/resource_runner.py --rss-mib 512 --available-mib 6144 --nice 10 --seconds 120 --lock build/queue-checks.lock -- \
             python3 -m unittest discover -s scripts/tests -p test_fixture_json.py -v
+      - name: Refuse game data, keys, saves and personal paths in the artifact
+        run: python3 scripts/package_guard.py build/linux-runtime-ci/artifacts/
       - name: Preserve runtime and static validation receipts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
