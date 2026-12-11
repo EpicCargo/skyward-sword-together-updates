@@ -238,6 +238,8 @@ def package(toolchain, output=None, *, runtime_dir=None, network_dir=None,
         online = stage / "online"; online.mkdir()
         for source, name in [("sst_online_init.py", "__init__.py"), ("sst_online.py", "sst_online.py"), ("sst_online_transport.py", "sst_online_transport.py")]:
             shutil.copy2(ROOT / "launcher" / source, online / name)
+        # The launcher's Save diagnostics refuses to write a report this guard blocks.
+        shutil.copy2(package_guard.__file__, online / "package_guard.py")
         shutil.copy2(ROOT / "docs/windows-package-readme.txt", stage / "READ-ME-FIRST.txt")
         shutil.copy2(ROOT / "docs/windows-testing.md", stage / "windows-testing.md")
         shutil.copy2(ROOT / "docs/beedle-purchases.md", stage / "beedle-purchases.md")

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """SST Update & Play. Standard library only; game/save data never enters managed updates."""
 from __future__ import annotations
-import argparse, ast, contextlib, ctypes, errno, hashlib, hmac, http.server, json, os, platform, re, secrets, shutil
+import argparse, ast, contextlib, ctypes, errno, hashlib, hmac, http.server, io, json, os, platform, re, secrets, shutil
 import socket, ssl, stat, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, webbrowser, zipfile
 from pathlib import Path, PurePosixPath
 
 APP_ID = 'skyward-sword-together'
-LAUNCHER_VERSION = 5
+LAUNCHER_VERSION = 6
 MAX_JSON = 8 * 1024 * 1024
 MAX_ARCHIVE = 512 * 1024 * 1024
 MAX_EXPANDED = 3 * 1024 * 1024 * 1024
@@ -157,6 +157,144 @@ def upgrade_launcher(root: Path, feed, source, ca_file=None, smoke_test=launcher
     finally:
         if os.path.exists(name):os.unlink(name)
     return True
+
+# ---- Save diagnostics: one redacted, guard-checked ZIP for bug reports ----------------------------
+DIAG_LOG_TAIL = 2 * 1024 * 1024   # newest bytes kept from each log
+DIAG_LOGS_PER_FOLDER = 6
+DIAG_EXCLUDED_DIRS = {'save','saves','savedata','sst-backups','romfs','exefs','user','cache','versions','launcher-runtime','online-sessions'}
+_ROOM = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+_ROOM_CONTEXT = re.compile(r'((?i:\b(?:sst_session_room|session_room|room(?:[ _-]?code)?|code)\b)[^A-Za-z0-9\r\n]{1,4})(['+_ROOM+r']{6})(?![A-Za-z0-9])')
+_ROOM_PATH = re.compile(r'(/r/)(['+_ROOM+r']{6})(?![A-Za-z0-9])')
+_TOKEN_FIELD = re.compile(r'''((?i:\b[\w-]*(?:token|secret|password|passwd|authorization|api[_-]?key)\b)["']?\s*[:=]\s*["']?(?i:bearer\s+)?)[A-Za-z0-9._~+/=-]{6,}''')
+_TOKEN_BEARER = re.compile(r'(?i)(\bbearer\s+)[A-Za-z0-9._~+/=-]{6,}')
+_LEASE = re.compile(r'sst-[0-9a-f]{32}\.lease')
+_HOME_PATH = re.compile(r'''(?i)(?:/home/|/Users/|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/))[^\\/\r\n"'<>|:*?]{1,64}''')
+_EMAIL = re.compile(r'(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})*\.[A-Za-z]{2,24}(?![A-Za-z0-9-])')
+_IPV4 = re.compile(r'(?<![\w.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\w]|\.\d|-[A-Za-z])')  # not kernel/version strings such as 6.1.2.3-generic
+_IPV6 = re.compile(r'(?<![\w:.])([0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7})(?![\w:])')
+
+class Redactor:
+    """Strip personal and session details from diagnostics text before it leaves the PC."""
+    def __init__(self, secrets=(), codes=(), homes=()):
+        self.secrets=sorted({s for s in secrets if isinstance(s,str) and len(s)>=6},key=len,reverse=True)
+        self.codes={c for c in codes if isinstance(c,str) and len(c)==6 and all(x in _ROOM for x in c)}
+        variants=set()
+        for home in homes:
+            if not home:continue
+            home=str(home).rstrip('/\\')
+            if len(home)<3:continue
+            for v in (home,home.replace('\\','/'),home.replace('/','\\'),home.replace('\\','\\\\'),home.replace('/','\\\\')):variants.add(v)
+        self.homes=[re.compile(re.escape(v)+r'(?![^\\/\r\n"\'<>|:*?])',re.I) for v in sorted(variants,key=len,reverse=True)]
+    @staticmethod
+    def _ipv4(match):
+        octets=[int(x) for x in match.groups()]
+        if any(x>255 for x in octets):return match.group(0)
+        if octets[0]==127 or octets==[0,0,0,0]:return match.group(0)  # loopback/any identify nobody
+        return 'x.x.x.%d'%octets[3]
+    @staticmethod
+    def _ipv6(match):
+        text=match.group(1)
+        if '::' not in text and text.count(':')!=7:return text
+        try:import ipaddress;address=ipaddress.IPv6Address(text)
+        except ValueError:return text
+        if address.is_loopback or address.is_unspecified:return text
+        return 'x:…:'+text.rsplit(':',1)[1]
+    def __call__(self, text):
+        for secret in self.secrets:text=text.replace(secret,'<token>')
+        text=_TOKEN_FIELD.sub(lambda m:m.group(1)+'<token>',text)
+        text=_TOKEN_BEARER.sub(lambda m:m.group(1)+'<token>',text)
+        text=_LEASE.sub('sst-<lease>.lease',text)
+        for code in self.codes:text=re.sub(r'(?<![A-Za-z0-9])'+code+r'(?![A-Za-z0-9])','<room>',text)
+        text=_ROOM_CONTEXT.sub(lambda m:m.group(1)+'<room>',text)
+        text=_ROOM_PATH.sub(lambda m:m.group(1)+'<room>',text)
+        for home in self.homes:text=home.sub('~',text)
+        text=_HOME_PATH.sub('~',text)
+        text=_EMAIL.sub('<email>',text)
+        text=_IPV4.sub(self._ipv4,text)
+        return _IPV6.sub(self._ipv6,text)
+
+def diagnostics_excluded(path):
+    """True for anything a bug report must never carry: saves, backups, game files, game libraries."""
+    parts=[p.casefold() for p in Path(path).parts]
+    name=parts[-1] if parts else ''
+    if any(p in DIAG_EXCLUDED_DIRS for p in parts[:-1]):return True
+    if name.startswith(('skygame','romfs','exefs')) or name in {'save','sst-backups'}:return True
+    return name.endswith(('.sav','.bin','.keys','.ini','.nso','.nca','.nsp','.xci','.dll','.so','.exe'))
+
+def read_tail(path: Path, limit=DIAG_LOG_TAIL):
+    with path.open('rb') as f:
+        f.seek(0,os.SEEK_END);size=f.tell();f.seek(max(0,size-limit));raw=f.read(limit)
+    text=raw.decode('utf-8','replace')
+    if size>limit:text=f'[... {size-limit} older bytes omitted ...]\n'+text.split('\n',1)[-1]
+    return text
+
+def load_package_guard(candidates):
+    """Import the first usable scripts/package_guard.py copy; fail closed when none is present."""
+    import importlib.util
+    for path in candidates:
+        try:
+            if path.is_symlink() or not path.is_file():continue
+            spec=importlib.util.spec_from_file_location('_sst_diag_package_guard',path);module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+            if callable(getattr(module,'Scanner',None)) and callable(getattr(module,'name_reason',None)):return module
+        except Exception:continue
+    raise UpdateError('Diagnostics were not saved: the safety checker (package_guard.py) is missing. Update SST with Update & Play and try again.')
+
+def system_summary():
+    """OS, RAM and GPU from files, the registry or system calls only; never the PC name."""
+    info={'os':platform_label(),'machine':platform.machine(),'cpus':os.cpu_count(),'python':'.'.join(map(str,sys.version_info[:3]))}
+    with contextlib.suppress(Exception):info['ram_gb']=round(total_ram()/1024**3,1)
+    with contextlib.suppress(Exception):info['gpus']=gpu_names()
+    return info
+
+def platform_label():
+    if os.name=='nt':
+        v=sys.getwindowsversion();label=f'Windows {v.major}.{v.minor} build {v.build}'
+        with contextlib.suppress(Exception):
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,r'SOFTWARE\Microsoft\Windows NT\CurrentVersion') as key:
+                name=winreg.QueryValueEx(key,'ProductName')[0]
+                with contextlib.suppress(OSError):name+=' '+winreg.QueryValueEx(key,'DisplayVersion')[0]
+                label=f'{name} (build {v.build})'
+        return label
+    u=os.uname();label=f'{u.sysname} {u.release}'
+    with contextlib.suppress(OSError):
+        for line in Path('/etc/os-release').read_text(encoding='utf-8',errors='replace').splitlines():
+            if line.startswith('PRETTY_NAME='):label=line.split('=',1)[1].strip().strip('"')+f' ({u.sysname} {u.release})'
+    return label
+
+def total_ram():
+    if os.name=='nt':
+        class Status(ctypes.Structure):
+            _fields_=[('length',ctypes.c_uint32),('load',ctypes.c_uint32),('total',ctypes.c_uint64),('avail',ctypes.c_uint64),('page',ctypes.c_uint64),('apage',ctypes.c_uint64),('virtual',ctypes.c_uint64),('avirtual',ctypes.c_uint64),('ext',ctypes.c_uint64)]
+        s=Status();s.length=ctypes.sizeof(s)
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(s)):raise OSError('GlobalMemoryStatusEx failed')
+        return s.total
+    for line in Path('/proc/meminfo').read_text().splitlines():
+        if line.startswith('MemTotal:'):return int(line.split()[1])*1024
+    raise OSError('MemTotal missing')
+
+def gpu_names():
+    names=[]
+    if os.name=='nt':
+        import winreg
+        base=r'SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,base) as key:
+            for i in range(32):
+                try:sub=winreg.EnumKey(key,i)
+                except OSError:break
+                with contextlib.suppress(OSError),winreg.OpenKey(key,sub) as child:names.append(str(winreg.QueryValueEx(child,'DriverDesc')[0]))
+        return sorted(set(names))
+    for info in sorted(Path('/proc/driver/nvidia/gpus').glob('*/information')):
+        with contextlib.suppress(OSError):
+            for line in info.read_text().splitlines():
+                if line.startswith('Model:'):names.append(line.split(':',1)[1].strip())
+    vendors={'0x10de':'NVIDIA','0x1002':'AMD','0x8086':'Intel','0x1af4':'virtio'}
+    for card in sorted(Path('/sys/class/drm').glob('card[0-9]*')):
+        if '-' in card.name:continue
+        with contextlib.suppress(OSError):
+            vendor=(card/'device/vendor').read_text().strip();device=(card/'device/device').read_text().strip()
+            names.append(f'{vendors.get(vendor,vendor)} PCI device {device}')
+    return list(dict.fromkeys(names))
 
 class Launcher:
     def __init__(self, root: Path, target_platform=None):
@@ -533,8 +671,9 @@ class Launcher:
             with self._online_lock:
                 if self._closing:raise UpdateError('The launcher is closing.')
                 epoch=self._online_epoch
+            self.log_event('Online '+str(action))
             if action=='leave':
-                self.close_online();self.report('Online room closed. Your game can keep running offline.',100);return
+                self.close_online();self.report('Online room closed. Your game can keep running offline.',100);self.log_event('Online room closed');return
             if action not in {'host','join'}:raise UpdateError('Unknown online action.')
             if self.running_processes():raise UpdateError('Close SST before starting a new online room, then use Host & Play or Join & Play.')
             if self.online:raise UpdateError('Leave the current online room first.')
@@ -562,12 +701,141 @@ class Launcher:
                         if self.online is online:self.online=None
                 raise
             self.report('Room created. Share the code with your friends.' if action=='host' else 'SST started. Connecting to the room…',100)
+            self.log_event('Online '+action+' ok')
         except Exception as exc:
             with self.mutex:self.status.update(error=str(exc),message=str(exc))
+            self.log_event('Online '+str(action)+' failed: '+str(exc))
             raise
         finally:
             with self.mutex:self.status['busy']=False
             self.operation.release()
+
+    def log_event(self, text):
+        """Append one line to launcher.log (rotated at 256 KiB) for Save diagnostics; never fails an action."""
+        with contextlib.suppress(OSError):
+            log=self.root/'launcher.log'
+            if log.is_file() and log.stat().st_size>256*1024:os.replace(log,self.root/'launcher.log.1')
+            with log.open('a',encoding='utf-8') as f:f.write(time.strftime('%Y-%m-%d %H:%M:%S ')+str(text).replace('\n',' ')[:2000]+'\n')
+
+    def diagnostics_folder(self, folder=''):
+        if folder:
+            if not isinstance(folder,str) or len(folder)>2048 or '\0' in folder:raise UpdateError('Invalid diagnostics folder.')
+            chosen=Path(folder).expanduser().absolute()
+            if not chosen.is_dir():raise UpdateError('Choose an existing folder for the diagnostics ZIP.')
+            return chosen
+        home=Path.home()
+        for candidate in (home/'Desktop',home/'OneDrive'/'Desktop',home/'Downloads'):
+            if candidate.is_dir():return candidate
+        return self.root
+
+    def guard_candidates(self):
+        here=Path(__file__).resolve().parent;found=[]
+        with contextlib.suppress(UpdateError,OSError):
+            folder=self.active_dir();manifest=read_json(folder/'installed-manifest.json',{})
+            path=folder/'online/package_guard.py';expected=manifest.get('files',{}).get('online/package_guard.py',{}) if isinstance(manifest,dict) else {}
+            if path.is_file() and not path.is_symlink() and digest(path)==expected.get('sha256'):found.append(path)
+        return found+[here/'package_guard.py',here.parent/'scripts/package_guard.py']
+
+    def build_diagnostics(self, known_secrets=()):
+        """Return (zip bytes, member names). Only named logs and records are read, never a folder walk."""
+        state=read_json(self.root/'launcher-state.json',self.state) or {}
+        if not isinstance(state,dict):state={}
+        active=state.get('active') if isinstance(state.get('active'),dict) else None
+        tokens=set(known_secrets)
+        with contextlib.suppress(Exception):
+            session=read_json(self.root/'launcher-session.json',{})
+            tokens.update(urllib.parse.parse_qs(urllib.parse.urlparse(session.get('url','')).fragment).get('token',[]))
+        snap=self.snapshot();online=snap.get('online') or {}
+        codes={online.get('code','')}
+        with contextlib.suppress(Exception):codes.add(self.online.code)
+        homes={str(Path.home()),os.environ.get('USERPROFILE',''),os.environ.get('HOME','')}
+        redact=Redactor(tokens,codes,homes);files={};notes=[]
+        runtime=None
+        if active:
+            with contextlib.suppress(UpdateError):runtime=self.active_dir()
+        data=Path(str(self.config.get('data_dir') or '')).expanduser() if self.config.get('data_dir') else None
+        # (zip folder, base folder, exact names or None for the newest *.log at the top of base)
+        sources=[('launcher',self.root,['launcher.log','launcher.log.1','launcher-error.log']),
+                 ('logs/launcher-root',self.root,['game-launch.log']),
+                 ('logs/runtime',runtime,None),('logs/data',data,['skyrecomp.log'])]
+        for zdir,base,names in sources:
+            if base is None:notes.append(f'{zdir}: no folder (no runtime installed or no data folder set)');continue
+            if not base.is_dir():notes.append(f'{zdir}: folder not found: {redact(str(base))}');continue
+            if names is None:
+                with contextlib.suppress(OSError):
+                    logs=[p for p in base.glob('*.log') if p.is_file() and not p.is_symlink()]
+                    names=[p.name for p in sorted(logs,key=lambda p:p.stat().st_mtime,reverse=True)[:DIAG_LOGS_PER_FOLDER]]
+            found=False
+            for name in names or []:
+                path=base/name
+                if diagnostics_excluded(name) or path.is_symlink() or not path.is_file():continue
+                try:text=read_tail(path);modified=time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(path.stat().st_mtime))
+                except OSError as exc:notes.append(f'{zdir}/{name}: unreadable ({exc.strerror or exc})');continue
+                files[f'{zdir}/{name}.txt']=f'# {name}, last modified {modified}\n'+redact(text);found=True
+            if not found:notes.append(f'{zdir}: no logs found')
+        manifest=None
+        if runtime:
+            with contextlib.suppress(UpdateError):manifest=read_json(runtime/'installed-manifest.json',None)
+        if manifest:files['runtime/installed-manifest.json']=redact(json.dumps(manifest,indent=2))
+        else:notes.append('runtime/installed-manifest.json: missing (no runtime installed?)')
+        runtime_protocol=None
+        if runtime:
+            with contextlib.suppress(OSError,TypeError):runtime_protocol=int(re.search(r'^SST_PROTO\s*=\s*(\d+)',(runtime/'online/sst_online.py').read_text(encoding='utf-8'),re.M)[1])
+        latest=snap.get('latest') if isinstance(snap.get('latest'),dict) else {}
+        version={'app':APP_ID,'launcher_version':LAUNCHER_VERSION,'platform':self.platform,
+                 'runtime':{k:active.get(k) for k in ('id','sequence','protocol','entrypoint')} if active else None,
+                 'previous_runtime':{k:state['previous'].get(k) for k in ('id','sequence','protocol')} if isinstance(state.get('previous'),dict) else None,
+                 'protocol':active.get('protocol') if active else None,'runtime_online_protocol':runtime_protocol,
+                 'channel_latest':{k:latest.get(k) for k in ('id','sequence','protocol')} if latest else None,
+                 'game_running':snap.get('running'),'created':time.strftime('%Y-%m-%d %H:%M:%S %z')}
+        files['version.json']=redact(json.dumps(version,indent=2))
+        status={k:snap.get(k) for k in ('message','error','progress','busy','running')}
+        status['online']={k:online.get(k) for k in ('state','role','message','transport','code') if k in online}
+        status['config']={k:snap.get('config',{}).get(k) for k in ('game_dir','data_dir','feed','room_service','setup_jobs')}
+        files['launcher/status.json']=redact(json.dumps(status,indent=2))
+        files['system.json']=redact(json.dumps(system_summary(),indent=2))
+        summary=[f'Skyward Sword Together diagnostics, {version["created"]}',
+                 f'Launcher {LAUNCHER_VERSION} on {self.platform}',
+                 f'Runtime: {active["id"] if active else "none installed"}; co-op protocol {version["protocol"] if version["protocol"] is not None else "unknown"}',
+                 'Redacted: home folders (~), emails, room codes, IP addresses (last octet kept), session tokens.',
+                 'Never included: saves, sst-backups, game files (romfs/exefs), game libraries (skygame*), skyrecomp.ini.',
+                 'Network diagnostics are not stored on disk; add the ESC -> Developer "Copy diagnostics" text if asked.','',
+                 'Included:',*('  '+name for name in sorted(files)),'','Notes:',*('  '+redact(n) for n in notes or ['none'])]
+        files['summary.txt']=redact('\n'.join(summary)+'\n')
+        for name in files:
+            if diagnostics_excluded(name):raise UpdateError('Diagnostics were not saved: an excluded file was selected ('+name+').')
+        buffer=io.BytesIO()
+        with zipfile.ZipFile(buffer,'w',zipfile.ZIP_DEFLATED,compresslevel=6) as z:
+            for name in sorted(files):
+                info=zipfile.ZipInfo('SST-diagnostics/'+name,time.localtime()[:6]);info.compress_type=zipfile.ZIP_DEFLATED;info.external_attr=0o644<<16
+                z.writestr(info,files[name].encode('utf-8'))
+        return buffer.getvalue(),sorted(files)
+
+    def save_diagnostics(self, folder='', known_secrets=()):
+        """Write a redacted bug-report ZIP; refuse when package_guard blocks anything in it."""
+        target=self.diagnostics_folder(folder)
+        guard=load_package_guard(self.guard_candidates())
+        self.log_event('Saving diagnostics')
+        raw,names=self.build_diagnostics(known_secrets)
+        scanner=guard.Scanner(pii='fail');scanner.scan_zip_file(io.BytesIO(raw),'diagnostics.zip!',0)
+        blocking=[f for f in scanner.findings if f.blocking]
+        if blocking:
+            self.log_event(f'Diagnostics refused by the safety check ({len(blocking)} finding(s))')
+            raise UpdateError('Diagnostics were not saved: the safety check blocked '+'; '.join(f'{f.location.split("!",1)[-1]}: {f.reason}' for f in blocking[:5]))
+        stamp=time.strftime('%Y%m%d-%H%M%S');path=target/f'SST-diagnostics-{stamp}.zip';n=2
+        while path.exists() or path.is_symlink():path=target/f'SST-diagnostics-{stamp}-{n}.zip';n+=1
+        fd,temp=tempfile.mkstemp(prefix='.SST-diagnostics-',suffix='.part',dir=target)
+        try:
+            with os.fdopen(fd,'wb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
+            try:os.link(temp,path)  # never replaces an existing file
+            except FileExistsError:raise
+            except OSError:os.replace(temp,path)  # file systems without hard links
+        except OSError as exc:raise UpdateError(f'Could not write the diagnostics ZIP ({exc.strerror or exc}).') from exc
+        finally:
+            with contextlib.suppress(OSError):os.unlink(temp)
+        self.log_event(f'Diagnostics saved ({len(raw)} bytes, {len(names)} files)')
+        self.report(f'Diagnostics saved to {path} ({len(raw)//1024+1} KB). Send this file with your bug report.')
+        return {'path':str(path),'size':len(raw),'files':names}
 
     def verify_online_helper(self):
         helper=self.active_dir()/('sst-session-host.exe' if self.platform.startswith('windows') else 'sst-session-host')
@@ -595,8 +863,10 @@ class Launcher:
                 elif action=='setup':self.play(True)
                 elif action=='rollback':self.rollback()
                 else:raise UpdateError('Unknown action.')
+            self.log_event(f'Action {action}: {self.status.get("message","")}')
         except Exception as exc:
             with self.mutex:self.status['error']=str(exc);self.status['message']=str(exc)
+            self.log_event(f'Action {action} failed: {exc}')
             raise
         finally:
             with self.mutex:self.status['busy']=False
@@ -653,6 +923,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not isinstance(data,dict):raise UpdateError('Invalid request.')
             if self.path=='/api/config':self.server.app.save_config(data);self.send(200,{'ok':True})
             elif self.path=='/api/browse':self.send(200,{'path':choose_folder()})
+            elif self.path=='/api/diagnostics':
+                folder=data.get('folder','')
+                if not isinstance(folder,str):raise UpdateError('Invalid diagnostics folder.')
+                self.send(200,self.server.app.save_diagnostics(folder,known_secrets=[self.server.token]))
             elif self.path=='/api/action':
                 action=data.get('action')
                 if action not in {'check','update','update-play','play','setup','rollback'}:raise UpdateError('Unknown action.')
@@ -682,18 +956,20 @@ UI = r'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewpo
 <main><div class="row"><span class="pill" id="version">No runtime installed</span><span class="pill" id="protocol">Testing build</span><span class="pill" id="launcher">Launcher</span></div><p id="message">Connecting to the local launcher…</p><progress id="progress" max="100" value="0"></progress>
 <div class="row"><button class="primary" data-action="update-play">Update & Play</button><button data-action="play">Play installed build</button><button data-action="setup">Open game setup</button></div><p class="muted" id="notes">First time? Choose your prepared SSHD1.0.0 game folder below. Game files are not included.</p>
 <section><h2>Play online</h2><p class="muted">Create a room and share its code, or enter your friend's code. No router setup or VPN. Start an online room before launching the game.</p><div class="row"><button data-online="host">Host &amp; Play</button><input id="room-code" maxlength="9" placeholder="Room code" autocomplete="off"><button data-online="join">Join &amp; Play</button><button data-online="leave">Leave room</button></div><p id="online-status" class="muted">Online service is not configured yet.</p><p class="muted">Closing the launcher ends its online room. You can close the browser tab and leave the launcher running.</p></section>
+<section><h2>Report a problem</h2><p class="muted">Save diagnostics writes one ZIP with the latest game and launcher logs, your SST version and protocol, and basic PC info (OS, RAM, GPU). Home folders, emails, room codes, IP addresses and session tokens are removed. Saves and game files are never included. Nothing is uploaded; send the ZIP yourself.</p><div class="row"><input id="diag-folder" placeholder="Folder (blank: Desktop or Downloads)" autocomplete="off"><button id="browse-diag">Browse</button><button id="diagnostics">Save diagnostics</button></div><p id="diag-result" class="muted"></p></section>
 <details id="settings"><summary>Game folder & settings</summary><p class="muted">Choose these once. To keep an older SST save, select its existing folder containing skyrecomp.ini and save/ as the save/settings folder.</p>
 <label>Prepared game folder<div class="row"><input id="game_dir" placeholder="Folder containing exefs/ and romfs.bin"><button id="browse-game">Browse</button></div></label>
 <label>Save and settings folder<div class="row"><input id="data_dir"><button id="browse-data">Browse</button></div></label>
 <label for="setup_jobs">First-time setup speed</label><select id="setup_jobs"><option value="1">Low memory — 1 compiler (default)</option><option value="2">Faster — 2 compilers</option><option value="4">Faster — 4 compilers</option><option value="8">8 compilers (advanced)</option></select><p class="muted">More compilers use more CPU and RAM. Suggested starting points: 8 GB RAM → 1, 16 GB → 2, 32 GB or more → 4. With 32 GB or more, at least 8 logical CPU processors and plenty of free memory, you can try 8. More jobs help only while several files are compiling; reading and final linking may still limit speed. Lower the setting if memory is tight. Save before opening game setup. Changes apply the next time SST starts; finished libraries are reused on normal launches.</p>
 <label>Update channel<input id="feed"></label><label>Online room service<input id="room_service" placeholder="https://SST-service.workers.dev"></label><div class="row"><button id="save">Save settings</button><button data-action="check">Check for updates</button><button data-action="update">Update only</button><button data-action="rollback">Roll back runtime</button></div><p class="muted">Rollback changes the runtime only. It never restores or deletes your saves. Friends should use the same build and protocol.</p></details></main>
 <footer>This is an experimental co-op build. Boss/miniboss sync stays off. <button id="quit">Close launcher</button></footer>
-<script>const token=new URLSearchParams(location.hash.slice(1)).get('token')||'';let populated=false;const $=x=>document.getElementById(x);async function api(path,body){const r=await fetch('/api/'+path,{method:body?'POST':'GET',headers:{'Authorization':'Bearer '+token,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});const d=await r.json();if(!r.ok)throw Error(d.error||'Request failed');return d}function error(e){$('message').textContent=e.message;$('message').className='error'}async function refresh(){try{const d=await api('status');$('version').textContent=d.active?d.active.id:'No runtime installed';$('protocol').textContent=d.active?'Protocol '+d.active.protocol:'Testing build';$('launcher').textContent='Launcher '+d.launcher_version;$('message').textContent=d.message;$('message').className=d.error?'error':'';$('progress').value=d.progress;document.querySelectorAll('[data-action]').forEach(b=>b.disabled=d.busy||d.running);const online=d.online||{};$('online-status').textContent=online.state==='error'?online.message:online.code?('Room '+online.code+' · '+(online.message||online.state)): (d.config.room_service?'Ready to create or join a room.':'Online service is not configured yet.');document.querySelectorAll('[data-online]').forEach(b=>b.disabled=d.busy||(b.dataset.online!=='leave'&&(d.running||!d.config.room_service)));if(!populated){for(const k of ['game_dir','data_dir','feed','setup_jobs','room_service'])$(k).value=d.config[k]||'';populated=true;if(!d.config.game_dir)$('settings').open=true}}catch(e){error(e)}}document.querySelectorAll('[data-action]').forEach(b=>b.onclick=async()=>{try{await api('config',Object.fromEntries(['game_dir','data_dir','feed','setup_jobs','room_service'].map(k=>[k,$(k).value])));await api('action',{action:b.dataset.action});setTimeout(refresh,100)}catch(e){error(e)}});$('save').onclick=async()=>{try{await api('config',Object.fromEntries(['game_dir','data_dir','feed','setup_jobs','room_service'].map(k=>[k,$(k).value])));$('message').textContent='Settings saved.'}catch(e){error(e)}};for(const [id,key]of[['browse-game','game_dir'],['browse-data','data_dir']])$(id).onclick=async()=>{try{const d=await api('browse',{});if(d.path){$(key).value=d.path;await api('config',{[key]:d.path})}}catch(e){error(e)}};document.querySelectorAll('[data-online]').forEach(b=>b.onclick=async()=>{try{if(b.dataset.online!=='leave')await api('config',Object.fromEntries(['game_dir','data_dir','feed','setup_jobs','room_service'].map(k=>[k,$(k).value])));await api('online',{action:b.dataset.online,code:$('room-code').value.trim().toUpperCase()});setTimeout(refresh,100)}catch(e){error(e)}});$('quit').onclick=async()=>{await api('quit',{});document.body.innerHTML='<h1>Launcher closed.</h1><p>You can close this tab.</p>'};refresh();setInterval(refresh,1200);</script></html>'''
+<script>const token=new URLSearchParams(location.hash.slice(1)).get('token')||'';let populated=false;const $=x=>document.getElementById(x);async function api(path,body){const r=await fetch('/api/'+path,{method:body?'POST':'GET',headers:{'Authorization':'Bearer '+token,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});const d=await r.json();if(!r.ok)throw Error(d.error||'Request failed');return d}function error(e){$('message').textContent=e.message;$('message').className='error'}async function refresh(){try{const d=await api('status');$('version').textContent=d.active?d.active.id:'No runtime installed';$('protocol').textContent=d.active?'Protocol '+d.active.protocol:'Testing build';$('launcher').textContent='Launcher '+d.launcher_version;$('message').textContent=d.message;$('message').className=d.error?'error':'';$('progress').value=d.progress;document.querySelectorAll('[data-action]').forEach(b=>b.disabled=d.busy||d.running);const online=d.online||{};$('online-status').textContent=online.state==='error'?online.message:online.code?('Room '+online.code+' · '+(online.message||online.state)): (d.config.room_service?'Ready to create or join a room.':'Online service is not configured yet.');document.querySelectorAll('[data-online]').forEach(b=>b.disabled=d.busy||(b.dataset.online!=='leave'&&(d.running||!d.config.room_service)));if(!populated){for(const k of ['game_dir','data_dir','feed','setup_jobs','room_service'])$(k).value=d.config[k]||'';populated=true;if(!d.config.game_dir)$('settings').open=true}}catch(e){error(e)}}document.querySelectorAll('[data-action]').forEach(b=>b.onclick=async()=>{try{await api('config',Object.fromEntries(['game_dir','data_dir','feed','setup_jobs','room_service'].map(k=>[k,$(k).value])));await api('action',{action:b.dataset.action});setTimeout(refresh,100)}catch(e){error(e)}});$('save').onclick=async()=>{try{await api('config',Object.fromEntries(['game_dir','data_dir','feed','setup_jobs','room_service'].map(k=>[k,$(k).value])));$('message').textContent='Settings saved.'}catch(e){error(e)}};for(const [id,key]of[['browse-game','game_dir'],['browse-data','data_dir']])$(id).onclick=async()=>{try{const d=await api('browse',{});if(d.path){$(key).value=d.path;await api('config',{[key]:d.path})}}catch(e){error(e)}};document.querySelectorAll('[data-online]').forEach(b=>b.onclick=async()=>{try{if(b.dataset.online!=='leave')await api('config',Object.fromEntries(['game_dir','data_dir','feed','setup_jobs','room_service'].map(k=>[k,$(k).value])));await api('online',{action:b.dataset.online,code:$('room-code').value.trim().toUpperCase()});setTimeout(refresh,100)}catch(e){error(e)}});const size=n=>n<1048576?(n/1024).toFixed(1)+' KB':(n/1048576).toFixed(2)+' MB';$('diagnostics').onclick=async()=>{const b=$('diagnostics'),out=$('diag-result');b.disabled=true;out.className='muted';out.textContent='Saving diagnostics…';try{const d=await api('diagnostics',{folder:$('diag-folder').value.trim()});out.className='';out.textContent='Saved '+d.path+' ('+size(d.size)+'). Attach this file to your bug report.'}catch(e){out.className='error';out.textContent=e.message}finally{b.disabled=false}};$('browse-diag').onclick=async()=>{try{const d=await api('browse',{});if(d.path)$('diag-folder').value=d.path}catch(e){error(e)}};$('quit').onclick=async()=>{await api('quit',{});document.body.innerHTML='<h1>Launcher closed.</h1><p>You can close this tab.</p>'};refresh();setInterval(refresh,1200);</script></html>'''
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--app-dir',type=Path,default=Path(__file__).resolve().parent);p.add_argument('--no-browser',action='store_true');p.add_argument('--port',type=int,default=0);p.add_argument('--cli',choices=['status','check','update','update-play','play','setup','rollback']);p.add_argument('--choose-folder',action='store_true');p.add_argument('--wait-game',action='store_true');args=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--app-dir',type=Path,default=Path(__file__).resolve().parent);p.add_argument('--no-browser',action='store_true');p.add_argument('--port',type=int,default=0);p.add_argument('--cli',choices=['status','check','update','update-play','play','setup','rollback']);p.add_argument('--choose-folder',action='store_true');p.add_argument('--wait-game',action='store_true');p.add_argument('--save-diagnostics',nargs='?',const='',metavar='FOLDER',help='write a redacted bug-report ZIP (default: Desktop or Downloads)');args=p.parse_args()
     if args.choose_folder:print(json.dumps({'path':choose_folder()}));return
     app=Launcher(args.app_dir)
+    if args.save_diagnostics is not None:print(json.dumps(app.save_diagnostics(args.save_diagnostics),indent=2));return
     if args.cli:
         if args.cli!='status':app.run(args.cli)
         if args.wait_game and app.game:app.game.wait()

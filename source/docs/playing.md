@@ -1,0 +1,232 @@
+# Playing Skyward Sword Together
+
+A short guide for first-time players. SST is a co-op prototype: each player runs their own copy of
+Skyward Sword HD with their own save, and the mod shares progress, rewards and enemies between up to
+four players. It has not been tested in a full playthrough or between separate PCs over the
+internet yet (see [Known limits](#known-limits-and-untested-areas)).
+
+<!-- Sources: docs/world-sync.md (intro: "Each player keeps their own save and game simulation";
+"not verified support for a complete four-player playthrough"); docs/hosting.md ("Each player keeps
+their own save"); COOP-REMAINING.md priority 1 ("A real two-PC internet session has not been run yet"). -->
+
+## Install and update
+
+1. Extract the whole `SST-Launcher-Windows.zip` once and open **SST Update and Play.exe**.
+   On Linux, extract `SST-Launcher-Linux.zip` and open `Start SST.sh` (needs Python 3).
+2. Under **Game folder & settings**, choose your prepared game folder and a **Save and settings
+   folder**. Game files are never downloaded or included. To keep older SST saves, choose the
+   existing SST folder that holds `skyrecomp.ini` and `save/`.
+3. Press **Update & Play**. The first run builds the game in the SST window, which takes a while.
+   Fewer compiler jobs use less memory.
+4. Later, **Update & Play** fetches the newest build. **Play installed build** works when the
+   update channel is offline. **Roll back runtime** returns to the previous build; it never
+   restores or deletes saves.
+
+Everyone must run the same build. A different build is refused with
+`Update the mod: protocol mismatch (you N, host M)`.
+
+In the game, set **Settings -> Video -> Frame rate -> 60 FPS** on every PC. 120 FPS is not
+validated for co-op.
+
+<!-- Sources: launcher/README.txt ("Players" section: ZIP names, Python 3 on Linux, game files never
+included, existing folder with skyrecomp.ini and save/, compiler jobs, rollback never alters saves,
+"Play installed build is available when the channel is offline", 60 FPS);
+launcher/build_bundle.py (SST-Launcher-Windows.zip, SST-Launcher-Linux.zip, "SST Update and Play.exe",
+"Start SST.sh"); launcher/sst_launcher.py line ~683-689 (button labels "Update & Play",
+"Play installed build", "Game folder & settings", "Save and settings folder", "Roll back runtime",
+text "Rollback changes the runtime only. It never restores or deletes your saves.");
+client/src/sst_host.c:399 (protocol mismatch text); docs/hosting.md (60 FPS, 120 FPS not validated). -->
+
+## Ways to play together
+
+Close the game before starting a session from the launcher.
+
+**Room code (easiest).** The host clicks **Host & Play** and shares the six-character code (for
+example `K7QM3X`). Friends type it and click **Join & Play**. No router setup is needed. Keep the
+launcher running while you play. A room ends when the host leaves or after 6 hours; then the host
+makes a new one. **Leave room** ends the online connection; the game can continue offline.
+
+**Direct host or join (in game).** Open **ESC -> Multiplayer**. Everyone enters a name; Room and
+Team must match the host exactly (case-sensitive; a blank Room is the same as `public`).
+The host presses **Host game** (default port 7623). Friends type the host's address, such as
+`192.168.1.50:7623`, and press **Join game**. On a LAN use the host's LAN address; over the
+internet the host must forward ports or use a VPN such as Tailscale.
+
+**Relay.** A standalone relay (`node server/relay.js`) can run on any reachable PC. Everyone uses
+**Join game** with the relay's address. It is mainly for development and compatibility.
+
+After connecting, load your own saves and go to the same area to see each other. If the host
+disconnects, the session ends; guests can reconnect while the host is still running.
+
+<!-- Sources: docs/hosting.md sections "Launcher room codes" (Host & Play, Join & Play, six-character
+code, no router setup, 6 hours), main steps 1-5 (name, Room/Team match, blank Room = public, Host game,
+port 7623, example address, LAN/VPN/forwarding, load your own saves), "Disconnecting the host ends the
+session", "Optional standalone relay"; launcher/README.txt (close the game first, leave the launcher
+running, Leave room ends that online connection while the game can continue offline);
+engine/runtime/ui/multiplayer_tab.mm:69-90 (field and button labels; restored from engine-patches). -->
+
+## Ports to forward (direct host or relay only)
+
+- **TCP 7623: required.** Joining, progress, rewards and damage use TCP.
+- **UDP 7623: optional.** It only makes movement smoother. If UDP is blocked, movement falls back
+  to TCP automatically.
+
+Room codes need no forwarding. The mod does not open router ports for you. See
+[hosting.md](hosting.md) for the full checklist, the network checker and what each error means.
+
+<!-- Sources: docs/hosting.md "First internet session checklist" ("TCP 7623 is required", "UDP 7623 is
+optional and only smooths movement"), main section ("falls back to TCP", "Story progress, rewards,
+damage and recovery always use TCP", "does not open router ports automatically"), "Launcher room codes"
+("No router setup is needed"). -->
+
+## Up to four players
+
+A session holds four players at most (the host plus three guests). A fifth player sees
+`Session full (4 players)` and keeps retrying until a slot frees. In the launcher, a full room says
+`This room is full (the host plus 3 guests).`
+
+<!-- Sources: docs/hosting.md (intro "up to three friends", "Session full (4 players)" row, launcher
+table "This room is full (the host plus 3 guests)."); client/src/sst_host.c:433 ("Session full (4
+players)"); client/src/sst_host.h:11 (SST_COOP_PLAYERS 4); COOP-REMAINING.md priority 7c (host, relay
+and room worker all cap at 4). -->
+
+## What is shared and what stays yours
+
+Each player keeps their own save. The mod copies certain things between games; everything else
+stays local. Each kind of sharing can be switched off in **ESC -> Multiplayer**.
+
+| Thing | What happens |
+| --- | --- |
+| Story progress | 356 reviewed story flags are shared. 37 flags tied to rewards travel only with that reward, so each player still gets their own. 11 are never shared: Pumm/Kina quest steps (292, 294, 296, 368, 688), the free diving-game try (399), the Thunder Dragon heart piece (511), Mallara's 20 rupees (581), and menu settings or counters (840, 846, 1087). Boss completion is never shared. |
+| Joining late | A fresh save joining a further-along team receives every shared story flag at once, when it is safe to apply them. Use saves from the same campaign. |
+| Chests and rewards | Supported rewards reach everyone: heart pieces, small keys, dungeon maps, boss keys, most tools and traversal items, medals, pouch upgrades, Gratitude Crystals and NPC crystal rewards. A chest never pays twice. Dungeon items arrive when you enter that dungeon. Rupees and materials from chests stay with the player who opened it; teammates only see it as opened. Boss heart containers and unsupported chests stay personal. |
+| Pickups | Supported items lying in the world (rupees, hearts, arrows, bombs, materials and similar) go only to the player who picks them up and disappear for teammates. Dropped items are still being added. |
+| Pots and barrels | Small pots are shared: teammates see you pick up, carry, put down, throw and break them. If two players grab the same pot, the host gives it to one and the other puts it down. Barrels use the same path and were checked once live; big pots are not verified yet. Quest barrels stay local. |
+| Enemies | Regular enemies share damage and defeats. In each area one player drives enemy movement and the others follow; this passes to someone else when that player leaves. Bosses, minibosses and Silent Realm trials stay separate: each player does their own. |
+| Your death | Your death and Continue screen happen in your own game. A pot you were carrying is put down for teammates. You can't catch up to a teammate who is currently defeated. |
+| Songs and sword | Learned songs are shared. Sword progress keeps your strongest earned tier. Story cutscenes for them stay local. If your sword model looks old, reload the area. |
+| Shop | Beedle's Life Medal, heart piece and Bug Medal, pouch upgrades, extra wallets, and the first shield and spare-ammo pouch of each type are shared once. Everyone keeps their own rupees. Other purchases stay personal. Shared shop rewards arrive after you leave the shop or Bazaar. |
+| Looks | Remote players currently appear with your own outfit and equipment. |
+
+Rewards wait while a menu, map, dialogue or cutscene is open, or while you are in a boss fight or
+Silent Realm. The Multiplayer tab shows what is waiting. If something looks stuck, use
+**Resync and reload area**, or **Sync and catch up** next to a teammate to load their area.
+
+<!-- Sources: docs/story-sync-policy.tsv (356 shared, 37 reserved-reward, 11 local rows; local IDs and
+reasons); docs/world-sync.md "Shared state" table, "Late joiner story application" (fresh save receives
+every shared story ID; applied when safe), "Later-game story policy audit" (local table), boss section
+("Each player completes their own bosses"), "Recovery controls"; docs/hosting.md ("Use matching builds
+and saves from the same campaign", "remote Links use the local character's outfit/equipment");
+docs/protocol.md "CHEST rewards", "Collected pickups (items59)" (collector-only, 42 item IDs),
+"Object lifecycle and arbitration (0x36)"; engine-patches/0005-Keep-resource-rewards-with-their-native-collector.patch
+and engine/runtime/hle/sst_world.c:1430 (rupee/material chest receipts marked without paying peers);
+client/src/sst_chest.c:5 (collector-only items); engine/runtime/ui/multiplayer_tab.mm:96-192 (toggle
+labels, reward/shop/sword/song texts, "Currency and ordinary treasures stay with the collector",
+"Boss heart containers stay personal", "Dropped items ... still being added", "Sync and catch up");
+COOP-REMAINING.md priorities 2 (death while carrying sends DROP; native death and continue prompt),
+3 (sticky enemy owner; boss/miniboss per-player), 4 (pots live, contested pickup, big pot/barrel fix,
+quest barrels excluded), 7a (catalogued vs uncatalogued chests); docs/world-sync.md "Recovery
+controls" (catch-up rejects defeated players); docs/beedle-purchases.md (recipients keep rupees,
+wait until leaving the shop). -->
+
+## In-game notices
+
+Short messages appear on screen for about 4 seconds during gameplay (not while a menu is open).
+You can turn them off with **Show connection notices** in **ESC -> Multiplayer**.
+
+| Notice | Meaning |
+| --- | --- |
+| `NAME joined the session.` / `NAME left the session.` | A teammate arrived or left. |
+| `Co-op link lost: REASON. Reconnecting...` | Your connection dropped; the game is retrying on its own. |
+| `Co-op link lost: REASON.` | Your connection dropped and automatic reconnect is off. Rejoin from the Multiplayer tab. |
+| `Co-op link restored.` | You are back in the session after a drop. |
+| `Co-op reconnect stopped: REASON.` | Reconnecting gave up, for example because the host refused you. |
+| `Co-op join failed: REASON. HINT Retrying...` | Your first join didn't work yet and is retrying. The hint suggests a fix, such as `Check the address and the host's TCP port forward.` |
+| `Co-op join rejected: REASON.` | The host refused you for good, for example a wrong Room or Team, or a different build. |
+| `Co-op connected.` | You got in after an earlier failed attempt. |
+| `Co-op movement uses TCP: the host never answered UDP. Host: allow and forward UDP on the game port.` | You are playing fine, but movement may be less smooth. The host can forward UDP 7623. |
+
+A normal first join and a deliberate Disconnect show no notice. These notices are new and have not
+yet been seen in a live session.
+
+<!-- Sources: client/src/sst_notice.c (all notice texts and hints: "%s joined the session.",
+"%s left the session.", "Co-op link lost: %s. Reconnecting...", "Co-op link lost: %s.",
+"Co-op link restored.", "Co-op reconnect stopped%s%s.", "Co-op join failed: %.110s. %sRetrying...",
+"Co-op join %s: %.150s." with "rejected"/"failed", "Co-op connected.", the UDP text; intentional
+Disconnect is silent); client/src/sst_notice.h (SST_NOTICE_SHOW_MS 4000; roster notices only in game);
+engine/runtime/ui/multiplayer_tab.mm:98 ("Show connection notices"; added by
+engine-patches/0091-In-game-co-op-notices-link-lost-reconnecting-restore.patch);
+docs/hosting.md failure table (Room/Team and protocol mismatch are final); COOP-REMAINING.md priority 6
+("not yet seen live"). -->
+
+## Save safety
+
+- **Automatic backup.** Before the first shared progress is written into your save in a game
+  session, SST copies your save folder to
+  `<Save and settings folder>/sst-backups/save_0/YYYYmmdd-HHMMSS/`. If the backup fails, sharing
+  waits and retries; your save is not touched.
+- **The pre-co-op copy is kept forever.** The newest 20 backups are kept, plus the oldest one, which
+  is your save from before your first co-op session.
+- **Launcher rollback never changes saves.**
+
+To restore by hand:
+
+1. Close the game.
+2. Copy your current `<Save and settings folder>/save/save_0/` folder somewhere safe first, so you
+   can undo the restore.
+3. Copy the save files from the backup folder you want into `save/save_0/`. Skip
+   `unsaved-world.bin`; it is a diagnostic memory capture, not a save.
+4. Note that rejoining a session will share the team's progress into the restored save again.
+   Progress also carries into a different save file loaded while connected.
+
+<!-- Sources: docs/world-sync.md "Recovery controls" (backup path, atomic .partial-* staging, newest
+twenty plus oldest, failed backup blocks and retries, restore by copying regular save files into
+save/save_0/, unsaved-world.bin is a memory capture); client/src/sst_backup.h (retention, baseline
+never pruned); engine/runtime/hle/sst_world.c:190-209 (relative "sst-backups/save_0", keep 20,
+"Sync waiting: save backup failed"); engine/runtime/paths.c:88-118 (chdir to data root, honours
+LARECOMP_DATA_ROOT); launcher/sst_launcher.py:484 (sets LARECOMP_DATA_ROOT to the Save and settings
+folder); engine/runtime/services/fs.c:21 (save dir "save"); launcher/sst_launcher.py:689 (rollback text);
+docs/world-sync.md "Late join/recovery" (host replays admitted progress); COOP-REMAINING.md 7a ("team
+progress still carries into a different save file loaded while connected"). Step 2 is a precaution,
+not repo behaviour. -->
+
+## Known limits and untested areas
+
+All live testing so far used two game clients on one PC, including through a relay with simulated
+lag. Not yet tested live:
+
+- A real session between two PCs over the internet.
+- A real 3 or 4 player session.
+- Cutscenes and death transitions with a teammate; changing rooms or dying while carrying a pot.
+- Long quest and save sequences across players, and a full playthrough.
+- Uncatalogued chests: a teammate's opened chest now pays you when you visit that area, not at once.
+- Switches flipped while disconnected being sent on reconnect.
+
+Also:
+
+- Story flags 292, 294, 296, 399 and 581 stay unshared until they are checked live.
+- Each Windows client used about 3.9 GB of memory in testing; PCs with less than 20 GiB RAM use a
+  lighter mode that has not been measured live.
+- Windows Smart App Control can block unsigned SST builds.
+- The connection is not encrypted and has no accounts. Room names are not passwords.
+
+<!-- Sources: COOP-REMAINING.md header ("two full clients on one PC", relay with netem 80±20 ms, "A real
+two-PC internet session has not been run yet"), priorities 2 (cutscenes and death transitions not live
+tested), 5 (room and event changes while carrying not live tested), 6 (relay blackout tests on one PC),
+7 (campaign progress untested live; flags 292/294/296/399/581 open; offline scene catch-up needs a live
+check), 7a (uncatalogued chest behaviour change), 7b (~3.9 GB, 20 GiB threshold, not measured live),
+7c (3-4 player session needs live), 10 (Smart App Control); docs/hosting.md ("Neither transport
+currently provides encryption or account authentication. Room names separate groups; they are not
+passwords."). -->
+
+## Reporting a bug
+
+1. Right after the problem, use **Save diagnostics** in the launcher.
+2. Write down what you were doing, which area you were in, and the exact text of any notice or
+   Multiplayer tab message.
+3. Ask your teammates to do the same, and send everything to whoever runs your group's builds.
+
+See [hosting.md](hosting.md) for more on collecting logs.
+
+<!-- Sources: "Save diagnostics" is being added to the launcher in parallel (named only here);
+docs/hosting.md log collection section (screenshots of the Multiplayer tab, both players). -->

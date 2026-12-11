@@ -68,13 +68,23 @@ naming the likely typo. A full relay answers `Session full (relay has no free pl
 
 Collecting logs to send back (both players, right after the problem):
 
-1. A screenshot of **ESC -> Multiplayer** showing the status line, its message and the hint.
-2. **ESC -> Developer**: a screenshot of the connection section and recent events (for example
+1. In the launcher, click **Save diagnostics** (under **Report a problem**) and send the ZIP it
+   names. It goes to your Desktop, or Downloads, unless you choose a folder. The launcher shows
+   its path and size. It holds the latest game logs (`game-launch.log`, `skyrecomp.log`), the launcher
+   log and status, the installed manifest, version and protocol, and the OS, RAM and GPU name.
+   Home folders become `~`. Emails, room codes and session tokens are removed, and IP addresses keep
+   only their last octet. Saves, `sst-backups`, game files (romfs/exefs) and `skygame*` are never
+   included. The launcher checks the ZIP with the package guard and refuses to write it if anything
+   is blocked. Nothing is uploaded. Save it before relaunching the game, because `skyrecomp.log`
+   starts over on each launch. On Linux, `python3 sst_launcher.py --save-diagnostics` in the
+   launcher folder does the same from a terminal.
+2. A screenshot of **ESC -> Multiplayer** showing the status line, its message and the hint.
+3. **ESC -> Developer**: a screenshot of the connection section and recent events (for example
    `movement transport: UDP blocked (6 probes unanswered); using TCP`), then **Copy diagnostics**
-   pasted into a text file. That copy holds the phase and failure IDs, attempt counts and UDP
-   counters, but omits addresses, error text and event text, so the screenshots matter too.
-3. `skyrecomp.log`: on Windows it is next to the game executable, on Linux in the data folder.
-   Copy it before relaunching. Setting `SST_TRACE=1` before launch adds transport changes such as
+   pasted into a text file. Network diagnostics are not stored on disk, so they are not in the ZIP.
+   That copy holds the phase and failure IDs, attempt counts and UDP counters, but omits addresses,
+   error text and event text, so the screenshots matter too.
+   Setting `SST_TRACE=1` before launch adds transport changes to the game log, such as
    `[sst] UDP blocked: no reply to 6 probes; movement uses TCP`, plus other trace lines.
 4. The full output of `sst-network-check` and, if used, `relay.js --selftest` or the relay console.
 

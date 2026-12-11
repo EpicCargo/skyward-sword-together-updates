@@ -66,6 +66,9 @@ def linux_release(binary:Path,out:Path,rid:str,project:Path):
     if any(path.is_symlink() or not path.is_file() for path in online.values()):
         raise UpdateError('The Linux online helper and all three companion modules are required regular files.')
     mapping={'skyrecomp':binary,**online}
+    # Checksum-verified copy for the launcher's Save diagnostics guard.
+    guard=project/'scripts/package_guard.py'
+    if guard.is_file() and not guard.is_symlink():mapping['online/package_guard.py']=guard
     font=project/'engine/fonts/Baloo2-SemiBold.ttf'
     if font.exists():mapping[font.name]=font
     for n in ['cpu.h','simd.h','simd_fp.h','gamelib.h']:mapping['gamelib-src/'+n]=project/'engine/runtime'/n

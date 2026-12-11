@@ -1,0 +1,154 @@
+"""Save diagnostics: redaction, exclusions, the package guard and missing logs, on synthetic installs."""
+import json,os,sys,tempfile,unittest,urllib.request,threading,zipfile
+from pathlib import Path
+from unittest import mock
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+import sst_launcher as m
+
+# Personal strings are assembled at runtime so this source file itself passes the package guard.
+USER='zelda'+'fan'
+POSIX_HOME='/'.join(['','home',USER,'games'])
+WIN_HOME='\\'.join(['C:','Users','Hylia Knight','AppData','Local'])
+EMAIL='hylia.knight'+'@'+'skyloft-mail.net'
+ROOM='K7QM2P'          # seen only in context ("Room ...", /r/.../)
+LIVE_ROOM='W9XRT4'     # the launcher's current online room
+TOKEN='tok'+'X9f2kLmQ0aZ7'
+HOST_TOKEN='ht'+'Q8wE1rT5yU3i'
+BEARER='br'+'N4mB6vC8xZ2a'
+LEASE='sst-'+'0123456789abcdef'*2+'.lease'
+
+class DiagnosticsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);base=Path(self.tmp.name)
+        self.home=base/'home-folder';self.home.mkdir()
+        patch=mock.patch.dict(os.environ,{'HOME':str(self.home),'USERPROFILE':str(self.home)});patch.start();self.addCleanup(patch.stop)
+        self.out=base/'out';self.out.mkdir()
+        self.app=m.Launcher(base/'app',target_platform='linux-x86_64');self.app.running_processes=lambda:False
+        self.data=self.home/'sst-data';self.data.mkdir();self.app.config['data_dir']=str(self.data)
+
+    def install(self):
+        """A synthetic installed runtime plus a data folder full of things that must never ship."""
+        runtime=self.app.root/'versions/v1';(runtime/'online').mkdir(parents=True)
+        (runtime/'skyrecomp').write_bytes(b'#!/bin/sh\n');(runtime/'online/sst_online.py').write_text('SST_PROTO = 47\n')
+        manifest={'schema':1,'app':m.APP_ID,'release_id':'v1','platform':'linux-x86_64','entrypoint':'skyrecomp',
+                  'files':{'skyrecomp':{'sha256':m.digest(runtime/'skyrecomp'),'size':10}}}
+        m.atomic_json(runtime/'installed-manifest.json',manifest)
+        state={'active':{'id':'v1','sequence':1,'protocol':47,'entrypoint':'skyrecomp'},'previous':None}
+        m.atomic_json(self.app.root/'launcher-state.json',state);self.app.state=state
+        (runtime/'skyrecomp.log').write_text('runtime log line\nconnect 198.51.100.23:7623 ok\n')
+        (runtime/'skygame-build.log').write_text('SKYGAME BUILD LOG MUST NOT SHIP\n')
+        (self.data/'skyrecomp.log').write_text(f'data folder log\nsave folder {self.data}/save\n')
+        (self.data/'skyrecomp.ini').write_text('sst_name = private\n')
+        (self.data/'save').mkdir();(self.data/'save/wiiking2.sav').write_bytes(b'PERSONAL SAVE BYTES')
+        (self.data/'save/save.log').write_text('SAVE FOLDER LOG MUST NOT SHIP\n')
+        (self.data/'sst-backups').mkdir();(self.data/'sst-backups/backup.log').write_text('BACKUP LOG MUST NOT SHIP\n')
+        (self.data/'romfs.bin').write_bytes(b'IVFC game data');(self.data/'exefs').mkdir();(self.data/'exefs/main').write_bytes(b'NSO0')
+        (self.data/'skygame.so').write_bytes(b'game library')
+        return runtime
+
+    def personal_log(self):
+        lines=[f'game dir {POSIX_HOME}/SSHD',f'json path "{WIN_HOME}\\\\sst".replace',f'win path {WIN_HOME}\\skyrecomp.log',
+               f'contact {EMAIL}',f'Room {ROOM} joined',f'GET /r/{ROOM}/join',f'SST_SESSION_ROOM={LIVE_ROOM}',f'room code is {LIVE_ROOM}.',
+               f'url http://127.0.0.1:5000/#token={TOKEN}',f'{{"host_token": "{HOST_TOKEN}"}}',f'Authorization: Bearer {BEARER}',
+               f'lease {self.home}/app/online-sessions/{LEASE}','host 203.0.113.77:7623 ipv6 [2001:db8::1234]:7623 loopback 127.0.0.1:7623',
+               'kept: 12:34:56.789 UPDATE VULKAN STATUS kernel 6.1.2.3-generic']
+        (self.app.root/'game-launch.log').write_text('\n'.join(lines)+'\n')
+
+    def members(self,path):
+        with zipfile.ZipFile(path) as z:return {n.split('/',1)[1]:z.read(n).decode('utf-8') for n in z.namelist()}
+
+    def save(self,**kwargs):
+        online=mock.Mock(code=LIVE_ROOM);online.snapshot.return_value={'state':'online','code':LIVE_ROOM,'role':'guest','message':'Connected'}
+        self.app.online=online
+        return self.app.save_diagnostics(str(self.out),**kwargs)
+
+    def test_contents_and_redaction(self):
+        self.install();self.personal_log()
+        result=self.save(known_secrets=[TOKEN])
+        path=Path(result['path']);self.assertEqual(path.parent,self.out);self.assertEqual(path.stat().st_size,result['size'])
+        files=self.members(path);everything='\n'.join(files.values())
+        for name in ['summary.txt','version.json','system.json','launcher/status.json','launcher/launcher.log.txt',
+                     'runtime/installed-manifest.json','logs/launcher-root/game-launch.log.txt','logs/runtime/skyrecomp.log.txt','logs/data/skyrecomp.log.txt']:
+            self.assertIn(name,files)
+        version=json.loads(files['version.json'])
+        self.assertEqual((version['protocol'],version['runtime_online_protocol'],version['runtime']['id'],version['launcher_version']),(47,47,'v1',m.LAUNCHER_VERSION))
+        self.assertIn('ram_gb',json.loads(files['system.json']))
+        for secret in [USER,'Hylia Knight',EMAIL,ROOM,LIVE_ROOM,TOKEN,HOST_TOKEN,BEARER,LEASE,str(self.home),'203.0.113','2001:db8','198.51.100']:
+            self.assertNotIn(secret,everything,secret)
+        log=files['logs/launcher-root/game-launch.log.txt']
+        for expected in ['game dir ~/games/SSHD','win path ~\\AppData\\Local\\skyrecomp.log','contact <email>','Room <room> joined','/r/<room>/join',
+                         'SST_SESSION_ROOM=<room>','#token=<token>','"host_token": "<token>"','Bearer <token>','sst-<lease>.lease',
+                         'host x.x.x.77:7623','[x:…:1234]:7623','loopback 127.0.0.1:7623','12:34:56.789 UPDATE VULKAN STATUS kernel 6.1.2.3-generic']:
+            self.assertIn(expected,log)
+        self.assertIn('x.x.x.23:7623',files['logs/runtime/skyrecomp.log.txt'])
+        self.assertIn('save folder ~/sst-data/save',files['logs/data/skyrecomp.log.txt'])
+        status=json.loads(files['launcher/status.json']);self.assertEqual(status['config']['data_dir'],'~/sst-data');self.assertEqual(status['online']['code'],'<room>')
+
+    def test_saves_backups_game_files_and_skygame_never_included(self):
+        self.install();result=self.save();raw=Path(result['path']).read_bytes()
+        with zipfile.ZipFile(result['path']) as z:names=z.namelist();text=b''.join(z.read(n) for n in names)
+        for name in names:
+            self.assertIsNone(m.load_package_guard(self.app.guard_candidates()).name_reason(name),name)
+            self.assertFalse(any(part in name.lower() for part in ['/save/','sst-backups','romfs','exefs','skygame','skyrecomp.ini','.sav']),name)
+        for marker in [b'PERSONAL SAVE BYTES',b'SAVE FOLDER LOG',b'BACKUP LOG',b'SKYGAME BUILD LOG',b'IVFC',b'sst_name']:
+            self.assertNotIn(marker,text);self.assertNotIn(marker,raw)
+        for name in ['save/x.log','sst-backups/a.log','romfs.bin','exefs/main','skygame.dll','skygame-build.log','wiiking2.sav','skyrecomp.ini']:
+            self.assertTrue(m.diagnostics_excluded(name),name)
+        self.assertFalse(m.diagnostics_excluded('skyrecomp.log'))
+
+    def test_guard_blocks_unredacted_report_and_writes_nothing(self):
+        self.install();self.personal_log()
+        with mock.patch.object(m,'Redactor',lambda *a,**k:(lambda text:text)):
+            with self.assertRaisesRegex(m.UpdateError,'safety check blocked'):self.save()
+        self.assertEqual(list(self.out.iterdir()),[])
+
+    def test_guard_blocks_excluded_member_injected_after_build(self):
+        import io
+        self.install();buffer=io.BytesIO()
+        with zipfile.ZipFile(buffer,'w') as z:z.writestr('SST-diagnostics/save/wiiking2.sav',b'save')
+        with mock.patch.object(m.Launcher,'build_diagnostics',lambda self,known_secrets=():(buffer.getvalue(),['save/wiiking2.sav'])):
+            with self.assertRaisesRegex(m.UpdateError,'safety check blocked'):self.save()
+        self.assertEqual(list(self.out.iterdir()),[])
+
+    def test_missing_guard_fails_closed(self):
+        self.install()
+        with mock.patch.object(m.Launcher,'guard_candidates',lambda self:[Path(self.root)/'missing/package_guard.py']):
+            with self.assertRaisesRegex(m.UpdateError,'package_guard'):self.save()
+        self.assertEqual(list(self.out.iterdir()),[])
+
+    def test_verified_runtime_guard_preferred_and_changed_copy_ignored(self):
+        runtime=self.install();guard=Path(__file__).resolve().parents[2]/'scripts/package_guard.py'
+        copy=runtime/'online/package_guard.py';copy.write_bytes(guard.read_bytes())
+        manifest=json.loads((runtime/'installed-manifest.json').read_text())
+        manifest['files']['online/package_guard.py']={'sha256':m.digest(copy),'size':copy.stat().st_size};m.atomic_json(runtime/'installed-manifest.json',manifest)
+        self.assertEqual(self.app.guard_candidates()[0],copy)
+        copy.write_text('Scanner=name_reason=lambda *a:None\n')
+        self.assertNotEqual(self.app.guard_candidates()[0],copy)
+
+    def test_missing_logs_and_no_runtime_still_saves(self):
+        result=self.app.save_diagnostics(str(self.out));files=self.members(result['path'])
+        self.assertFalse([n for n in files if n.startswith('logs/')])
+        self.assertIn('no runtime installed',files['summary.txt']);self.assertIn('no logs found',files['summary.txt'])
+        self.assertIsNone(json.loads(files['version.json'])['protocol'])
+
+    def test_default_folder_and_unique_names(self):
+        (self.home/'Downloads').mkdir();self.assertEqual(self.app.diagnostics_folder(),self.home/'Downloads')
+        (self.home/'Desktop').mkdir();self.assertEqual(self.app.diagnostics_folder(),self.home/'Desktop')
+        with self.assertRaises(m.UpdateError):self.app.diagnostics_folder(str(self.home/'nope'))
+        first=self.app.save_diagnostics();second=self.app.save_diagnostics()
+        self.assertNotEqual(first['path'],second['path']);self.assertEqual(len(list((self.home/'Desktop').glob('SST-diagnostics-*.zip'))),2)
+        self.assertFalse(list((self.home/'Desktop').glob('.SST-diagnostics-*')))
+
+    def test_http_endpoint_returns_path_and_size_and_redacts_server_token(self):
+        self.install();server=m.Server(('127.0.0.1',0),self.app);t=threading.Thread(target=server.serve_forever,daemon=True);t.start()
+        try:
+            (self.app.root/'game-launch.log').write_text(f'opened #token={server.token}\nraw {server.token}\n')
+            req=urllib.request.Request(f'http://127.0.0.1:{server.server_port}/api/diagnostics',data=json.dumps({'folder':str(self.out)}).encode(),
+                                       headers={'Authorization':'Bearer '+server.token,'Content-Type':'application/json'})
+            with urllib.request.urlopen(req) as response:result=json.load(response)
+        finally:server.shutdown();server.server_close()
+        self.assertEqual(Path(result['path']).stat().st_size,result['size'])
+        log=self.members(result['path'])['logs/launcher-root/game-launch.log.txt']
+        self.assertNotIn(server.token,log);self.assertIn('raw <token>',log)
+
+if __name__=='__main__':unittest.main()

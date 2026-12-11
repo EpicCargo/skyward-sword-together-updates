@@ -1,6 +1,10 @@
 # SST source snapshot
 
+New to the mod? Start with [playing together](docs/playing.md): install, joining, what is shared, save backups and reporting bugs.
+
 Patch48 adds Vulkan sampling for the observed fragment-stage 2D texture handles. Synthetic GPU readback and compiler regressions pass; native co-op gameplay acceptance remains pending. Metal bindless sampling remains unsupported. See [the test scope and reproduction](docs/bindless-texture-test.md).
+
+**Current branch (2026-12-11):** protocol 47, engine patches 0001–0103; see [COOP-REMAINING.md](COOP-REMAINING.md) for status and [docs/playing.md](docs/playing.md) for players. The paragraphs below describe earlier snapshots.
 
 This snapshot contains the capacity8 client, relay and launcher sources, the gameplay9 travel UI fixes, and additional native prop-binding fixes. Patch29 passed CPU checks, an isolated Windows runtime cross-build and one native Windows game with three scalar peers and an independent pot census. Protocol **46**, Launcher **5**, SkyRecomp **2.0.2**.
 
