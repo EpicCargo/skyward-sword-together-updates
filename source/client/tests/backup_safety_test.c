@@ -11,6 +11,7 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <utime.h>
 #include <unistd.h>
 
 static int failures;
@@ -89,14 +90,22 @@ static void test_interrupted_backup_is_never_complete(void) {
     snprintf(stale, sizeof stale, "%s/.partial-20200101-000000-99999", backups);
     CHECK(!mkdir(stale, 0755));
     snprintf(p, sizeof p, "%s/wiiking2.sav", stale); put(p, "SLO", 3);
+    struct utimbuf old_times = {time(NULL) - 3600, time(NULL) - 3600};
+    CHECK(!utime(stale, &old_times)); // crashed an hour ago
+    // A fresh staging folder of another live instance (host and guest on one PC) is not ours.
+    char live[1200];
+    snprintf(live, sizeof live, "%s/.partial-20200101-000001-99998", backups);
+    CHECK(!mkdir(live, 0755));
     int complete, staging;
     count(backups, &complete, &staging);
-    CHECK(staging == 1);
+    CHECK(staging == 2);
     int before = complete;
     CHECK(sst_backup_saves(saves, backups, 0, out, sizeof out, why, sizeof why));
     count(backups, &complete, &staging);
-    CHECK(staging == 0 && complete == before + 1); // stale partial removed, never counted
+    CHECK(staging == 1 && complete == before + 1); // stale partial removed, never counted
     CHECK(!exists(stale));
+    CHECK(exists(live));                           // another instance's copy in progress survives
+    rmdir(live);
 }
 
 static void test_disk_full_keeps_existing_backups(void) {

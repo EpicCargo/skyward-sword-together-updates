@@ -135,6 +135,18 @@ static bool backup_name(const char *s) {
 static int cmp_str(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
 // Stale staging folders are interrupted backups (crash, power loss, full disk). Never complete.
+// Another game instance sharing this backup root (host and guest on one PC) may be mid-copy:
+// only our own leftovers, or ones untouched for 10 minutes, are interrupted backups.
+static bool stale_staging(const char *root, const char *name) {
+    char own[32], p[PATH_CAP];
+    snprintf(own, sizeof own, "-%lu", sst_pid());
+    size_t n = strlen(name), o = strlen(own);
+    if (n > o && !strcmp(name + n - o, own)) return true;
+    struct stat st;
+    if (!join(p, sizeof p, root, name) || stat(p, &st)) return false;
+    return time(NULL) - st.st_mtime > 600;
+}
+
 static void remove_staging(const char *root) {
     DIR *d = opendir(root);
     if (!d) return;
@@ -142,7 +154,7 @@ static void remove_staging(const char *root) {
     char p[PATH_CAP];
     char *names[64]; int n = 0;
     while ((e = readdir(d)) && n < 64)
-        if (!strncmp(e->d_name, STAGING_PREFIX, strlen(STAGING_PREFIX))) names[n++] = strdup(e->d_name);
+        if (!strncmp(e->d_name, STAGING_PREFIX, strlen(STAGING_PREFIX)) && stale_staging(root, e->d_name)) names[n++] = strdup(e->d_name);
     closedir(d);
     for (int i = 0; i < n; i++) {
         if (names[i] && join(p, sizeof p, root, names[i])) remove_tree(p);
