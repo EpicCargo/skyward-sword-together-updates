@@ -51,6 +51,12 @@ size_t sst_pickup_encode(const SstPickup *pickup, uint8_t *out, size_t capacity)
 bool sst_pickup_decode(const uint8_t *data, size_t size, SstPickup *out);
 size_t sst_pickup_commit_encode(const SstPickupCommit *commit, uint8_t *out, size_t capacity);
 bool sst_pickup_commit_decode(const uint8_t *data, size_t size, SstPickupCommit *out);
+// Host -> requester only (direction 3): the host will never record this exact request (its area
+// already holds SST_PICKUPS_PER_AREA receipts, the receipt or area table is full, or the key holds a
+// conflicting reward). The body is the request itself, so the claimer matches key and sequence and
+// stops retrying; its native collection already happened and is kept. Older clients ignore it.
+size_t sst_pickup_refusal_encode(const SstPickup *request, uint8_t *out, size_t capacity);
+bool sst_pickup_refusal_decode(const uint8_t *data, size_t size, SstPickup *out);
 
 typedef struct { bool used; SstScene scene; uint32_t epoch; unsigned count; } SstPickupArea;
 typedef struct { bool used; uint16_t area; SstPickupCommit commit; } SstPickupHostRecord;
@@ -112,6 +118,35 @@ SstPickupDecision sst_pickup_accept(SstPickupState *state, const SstPickupCommit
 // After caller records/processes consumption. Failure leaves NEW pending for a safe frame.
 bool sst_pickup_applied(SstPickupState *state, const SstPickupCommit *commit);
 void sst_pickup_pending(const SstPickupState *state, SstPickupFn fn, void *user);
+// The host refused (or never answered) this exact local claim: drop its uncommitted local proof so a
+// refused area cannot pin client records. A committed or different-sequence record is kept.
+bool sst_pickup_forget_local(SstPickupState *state, uint16_t mine, const SstPickup *request);
+
+// Outgoing claim queue of the native bridge: one ordered claim in flight per area, resent every
+// SST_PICKUP_RETRY_MS until its receipt arrives (normal-pose publication may lag a native item-get
+// event). A claim the host refuses, or that gets no receipt after SST_PICKUP_CLAIM_ATTEMPTS sends,
+// is retired, so it can never block later claims in that area. Pickups are collector-only: the
+// native collection and its inventory gain already happened and never depend on the claim.
+#define SST_PICKUP_RETRY_MS 250
+#define SST_PICKUP_CLAIM_ATTEMPTS 20 // ~5 s of sendable time
+typedef struct {
+    SstPickup request;
+    uint64_t sent_ms;
+    uint32_t generation;
+    unsigned attempts;
+    bool queued;
+} SstPickupOutgoing;
+// Index of the claim to send now, or -1 (none queued here, or the oldest is still in flight).
+// Retires exhausted claims on the way; *abandoned (optional) counts them.
+int sst_pickup_outgoing_next(SstPickupOutgoing *queue, size_t count, const SstScene *area,
+                             uint32_t generation, uint64_t now, unsigned *abandoned);
+void sst_pickup_outgoing_sent(SstPickupOutgoing *claim, uint64_t now);
+// Retire the queued claim this refusal names (same generation, key and sequence). Returns it or NULL.
+SstPickupOutgoing *sst_pickup_outgoing_refused(SstPickupOutgoing *queue, size_t count, uint16_t mine,
+                                               uint32_t generation, const SstPickup *refused);
+// A receipt (commit or snapshot) for the claim's key retires every queued claim with that key.
+void sst_pickup_outgoing_receipt(SstPickupOutgoing *queue, size_t count, uint16_t mine,
+                                 uint32_t generation, const SstPickupCommit *receipt);
 
 #ifdef __cplusplus
 }

@@ -16,7 +16,7 @@ const { spawn } = require('child_process');
 // SST_RELAY_JS lets a reviewer point the same script at another relay build.
 const { createRelay, PROTO, frame, strBuf } = require(process.env.SST_RELAY_JS ? path.resolve(process.env.SST_RELAY_JS) : path.join(__dirname, '../../server/relay.js'));
 
-const HELLO = 0x01, WELCOME = 0x02, LEAVE = 0x04, ERROR = 0x05, PING = 0x06, PONG = 0x07, SCENE = 0x10, POSE = 0x11,
+const HELLO = 0x01, WELCOME = 0x02, JOIN = 0x03, LEAVE = 0x04, ERROR = 0x05, PING = 0x06, PONG = 0x07, SCENE = 0x10, POSE = 0x11,
   SKEL = 0x12, FLAG = 0x20, WORLD_REQUEST = 0x21, RESYNC = 0x22, CHEST = 0x23, WORLD_DONE = 0x24, ENEMY = 0x30,
   MOTION = 0x31, PROP = 0x32, PICKUP = 0x33, PROPS_ALL = 0x34, ANIM = 0x35, PROP_EVENT = 0x36;
 const COMPARED = new Set([ERROR, SKEL, PROP, PROPS_ALL, ANIM, PROP_EVENT]);
@@ -64,7 +64,9 @@ function connect(port, name, session, team = TEAM, room = ROOM) {
     c.sock = net.connect(port, '127.0.0.1', () => {
       c.sock.setNoDelay(true);
       const hello = Buffer.alloc(2); hello.writeUInt16LE(PROTO);
-      c.sock.write(frame(HELLO, hello, strBuf(name), strBuf(room), strBuf(team), Buffer.alloc(16, session)));
+      // A Buffer name goes out byte for byte (strBuf would already trim an incomplete character).
+      const raw = Buffer.isBuffer(name) ? Buffer.concat([Buffer.from([name.length]), name]) : strBuf(name);
+      c.sock.write(frame(HELLO, hello, raw, strBuf(room), strBuf(team), Buffer.alloc(16, session)));
     });
     c.sock.on('data', chunk => {
       c.buf = Buffer.concat([c.buf, chunk]);
@@ -456,7 +458,7 @@ const scenarios = [
     await s.send('A', PICKUP, pickup({ ...drop, seq: 2 }));                // dynamic drop: keyed by collector
     await s.send('B', PICKUP, pickup({ ...drop, seq: 2 }));                // same token, other collector: NEW
     await s.send('A', PICKUP, pickup({ placed: 0xffff, token: 7n, seq: 3 })); // class0 dynamic
-    await s.send('A', PICKUP, pickup({ placed: 0xffff, token: 7n, seq: 4, params: (255 << 10) | 3, item: 3 })); // other reward: ignored
+    await s.send('A', PICKUP, pickup({ placed: 0xffff, token: 7n, seq: 4, params: (255 << 10) | 3, item: 3 })); // other reward: refused (direction 3, A only)
     await s.send('C', PICKUP, pickup({ seq: 1, placed: 7 }));              // not in that area: ignored
     await s.send('B', PICKUP, pickup({ seq: 4, placed: 8, params: (12 << 10) | 63, item: 171 })); // rarity resolution
     await s.send('A', PICKUP, pickup({ seq: 5, placed: 8, params: (12 << 10) | 63, item: 173 })); // other roll: duplicate
@@ -484,6 +486,45 @@ const scenarios = [
     assert.strictEqual(lines(t.D, 2).length, 10);      // five on arrival, five on WORLD_REQUEST
     assert.strictEqual(lines(t.C, 2).length, 5);
     assert.ok(t.D.some(l => l.startsWith('5 ')) && t.D.at(-1) === 'closed');
+  } },
+  { name: 'PICKUP area full: the 257th claim gets a refusal (direction 3) to the claimer only', compare: new Set([PICKUP]), async run(s) {
+    await s.join('A', 'B', 'C');
+    for (const n of ['A', 'B']) await s.place(n, 'F001r', 1, 1, 5);
+    await s.place('C', 'F001r', 2, 1);
+    for (const n of ['A', 'B', 'C']) await s.pose(n);
+    // SST_PICKUPS_PER_AREA receipts fill the area; every one is a NEW team commit.
+    await s.burst('A', PICKUP, Array.from({ length: 256 }, (_, i) => pickup({ seq: i + 1, placed: 10 + i })));
+    await s.send('A', PICKUP, pickup({ seq: 257, placed: 300 }));         // area full: refused, A only
+    await s.send('A', PICKUP, pickup({ seq: 257, placed: 300 }));         // its retry: refused again
+    await s.send('B', PICKUP, pickup({ seq: 1, placed: 10 }));            // a recorded key stays a duplicate
+    await s.send('B', PICKUP, pickup({ seq: 2, placed: 0xffff, token: 9n })); // B's own new claim: refused too
+    await s.send('A', PICKUP, pickup({ placed: 10, seq: 258, params: (255 << 10) | 3, item: 3 })); // conflicting reward: refused
+    await s.sync();
+  }, check(t) {
+    const lines = (l, kind) => l.filter(x => x.startsWith(`33 0${kind}`));
+    for (const n of ['A', 'B', 'C']) assert.strictEqual(lines(t[n], 1).length, 256, `${n}: 256 live commits`);
+    assert.strictEqual(lines(t.A, 3).length, 3);
+    assert.strictEqual(lines(t.B, 3).length, 1);
+    assert.strictEqual(lines(t.C, 3).length, 0);
+    assert.strictEqual(lines(t.B, 2).length, 1);
+    // The refusal body is the exact request with direction 3.
+    assert.strictEqual(lines(t.A, 3)[0].split(' ')[1], '03' + pickup({ seq: 257, placed: 300 }).subarray(1).toString('hex'));
+  } },
+  { name: 'UTF-8 names: forwarded whole, an incomplete trailing character dropped, never cut mid-character',
+    compare: new Set([JOIN]), async run(s) {
+    await s.join('A');
+    const whole = Buffer.concat([Buffer.from('a'.repeat(61)), Buffer.from('\u00e9')]);   // 63 bytes, ends in a 2-byte char
+    const cut = Buffer.concat([Buffer.from('b'.repeat(60)), Buffer.from('\u20ac').subarray(0, 2)]); // 62 bytes, 3-byte char cut
+    const lead = Buffer.concat([Buffer.from('\u4e16\u754c'.repeat(10)), Buffer.from([0xf0])]); // 61 bytes, a dangling 4-byte lead
+    // Untraced joiners: their own roster arrives as JOINs from the host but a WELCOME list from the relay.
+    const joined = [];
+    for (const [i, name] of [whole, cut, lead].entries()) joined.push(await connect(s.backend.port, name, 50 + i));
+    await s.sync();
+    for (const c of joined) { c.sock.destroy(); await c.done; }
+  }, check(t) {
+    const names = t.A.filter(l => l.startsWith('3 ')).map(l => { const b = Buffer.from(l.split(' ')[1], 'hex'); return b.subarray(3, 3 + b[2]); });
+    assert.deepStrictEqual(names.map(b => b.length), [63, 60, 60]);
+    assert.ok(names[0].toString('utf8').endsWith('\u00e9') && !names.some(b => b.toString('utf8').includes('\ufffd')));
   } },
   { name: 'four players race one PICKUP and one CHEST: one winner, losers get their own snapshot, other area NEW', compare: new Set([PICKUP, CHEST]), async run(s) {
     await s.join('A', 'B', 'C', 'D');

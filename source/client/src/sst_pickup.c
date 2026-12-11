@@ -110,6 +110,18 @@ bool sst_pickup_commit_decode(const uint8_t *data,size_t size,SstPickupCommit *o
     *out=c;return true;
 }
 
+size_t sst_pickup_refusal_encode(const SstPickup *p,uint8_t *out,size_t capacity) {
+    if(!out || !sst_pickup_valid(p))return 0;
+    size_t need=25+stage_length(&p->scene);if(capacity<need)return 0;
+    Writer w={.p=out};put8(&w,3);write_pickup(&w,p);return w.at;
+}
+bool sst_pickup_refusal_decode(const uint8_t *data,size_t size,SstPickup *out) {
+    if(!data || !out || size<26 || size>SST_PICKUP_WIRE_MAX)return false;
+    Reader r={.p=data,.n=size};SstPickup p={0};
+    if(get8(&r)!=3 || !read_pickup(&r,&p) || r.bad || r.at!=size)return false;
+    *out=p;return true;
+}
+
 void sst_pickup_host_reset(SstPickupHost *h){if(h)memset(h,0,sizeof *h);}
 static int host_area(const SstPickupHost *h,const SstScene *scene) {
     for(unsigned i=0;i<SST_PICKUP_AREAS;i++)if(h->areas[i].used && same_area(&h->areas[i].scene,scene))return (int)i;
@@ -245,4 +257,53 @@ void sst_pickup_pending(const SstPickupState *s,SstPickupFn fn,void *user) {
         const SstPickupClientRecord *r=&s->records[i];
         if(r->used && r->has_commit && !r->applied && !r->commit.snapshot)fn(&r->commit,user);
     }
+}
+bool sst_pickup_forget_local(SstPickupState *s,uint16_t mine,const SstPickup *p) {
+    if(!s || !mine || !sst_pickup_valid(p))return false;
+    for(unsigned i=0;i<SST_PICKUP_RECORDS;i++) {
+        SstPickupClientRecord *r=&s->records[i];
+        if(r->used && r->local && !r->has_commit && r->local_source==mine && r->local_sequence==p->sequence &&
+           sst_pickup_key_equal(&r->commit.pickup,r->source,p,mine)) {memset(r,0,sizeof *r);return true;}
+    }
+    return false;
+}
+
+int sst_pickup_outgoing_next(SstPickupOutgoing *q,size_t n,const SstScene *area,uint32_t generation,
+                             uint64_t now,unsigned *abandoned) {
+    if(!q || !area)return -1;
+    for(;;) {
+        int first=-1;
+        for(size_t i=0;i<n;i++) {
+            const SstPickupOutgoing *o=&q[i];
+            if(o->queued && o->generation==generation && same_area(&o->request.scene,area) &&
+               (first<0 || (int32_t)(o->request.sequence-q[first].request.sequence)<0))first=(int)i;
+        }
+        if(first<0)return -1;
+        SstPickupOutgoing *o=&q[first];
+        if(o->attempts && now>=o->sent_ms && now-o->sent_ms<SST_PICKUP_RETRY_MS)return -1; // in flight
+        if(o->attempts<SST_PICKUP_CLAIM_ATTEMPTS)return first;
+        o->queued=false;if(abandoned)(*abandoned)++; // no receipt after every attempt: stop blocking
+    }
+}
+void sst_pickup_outgoing_sent(SstPickupOutgoing *o,uint64_t now) {
+    if(o){o->sent_ms=now;o->attempts++;}
+}
+SstPickupOutgoing *sst_pickup_outgoing_refused(SstPickupOutgoing *q,size_t n,uint16_t mine,uint32_t generation,
+                                               const SstPickup *refused) {
+    if(!q || !mine || !sst_pickup_valid(refused))return NULL;
+    for(size_t i=0;i<n;i++) {
+        SstPickupOutgoing *o=&q[i];
+        if(o->queued && o->generation==generation && o->request.sequence==refused->sequence &&
+           o->request.item==refused->item && sst_pickup_key_equal(&o->request,mine,refused,mine)) {
+            o->queued=false;return o;
+        }
+    }
+    return NULL;
+}
+void sst_pickup_outgoing_receipt(SstPickupOutgoing *q,size_t n,uint16_t mine,uint32_t generation,
+                                 const SstPickupCommit *c) {
+    if(!q || !c)return;
+    for(size_t i=0;i<n;i++)
+        if(q[i].queued && q[i].generation==generation && sst_pickup_key_equal(&q[i].request,mine,&c->pickup,c->from))
+            q[i].queued=false;
 }

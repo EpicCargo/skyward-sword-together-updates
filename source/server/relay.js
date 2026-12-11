@@ -305,6 +305,15 @@ function pickupCommitBody(c, snapshot) { // sst_pickup_commit_encode
   b.writeUInt32LE(c.epoch >>> 0, o); o += 4; b.writeUInt16LE(c.from, o);
   return b;
 }
+function pickupRefusalBody(p) { // sst_pickup_refusal_encode: direction 3, the exact request
+  const stage = Buffer.from(p.scene.stage, 'latin1'), b = Buffer.alloc(25 + stage.length);
+  let o = 0;
+  b[o++] = 3; b[o++] = stage.length; stage.copy(b, o); o += stage.length;
+  b[o++] = p.scene.room; b[o++] = p.scene.layer; b[o++] = p.scene.entrance;
+  b.writeUInt16LE(p.placed, o); o += 2; b.writeUInt32LE(p.params >>> 0, o); o += 4; b.writeUInt16LE(p.item, o); o += 2;
+  b.writeUInt32LE(p.sequence >>> 0, o); o += 4; p.token.copy(b, o);
+  return b;
+}
 // Host receipts (sst_pickup_host_*): fixed slots, first free reused; slot order is snapshot order.
 function createPickupHost() {
   let serial = 0;
@@ -365,9 +374,23 @@ class Reader {
   // sst_host.c rdstr: under SST_STR (64) bytes, no NUL; raw bytes (stages compare byte-exact).
   hstr() { const n = this.u8(); if (n >= 64) throw new Error('long string'); const b = this.bytes(n); if (b.includes(0)) throw new Error('NUL in string'); return b; }
 }
-function strBuf(s) {
-  let b = Buffer.from(String(s), 'utf8');
-  if (b.length > 255) b = b.subarray(0, 255);
+// sst_utf8_prefix (sst_net.h): the longest prefix within max bytes that ends on a UTF-8 code-point
+// boundary; a trailing incomplete sequence (an older peer's mid-character cut) is dropped too.
+function utf8Prefix(b, max) {
+  let n = Math.min(b.length, max);
+  const z = b.subarray(0, n).indexOf(0);
+  if (z >= 0) n = z;
+  let start = n;
+  for (let back = 0; back < 3 && start && (b[start - 1] & 0xc0) === 0x80; back++) start--;
+  if (!start) return b.subarray(0, n);
+  const lead = b[start - 1];
+  const need = lead >= 0xf0 && lead < 0xf8 ? 4 : lead >= 0xe0 && lead < 0xf0 ? 3 : lead >= 0xc0 && lead < 0xe0 ? 2 : 1;
+  return b.subarray(0, need > 1 && n - (start - 1) < need ? start - 1 : n);
+}
+// Player strings travel as raw bytes (a Buffer), so the relay forwards exactly what the built-in
+// host forwards; text (reasons) is encoded. Either way a cut keeps whole characters.
+function strBuf(s, max = 255) {
+  const b = utf8Prefix(Buffer.isBuffer(s) ? s : Buffer.from(String(s), 'utf8'), max);
   return Buffer.concat([Buffer.from([b.length]), b]);
 }
 function u16(v) { const b = Buffer.alloc(2); b.writeUInt16LE(v); return b; }
@@ -427,7 +450,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
       p.pose.readUInt16LE(30) > 0 && !(p.pose[34] & 0xc0) && sameArea(p.scene, pickup.scene) && !bossStage(pickup.scene.stage);
   }
   // sst_host.c pickup_request: authenticated, per-peer ordered claims; a NEW commit goes to the
-  // whole team in every area (including the collector's ACK); a DUPLICATE only to the requester.
+  // whole team in every area (including the collector's ACK); a DUPLICATE or a refusal only to the requester.
   function onPickup(p, body) {
     const pickup = pickupDecode(body);
     if (!pickup) throw new Fatal(FATAL[T.PICKUP]);
@@ -440,6 +463,9 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
     }
     p.pickupLast = pickup;
     const { result, commit } = pickupHost(p).claim(p.id, pickup);
+    // Never recorded (full area/table, no area slot, conflicting reward): only the claimer hears, so it
+    // stops resending; its native collection is already kept.
+    if (result === 'full' || result === 'invalid') { send(p, frame(T.PICKUP, pickupRefusalBody(pickup))); return; }
     if (result === 'duplicate') send(p, frame(T.PICKUP, pickupCommitBody(commit, true)));
     if (result !== 'new') return;
     const out = frame(T.PICKUP, pickupCommitBody(commit, false));
@@ -502,7 +528,9 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
       sock.end(frame(T.ERROR, strBuf(`Update the mod: protocol mismatch (${sent}, relay ${PROTO})`)));
       return null;
     }
-    const name = r.hstr().toString('utf8');
+    // sst_host.c keeps the joiner's raw name bytes (rdstr) and re-sends them with str(): at most
+    // SST_STR-1 bytes, cut on a code-point boundary. Keep the bytes, not a lossy decoded string.
+    const nameBytes = Buffer.from(utf8Prefix(r.hstr(), 63)), name = nameBytes.toString('utf8');
     // The UI labels an empty Room as public: either spelling joins the same room (sst_host.c hello).
     const roomName = r.hstr().toString('utf8') || 'public', team = r.hstr().toString('utf8');
     if (r.b.length - r.o !== 16) throw new Fatal(FATAL[T.HELLO]);
@@ -511,7 +539,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
     if (p && p.room === roomName && p.team === team) {
       if (p.sock && p.sock !== sock) p.sock.destroy();  // reconnect replaces the old socket, keeps the id
       p.sock = sock;
-      p.name = name;
+      p.name = name; p.nameBytes = nameBytes;
       // The host starts the replacement from a zeroed connection (no scene, pose, rates or pickup
       // order) and prunes areas nobody occupies any more; the holder's object holds stay.
       resetConnection(p);
@@ -530,7 +558,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
       // "Session full" like sst_host.c: clients keep auto-reconnecting until a slot frees.
       if (!id) { sock.end(frame(T.ERROR, strBuf('Session full (relay has no free player slots)'))); return null; }
       if (!kept) history[nextHistory++ % 32] = { session, id };
-      p = { id, name, room: roomName, team, session, sock };
+      p = { id, name, nameBytes, room: roomName, team, session, sock };
       resetConnection(p);
       sessions.set(session, p);
       const here = room(roomName);
@@ -547,14 +575,14 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
     }
     const list = others(p);
     send(p, frame(T.WELCOME, u16(p.id), Buffer.from([list.length]),
-      ...list.flatMap(o => [u16(o.id), strBuf(o.name), strBuf(o.team), o.sceneBody.subarray(0, o.sceneBody.length - 2)])));
+      ...list.flatMap(o => [u16(o.id), strBuf(o.nameBytes, 63), strBuf(o.team, 63), o.sceneBody.subarray(0, o.sceneBody.length - 2)])));
     // Like sst_host.c hello(): each peer's scene, then its pose if fresh (any area), so the
     // joiner has presence before the first streamed sample or WORLD_REQUEST snapshot.
     for (const o of list) {
       send(p, forwarded(T.SCENE, o, o.sceneBody));
       if (o.team === p.team && o.pose && nowMs() - o.poseTime < 1000) send(p, forwarded(T.POSE, o, o.pose));
     }
-    for (const o of list) send(o, frame(T.PLAYER_JOIN, u16(p.id), strBuf(p.name), strBuf(p.team)));
+    for (const o of list) send(o, frame(T.PLAYER_JOIN, u16(p.id), strBuf(p.nameBytes, 63), strBuf(p.team, 63)));
     return p;
   }
 

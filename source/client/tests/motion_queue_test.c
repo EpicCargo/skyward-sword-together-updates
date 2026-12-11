@@ -98,7 +98,48 @@ int main(void) {
     assert(!two->has_pose);
     two->has_pose = true; two->pose_time_ms = sst_now_ms(); // its post-reload pose arrives
     assert(sst_net_motion_owner(&area, true) == 1);
+    motion_n = 0;
+
+    // Self-ownership follows the host's evidence, not our own sends: a relayed MOTION from player 2
+    // (the host accepted 2, so it drops ours) followed by one of our sends in the same tick must leave
+    // 2 the incumbent. Before, the send re-marked this client (id 3) and it kept electing itself.
+    setup();
+    my_id = 3; snprintf(cfg.team, sizeof cfg.team, "team");
+    now = sst_now_ms();
+    motion_eligible_since = now > 5000 ? now - 5000 : 1; motion_eligible_scene = area;
+    snprintf(players[0].team, sizeof players[0].team, "team");
+    players[0].has_pose = true; players[0].pose.equip_flags = SST_MOTION_CAPABLE; players[0].pose.health = 12;
+    players[0].pose_time_ms = now; players[1].active = false;
+    sock = 1; udp_active = false; send_len = 0;
+    SstEnemyMotion mine = {.scene = area, .key = key, .profile = 0x16d, .sequence = 1, .pos = {1, 2, 3}};
+    note_motion_incumbent(3, &area, now);              // we owned the area until now
+    assert(sst_net_motion_owner(&area, true) == 3);
+    incoming(2, 1, 10);                                // the host relays 2's movement: 2 is accepted
+    sst_net_send_motion(&mine);                        // our send from the election that just ran
+    assert(motion_incumbent == 2);
+    assert(sst_net_motion_owner(&area, true) == 2);    // defer to the accepted owner
+    // Our own accepted incumbency (no other evidence) stays sticky against a lower eligible ID.
+    note_motion_incumbent(3, &area, sst_now_ms());
+    sst_net_send_motion(&mine);
+    assert(motion_incumbent == 3 && sst_net_motion_owner(&area, true) == 3);
+    // An incumbent that is not eligible (paused, in an event) does not hold the area: we take over and
+    // mark ourselves, so its return does not stall both clients while the host keeps accepting us.
+    incoming(2, 2, 11); assert(motion_incumbent == 2);
+    players[0].pose.equip_flags = SST_MOTION_CAPABLE | 0x40;
+    assert(sst_net_motion_owner(&area, true) == 3);
+    sst_net_send_motion(&mine);
+    players[0].pose.equip_flags = SST_MOTION_CAPABLE;
+    assert(motion_incumbent == 3 && sst_net_motion_owner(&area, true) == 3);
+    // Once the other player's window lapses (and it is not eligible), our sends mark us again.
+    note_motion_incumbent(2, &area, sst_now_ms() - SST_MOTION_INCUMBENT_MS - 50);
+    players[0].pose.health = 0;
+    sst_net_send_motion(&mine);
+    assert(motion_incumbent == 3 && motion_incumbent_at >= sst_now_ms() - 50);
+    players[0].pose.health = 12;
+    // A lower eligible ID with no incumbent: the host would elect it, so our send does not mark us.
+    motion_incumbent_at = 0; sst_net_send_motion(&mine); assert(!motion_incumbent_at);
+    sock = SST_INVALID_SOCKET; free(sendbuf); sendbuf = NULL; send_len = send_cap = 0;
     motion_n = 0; my_id = 0; cfg.team[0] = 0;
-    puts("motion queue PASS: reconnect generation replaces pending old stream, same-generation ordering and unrelated queues preserved");
+    puts("motion queue PASS: reconnect generation replaces pending old stream, same-generation ordering and unrelated queues preserved; own sends never overwrite a relayed owner");
     return 0;
 }

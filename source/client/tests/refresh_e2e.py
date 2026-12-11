@@ -24,11 +24,17 @@ try:
     assert rig.command(f'refresh {token}')['state']==0
     rig.send(frame(0x24,struct.pack('<I',token)));rig.marker('old-ack');rig.command('wait old-ack')
     assert rig.command(f'refresh {newer}')['state']==1
-    # An acknowledged but truncated cache must never authorize a reload.
+    # A replay larger than the flag queue is kept whole (not truncated into a recovery): the
+    # acknowledged refresh waits until every flag is drained, then authorizes the reload.
+    rig.command('reset')
     rig.send(b''.join(flag(i) for i in range(5000))+frame(0x24,struct.pack('<I',newer)))
     rig.marker('overflow-acked');rig.command('wait overflow-acked')
-    assert rig.command(f'refresh {newer}')['state']==0
-    rig.command('flags');rig.command('enemies')
+    assert rig.command(f'refresh {newer}')['state']==1
+    result=rig.command('flags');assert result['callbacks']==4096 and result['recoveries']==0,result
+    assert rig.command(f'refresh {newer}')['state']==1
+    result=rig.command('flags');assert result['callbacks']==result['unique']==5000 and result['recoveries']==0,result
+    assert rig.command(f'refresh {newer}')['state']==2
+    rig.command('enemies')
     newest=rig.command('request')['token'];assert newest
     rig.send(frame(0x24,struct.pack('<I',newest)));rig.marker('fresh-ack');rig.command('wait fresh-ack')
     assert rig.command(f'refresh {newest}')['state']==2
@@ -37,5 +43,5 @@ try:
     while time.monotonic()<end and rig.command(f'refresh {newest}')['state']!=0:time.sleep(.02)
     assert rig.command(f'refresh {newest}')['state']==0
     assert rig.command('request')['token']==0
-    print('Snapshot recovery PASS: delayed/malformed/stale acknowledgements, both consumer queues, supersession, overflow and disconnect')
+    print('Snapshot recovery PASS: delayed/malformed/stale acknowledgements, both consumer queues, supersession, lossless oversized replay and disconnect')
 finally:rig.close()

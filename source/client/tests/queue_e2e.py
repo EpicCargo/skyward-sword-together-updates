@@ -122,16 +122,19 @@ def main():
         rig.command('reset'); rig.mode = 'flags'
         rig.send(b''.join(flag(i) for i in range(4100))); rig.marker('flag-full'); rig.command('wait flag-full')
         result = rig.command('stats'); assert result['recoveries'] == 0, result
-        result = rig.command('flags'); assert result['recoveries'] == 1, result
-        rig.command('wait healed-flags'); result = rig.command('flags'); assert result['overflow_tail'] == 4, result
+        # More distinct flags than the queue holds, with nobody draining (a joiner on the title
+        # screen): the excess is kept, not dropped, so no recovery round trip is needed.
+        result = rig.command('flags'); assert result['callbacks'] == 4096 and result['recoveries'] == 0, result
+        result = rig.command('flags')
+        assert result['callbacks'] == result['unique'] == 4100 and result['overflow_tail'] == 1 and result['recoveries'] == 0, result
         rig.mode = ''; time.sleep(1.05); rig.command('reset'); rig.mode = 'enemies'
         rig.send(b''.join(enemy(i, 1000-i) for i in range(1,601)))
         rig.marker('enemy-full'); rig.command('wait enemy-full')
         # No premature refresh while the damage queue is still full.
-        result = rig.command('flags'); assert result['recoveries'] == 1, result
-        result = rig.command('enemies'); assert result['enemy_callbacks'] == 512 and result['health'] == 488 and result['recoveries'] == 2, result
+        result = rig.command('flags'); assert result['recoveries'] == 0, result
+        result = rig.command('enemies'); assert result['enemy_callbacks'] == 512 and result['health'] == 488 and result['recoveries'] == 1, result
         rig.command('wait healed-enemies'); result = rig.command('enemies'); assert result['health'] == 400, result
-        print('Queue recovery: offline/incoming coalescing, strict frames, overflow refresh and enemy health repair PASS')
+        print('Queue recovery: offline/incoming coalescing, strict frames, lossless flag overflow and enemy health repair PASS')
     finally: rig.close()
 
 if __name__ == '__main__':

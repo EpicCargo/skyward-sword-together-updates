@@ -368,9 +368,9 @@ uint32_t sst_game_pose_tick(void) { return atomic_load(&g_tick); }
 
 static SstConfig net_config(void) {
     SstConfig c = {.auto_reconnect = g_sst.auto_reconnect, .use_udp = g_sst.use_udp};
-    snprintf(c.name, sizeof c.name, "%s", g_sst.name[0] ? g_sst.name : "Player");
-    snprintf(c.room, sizeof c.room, "%s", g_sst.room);
-    snprintf(c.team, sizeof c.team, "%s", g_sst.team);
+    sst_utf8_copy(c.name, sizeof c.name, g_sst.name[0] ? g_sst.name : "Player");
+    sst_utf8_copy(c.room, sizeof c.room, g_sst.room);
+    sst_utf8_copy(c.team, sizeof c.team, g_sst.team);
     return c;
 }
 
@@ -544,9 +544,9 @@ void sst_frame(uint64_t frame) {
 bool sst_settings_load(const char *key, const char *val) {
     if (strncmp(key, "sst_", 4)) return false;
     key += 4;
-    if (!strcmp(key, "name")) snprintf(g_sst.name, sizeof g_sst.name, "%s", val);
-    else if (!strcmp(key, "room")) snprintf(g_sst.room, sizeof g_sst.room, "%s", val);
-    else if (!strcmp(key, "team")) snprintf(g_sst.team, sizeof g_sst.team, "%s", val);
+    if (!strcmp(key, "name")) sst_utf8_copy(g_sst.name, sizeof g_sst.name, val);
+    else if (!strcmp(key, "room")) sst_utf8_copy(g_sst.room, sizeof g_sst.room, val);
+    else if (!strcmp(key, "team")) sst_utf8_copy(g_sst.team, sizeof g_sst.team, val);
     else if (!strcmp(key, "server")) snprintf(g_sst.server, sizeof g_sst.server, "%s", val);
     else if (!strcmp(key, "auto_reconnect")) g_sst.auto_reconnect = atoi(val) != 0;
     else if (!strcmp(key, "use_udp")) g_sst.use_udp = atoi(val) != 0;

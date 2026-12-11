@@ -63,7 +63,7 @@ static void baseline(SstNoticeState *s, const SstNoticeSample *in) {
     s->peer_count = n;
     for (int i = 0; i < n; i++) {
         s->peers[i] = in->peers[i];
-        s->peers[i].name[SST_STR - 1] = 0;
+        s->peers[i].name[sst_utf8_prefix(s->peers[i].name, SST_STR - 1)] = 0;
     }
 }
 
@@ -82,7 +82,7 @@ static void diff_roster(SstNoticeState *s, const SstNoticeSample *in, uint64_t n
         // The built-in host sends an empty WELCOME list, then one JOIN per present player; a
         // sample between them must not announce the existing players as new arrivals.
         if (now < s->roster_settle_ms) continue;
-        SstNoticePeer named = *p; named.name[SST_STR - 1] = 0;
+        SstNoticePeer named = *p; named.name[sst_utf8_prefix(named.name, SST_STR - 1)] = 0;
         snprintf(push(s, SST_NOTICE_PEER_JOINED, p->id, now)->text, SST_NOTICE_TEXT, "%s joined the session.",
                  peer_name(&named));
     }

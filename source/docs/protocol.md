@@ -17,6 +17,9 @@ u8  type
 ```
 
 Strings are `u8 length` + UTF-8 bytes (max 255). All integers and floats are little endian.
+Player names, rooms and teams are at most 63 bytes. Every place that cuts one (settings, client
+receive, host and relay re-send) cuts on a UTF-8 code-point boundary and drops a trailing incomplete
+sequence, so a name never ends mid-character. The relay forwards a joiner's raw name bytes, like the host.
 
 When the relay forwards a frame from a client it inserts the sender's `u16 player_id` directly after
 `type`. Frames a client sends never carry its own id.
@@ -95,7 +98,7 @@ with a quarter-second burst. Missing probe replies halve the client's budget (fl
 successful probes grow it by 500 B/s. The host adapts its recipient budget from reliable feedback.
 The client retains at most one pose and 256 enemy samples, coalesces by actor and gives the pose
 priority, limits poses to 10 Hz at the lowest budgets and rotates the enemy send order so later
-actors are not starved. Fresh unsent updates remain in the fixed queue until budget is available; each actor retains only its latest sample, and samples expire after 500 ms without observation. Age comparison tolerates a producer timestamp just newer than the network poll and 32-bit clock wrap. The cursor advances after successful sends, independently of producer timing and empty network polls. Excess distinct actors beyond the bridge limit drop instead of accumulating or spilling into TCP. While UDP stays active but the budget cannot fit MOTION above the pose reserve (always the case at the 1.5 kB/s floor), the client and the host (per recipient) send at most one MOTION per 100 ms over TCP, rotating through actors, so the elected owner keeps its incumbency and followers keep receiving corrections. The host processes
+actors are not starved. Fresh unsent updates remain in the fixed queue until budget is available; each actor retains only its latest sample, and samples expire after 500 ms without observation. Age comparison tolerates a producer timestamp just newer than the network poll and 32-bit clock wrap. The cursor advances after successful sends, independently of producer timing and empty network polls. Excess distinct actors beyond the bridge limit drop instead of accumulating or spilling into TCP. While UDP stays active but the budget cannot fit MOTION above the pose reserve (always the case at the 1.5 kB/s floor), the client and the host (per recipient) send at most one MOTION per 100 ms over TCP, rotating through actors, so the elected owner keeps its incumbency and followers keep receiving corrections. A budget-starved POSE likewise spills to TCP at most once per 100 ms: per sender on the client, and per sender and recipient on the host (the reliable 10 Hz TCP pose copy is not a spill). The host processes
 at most 64 datagrams per poll. This is a conservative initial pacing mechanism; broader internet
 congestion/quality tuning is still pending. UDP adds no NAT traversal, relay service or host migration.
 
@@ -351,7 +354,7 @@ f32 velocity_x, velocity_y, velocity_z
 The suffix after stage/room/layer is 44 bytes. The owner is sticky: the player whose movement was
 relayed (or, on a client, sent or received) in the exact area within the last 1000 ms keeps the
 stream while it stays eligible. Otherwise the lowest eligible player ID in the area owns it, so a
-lower ID returning from a pause, cutscene or another room does not take over with stale enemies. A client that just became eligible in an area listens 1200 ms for the current owner's relayed movement before electing itself (alone, it owns at once). Every SCENE, including a same-area reload, clears incumbency on host, relay and client. Eligible players have a pose under 1500 ms old, positive health and pose flags with bit 5
+lower ID returning from a pause, cutscene or another room does not take over with stale enemies. A client that just became eligible in an area listens 1200 ms for the current owner's relayed movement before electing itself (alone, it owns at once). Every SCENE, including a same-area reload, clears incumbency on host, relay and client. A client's own MOTION sends mark it the incumbent only while no other player's relayed MOTION (the host's acceptance of that player) holds the area; its own send never overwrites that evidence. Eligible players have a pose under 1500 ms old, positive health and pose flags with bit 5
 set and bits 6/7 clear. Both relays reject movement from other senders. Clients independently verify
 ownership, profile, identity, finite bounded transforms and sequence order. The native bridge only
 writes active, living, supported regular actors; boss encounters and local events block application.
@@ -469,7 +472,11 @@ The existing pose event bit 6 also marks the trial as ineligible for enemy movem
 Incoming and offline FLAG messages coalesce by kind/index with OR-merged values and latest-source
 attribution. The queues hold 4,096 unique flags each; their fixed hash indices add 32 KiB total.
 FLAG bodies with trailing or missing bytes are rejected. If an incoming flag or damage queue
-overflows, a drained client requests WORLD_REQUEST and RESYNC, at most once per second. A pending
+overflows, a drained client requests WORLD_REQUEST and RESYNC, at most once per second. Incoming
+flags beyond 4,096 distinct pending keys are not an overflow: a full cache replay can carry far more
+(up to 16 x 65,536 keys) while the game cannot drain, e.g. a joiner on the title screen. The excess
+goes to a lazily allocated dense map over the wire key space (about 3 MiB, freed when drained), is
+delivered at most 4,096 per poll, and keeps a tracked refresh WAITING until drained. A pending
 refresh survives the cooldown and outgoing backpressure. Motion remains droppable. The local
 connection diagnostics count automatic backlog refreshes; no additional wire field is needed.
 
@@ -684,7 +691,12 @@ exactly four bytes containing a nonzero u32 token. Other lengths and zero tokens
 rejected. A tagged reply ends with WORLD_DONE0x24, containing that token and no sender
 ID. The marker is host-originated; clients cannot forward it through either host.
 The embedded host emits it after its complete incremental flag-cache cursor, with
-cached CHEST and fresh cached teammate poses already queued ahead of it. The Node
+cached CHEST and fresh cached teammate poses already queued ahead of it. The whole replay (CHEST by
+index, teammate poses, the area's pickup receipts, FLAG by key, WORLD_DONE) is paced against the
+128 KiB per-peer send queue: each step runs only while it is under half full, so a maximal state or
+a second request arriving mid-replay never overflows it. A chest pass in progress is not restarted by
+a later request (the cache is write-once per index and new claims are forwarded live); a tagged
+request restarts the flag cursor and only its own token is acknowledged. The Node
 relay emits it after its synchronous team-cache replay. All messages use reliable TCP.
 
 The client keeps one active tracked request. Its serial survives connection restarts;
@@ -883,7 +895,9 @@ quest crystals remain shared while her accompanying20rupees stay personal.
 Direction0 request body: stage string(1..7 ASCII), room/layer/entrance u8,
 placedID u16, params u32, resolved itemID u16, sequence u32, opaque token u64.
 Direction1 commit/direction2 no-award snapshot append host area epoch u32 and
-collectorID u16. Encodings are explicit little endian, at most38bytes here;
+collectorID u16. Direction3 refusal (host to the requester only) is the exact request body with
+direction3: the host will never record it (the area already holds 256 receipts, the receipt or area
+table is full, or the key holds a conflicting reward). Older clients ignore it. Encodings are explicit little endian, at most38bytes here;
 transport presence/arrival metadata never travels as native addresses.
 
 The42 approved Item0x281 IDs are rupees2/3/4/32/33, Rupoor34, heart6,
@@ -896,7 +910,9 @@ fixed source share one consumed identity. No other presentation classes qualify.
 
 Host receipts are bounded to16 areas/256pickups each; an epoch ends only when
 all players leave its area. Client consumption records are bounded4096. Reliable
-TCP backpressure preserves committed receipts; local claims retry until hostACK.
+TCP backpressure preserves committed receipts; local claims retry every 250 ms until a host
+receipt, but stop at a direction3 refusal or after 20 unanswered sends, so one claim can never
+block later claims in its area. The collector's native pickup is never held for the claim.
 Snapshots remove consumed placed pickups without replaying rewards. Matched
 permanent pickups mark the receiver's actual scene receipt and native deletion
 unregisters interaction. Story progression/equipment adapters remain separate.

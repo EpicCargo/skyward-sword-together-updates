@@ -35,6 +35,8 @@ typedef struct {
     size_t rx_n, tx_n;
     uint64_t last_rx, last_pose, last_request;
     int catchup; // next flag-cache index, -1 when done
+    unsigned chest_catchup; // 1 + next chest-cache index of a WORLD_REQUEST replay; 0 when idle
+    bool world_snapshot; // the replay's teammate poses and area pickup receipts are still owed
     uint32_t world_cookie; // acknowledge only after the complete incremental flag replay
     bool closing;
     uint8_t udp_token[16];
@@ -50,6 +52,7 @@ typedef struct {
     uint64_t motion_accepted_at; // last relayed enemy MOTION: makes this peer the sticky incumbent
     uint64_t motion_spill_at, motion_spill_key, motion_spill_probe; // budget-starved MOTION sent to this peer over TCP
     bool motion_spill_probing;
+    uint64_t pose_spill_at[CONNECTIONS]; // per sender slot: last budget-starved POSE sent over TCP
 } Peer;
 typedef struct {
     uint8_t session[16];
@@ -92,7 +95,7 @@ static void u16(Packet *p, unsigned v) {
     u8(p, v >> 8);
 }
 static void str(Packet *p, const char *s) {
-    size_t n = strnlen(s, SST_STR - 1);
+    size_t n = sst_utf8_prefix(s, SST_STR - 1); // names and reasons keep whole characters
     u8(p, n);
     memcpy(p->b + p->n, s, n);
     p->n += n;
@@ -180,6 +183,14 @@ static bool motion_spill(Peer *to, const uint8_t *body, size_t n, uint64_t now) 
     to->motion_spill_at = now; to->motion_spill_key = key; to->motion_spill_probing = false;
     return true;
 }
+// A starved UDP budget spills at most one POSE per sender per SST_UDP_POSE_SPILL_MS to TCP.
+static bool pose_spill(Peer *to, size_t from, uint64_t now) {
+    if (from >= CONNECTIONS) return false;
+    uint64_t *at = &to->pose_spill_at[from];
+    if (*at && now >= *at && now - *at < SST_UDP_POSE_SPILL_MS) return false;
+    *at = now;
+    return true;
+}
 static void forward(Host *h, Peer *from, unsigned type, const uint8_t *body, size_t n) {
     Packet b = {0};
     u16(&b, from->id);
@@ -207,7 +218,7 @@ static void forward(Host *h, Peer *from, unsigned type, const uint8_t *body, siz
                                     udp_share(h,to))) {
                 if (udp_send(h,to,type,live,10+n) && type==MOTION) to->motion_spill_at=sst_now_ms(); // UDP still carries some
             }
-            else if (type==POSE && to->tx_n < TX_MAX / 4)
+            else if (type==POSE && to->tx_n < TX_MAX / 4 && pose_spill(to, (size_t)(from - h->peer), sst_now_ms()))
                 packet(to, type, &b); // a starved UDP budget must not freeze avatars or owner election
             else if (type==MOTION && to->tx_n < TX_MAX / 4 && motion_spill(to, body, n, sst_now_ms()))
                 packet(to, type, &b); // nor silence the elected owner: a bounded, rotating trickle
@@ -334,7 +345,14 @@ static void pickup_request(Host *h, Peer *p, const uint8_t *body, size_t size) {
     }
     p->pickup_seen = true; p->pickup_last = pickup;
     SstPickupClaim result = sst_pickup_host_claim(&h->pickups, p->id, &pickup, &commit);
-    if (result != SST_PICKUP_CLAIM_NEW && result != SST_PICKUP_CLAIM_DUPLICATE) return;
+    if (result == SST_PICKUP_CLAIM_FULL || result == SST_PICKUP_CLAIM_INVALID) {
+        // Never recorded: a full area/receipt table, no area slot, or a conflicting reward. Tell the
+        // claimer so it stops resending (its native collection is already kept); no one else hears.
+        uint8_t refusal[SST_PICKUP_WIRE_MAX];
+        size_t n = sst_pickup_refusal_encode(&pickup, refusal, sizeof refusal);
+        if (n) queue(p, PICKUP, refusal, n);
+        return;
+    }
     if (result == SST_PICKUP_CLAIM_DUPLICATE) {
         // The original gain is never replayed, including retries from its collector.
         pickup_snapshot(&commit, p);
@@ -477,6 +495,7 @@ static void hello(Host *h, Peer *p, const uint8_t *b, size_t n) {
         packet(o, JOIN, &joined);
     }
 }
+static void catchup(Host *h, Peer *p);
 static void receive_frame(Host *h, Peer *p, unsigned type, const uint8_t *b, size_t n) {
     if (!p->id) {
         if (type == HELLO)
@@ -572,20 +591,14 @@ static void receive_frame(Host *h, Peer *p, unsigned type, const uint8_t *b, siz
         if ((n != 0 && n != 4) || (n == 4 && !rd32(b))) { fail(p, "Invalid world request"); break; }
         if (n == 4) { p->world_cookie = rd32(b); p->catchup = 0; }
         if (p->catchup < 0) p->catchup = 0;
-        for (unsigned i = 0; i < SST_CHESTS; i++) if (h->chests[i]) {
-            Packet reward = {0}; u16(&reward, 0); u16(&reward, i); u16(&reward, h->chests[i]);
-            packet(p, CHEST, &reward);
-        }
-        // Recovery needs a fresh safety sample from teammates in OTHER areas too. Ordinary
-        // streaming remains area scoped; this is a requested, one-off presence snapshot.
-        for (int i = 0; i < CONNECTIONS; i++) {
-            Peer *o = &h->peer[i];
-            if (o == p || !o->id || o->fd == SST_INVALID_SOCKET || !o->has_pose || sst_now_ms() - o->last_pose >= 1000) continue;
-            Packet pose = {0}; u16(&pose, o->id);
-            memcpy(pose.b + pose.n, o->pose, 36); pose.n += 36;
-            packet(p, POSE, &pose);
-        }
-        sst_pickup_host_snapshots(&h->pickups, &p->scene, pickup_snapshot, p);
+        // The whole replay (chests, poses, receipts, flags, WORLD_DONE) is paced by catchup() against
+        // the send queue, so a request that arrives mid-replay cannot overflow it and drop the peer.
+        // A chest pass in progress already covers this request: the cache is write-once per index and
+        // new claims are forwarded live. Restarting it on every (1 s recovery) request could starve
+        // the flags and WORLD_DONE behind a slow reader.
+        if (!p->chest_catchup) p->chest_catchup = 1;
+        p->world_snapshot = true;
+        catchup(h, p);
         break;
     case CHEST: {
         if (n != 4) { fail(p, "Invalid chest reward"); break; }
@@ -707,7 +720,35 @@ static void receive_udp(Host *h) {
         }
     }
 }
+// Flow-controlled WORLD_REQUEST replay, in the relay's order: cached CHEST by index, fresh teammate
+// poses, this area's pickup receipts, then the FLAG cache by key and WORLD_DONE. Each step runs only
+// while the send queue is below half (and at most one step's bounded burst is added past it), so a
+// maximal world state streams at the reader's pace instead of overflowing TX_MAX.
+#define CATCHUP_SNAPSHOT_MAX ((CONNECTIONS + SST_PICKUPS_PER_AREA) * (5 + SST_PICKUP_WIRE_MAX))
+_Static_assert(TX_MAX / 2 + CATCHUP_SNAPSHOT_MAX + FRAME_MAX < TX_MAX, "catch-up burst fits the send queue");
 static void catchup(Host *h, Peer *p) {
+    while (p->chest_catchup && p->chest_catchup <= SST_CHESTS && p->tx_n < TX_MAX / 2) {
+        unsigned i = p->chest_catchup++ - 1;
+        if (!h->chests[i]) continue;
+        Packet reward = {0}; u16(&reward, 0); u16(&reward, i); u16(&reward, h->chests[i]);
+        packet(p, CHEST, &reward);
+    }
+    if (p->chest_catchup > SST_CHESTS) p->chest_catchup = 0;
+    if (p->chest_catchup) return;
+    if (p->world_snapshot) {
+        if (p->tx_n >= TX_MAX / 2) return;
+        p->world_snapshot = false;
+        // Recovery needs a fresh safety sample from teammates in OTHER areas too. Ordinary
+        // streaming remains area scoped; this is a requested, one-off presence snapshot.
+        for (int i = 0; i < CONNECTIONS; i++) {
+            Peer *o = &h->peer[i];
+            if (o == p || !o->id || o->fd == SST_INVALID_SOCKET || !o->has_pose || sst_now_ms() - o->last_pose >= 1000) continue;
+            Packet pose = {0}; u16(&pose, o->id);
+            memcpy(pose.b + pose.n, o->pose, 36); pose.n += 36;
+            packet(p, POSE, &pose);
+        }
+        sst_pickup_host_snapshots(&h->pickups, &p->scene, pickup_snapshot, p);
+    }
     while (p->catchup >= 0 && (unsigned)p->catchup < sizeof h->flags && p->tx_n < TX_MAX / 2) {
         unsigned k = p->catchup++;
         uint8_t v = h->flags[k];

@@ -1,0 +1,152 @@
+From 9e5a864857f838f6acac32ea739a121be28ecafe Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Fri, 11 Dec 2026 07:51:27 -0500
+Subject: [PATCH] Pickup bridge: retire refused or unanswered claims (20 sends)
+ so a full area no longer blocks later pickups
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/hle/sst_pickup_bridge.h | 60 ++++++++++++++++++++-------------
+ 1 file changed, 37 insertions(+), 23 deletions(-)
+
+diff --git a/runtime/hle/sst_pickup_bridge.h b/runtime/hle/sst_pickup_bridge.h
+index ff334cd..84eb628 100644
+--- a/runtime/hle/sst_pickup_bridge.h
++++ b/runtime/hle/sst_pickup_bridge.h
+@@ -5,17 +5,17 @@
+ #define PICKUP_ITEM_EXECUTE UINT64_C(0x70004e477c)
+ #define PICKUP_ITEM_GETTER UINT64_C(0x70004e57ac)
+ #define PICKUP_NATIVE_QUEUE 256
++// Native actor binding of each outgoing claim slot; the claim itself (request, retries, generation)
++// lives in claims[] and follows sst_pickup_outgoing_* (bounded retries, host refusals).
+ typedef struct {
+-    SstPickup request;
+     uint64_t actor;
+-    uint64_t sent_ms;
+-    uint32_t instance, generation;
+-    bool queued;
++    uint32_t instance;
+ } PickupObservation;
+ static struct {
+     pthread_mutex_t mu;
+     SstPickupState state;
+     PickupObservation observed[PICKUP_NATIVE_QUEUE];
++    SstPickupOutgoing claims[PICKUP_NATIVE_QUEUE];
+     uint32_t generation, sequence;
+     uint64_t nonce;
+     uint64_t safe_since;
+@@ -52,7 +52,7 @@ static void pickup_generation(void) {
+     uint32_t generation=sst_net_generation();
+     if(pickup_bridge.generation==generation)return;
+     sst_pickup_reset(&pickup_bridge.state);
+-    memset(pickup_bridge.observed,0,sizeof pickup_bridge.observed);
++    memset(pickup_bridge.observed,0,sizeof pickup_bridge.observed);memset(pickup_bridge.claims,0,sizeof pickup_bridge.claims);
+     pickup_bridge.generation=generation;pickup_bridge.conflict=false;
+ }
+ static void pickup_capture(uint64_t actor,uint64_t caller,uint16_t item) {
+@@ -72,13 +72,13 @@ static void pickup_capture(uint64_t actor,uint64_t caller,uint16_t item) {
+     if(!sst_pickup_valid(&candidate))return;
+     pthread_mutex_lock(&pickup_bridge.mu);pickup_generation();
+     if(pickup_bridge.conflict)goto done;
+-    uint32_t instance=r32(actor+8);PickupObservation *slot=NULL;
++    uint32_t instance=r32(actor+8);int slot=-1;
+     for(unsigned i=0;i<PICKUP_NATIVE_QUEUE;i++) {
+         PickupObservation *p=&pickup_bridge.observed[i];
+         if(p->actor==actor && p->instance==instance)goto done;
+-        if((!p->actor || (!p->queued && (!pickup_actor(p->actor) || r32(p->actor+8)!=p->instance))) && !slot)slot=p;
++        if((!p->actor || (!pickup_bridge.claims[i].queued && (!pickup_actor(p->actor) || r32(p->actor+8)!=p->instance))) && slot<0)slot=(int)i;
+     }
+-    if(!slot)goto done;
++    if(slot<0)goto done;
+     if(!pickup_bridge.nonce && !sst_socket_random((uint8_t*)&pickup_bridge.nonce,sizeof pickup_bridge.nonce))goto done;
+     SstPickup request={.scene=local.scene,.placed_id=r16(actor+0x136),.params=params,.item=item,
+         .sequence=++pickup_bridge.sequence};
+@@ -87,7 +87,8 @@ static void pickup_capture(uint64_t actor,uint64_t caller,uint16_t item) {
+     uint32_t epoch=sst_world_same_area(&pickup_bridge.state.scene,&local.scene)?pickup_bridge.state.epoch:0;
+     sst_pickup_begin(&pickup_bridge.state,&local.scene,epoch);
+     if(!sst_pickup_local(&pickup_bridge.state,sst_net_my_id(),&request,sst_now_ms()))goto done;
+-    *slot=(PickupObservation){.request=request,.actor=actor,.instance=instance,.generation=pickup_bridge.generation,.queued=true};
++    pickup_bridge.observed[slot]=(PickupObservation){.actor=actor,.instance=instance};
++    pickup_bridge.claims[slot]=(SstPickupOutgoing){.request=request,.generation=pickup_bridge.generation,.queued=true};
+     if(ENV("SST_TRACE"))LOG("[sst-pickup] native collection item=%u placed=%u sequence=%u\n",item,request.placed_id,request.sequence);
+ done:
+     pthread_mutex_unlock(&pickup_bridge.mu);
+@@ -108,21 +109,30 @@ static void pickup_incoming(const SstPickupCommit *commit,void *unused) {
+     // ammo, stamina or materials to another player. It authorizes removal only.
+     if(decision==SST_PICKUP_NEW)sst_pickup_applied(&pickup_bridge.state,commit);
+     if(decision!=SST_PICKUP_INVALID && decision!=SST_PICKUP_FULL)
+-        for(unsigned i=0;i<PICKUP_NATIVE_QUEUE;i++) {
+-            PickupObservation *p=&pickup_bridge.observed[i];
+-            if(p->queued && sst_pickup_key_equal(&p->request,sst_net_my_id(),&commit->pickup,commit->from))p->queued=false;
+-        }
++        sst_pickup_outgoing_receipt(pickup_bridge.claims,PICKUP_NATIVE_QUEUE,sst_net_my_id(),pickup_bridge.generation,commit);
+     if(ENV("SST_TRACE"))LOG("[sst-pickup] receipt epoch=%u item=%u from=%u snapshot=%u decision=%u\n",
+         commit->epoch,commit->pickup.item,commit->from,commit->snapshot,decision);
+     pthread_mutex_unlock(&pickup_bridge.mu);
+ }
+ 
++// The host will never record this claim (full area or tables, conflicting reward). Stop resending
++// it; the native collection already happened and is kept (collector-only).
++static void pickup_refused(const SstPickup *refused,void *unused) {
++    (void)unused;
++    pthread_mutex_lock(&pickup_bridge.mu);pickup_generation();
++    SstPickupOutgoing *claim=sst_pickup_outgoing_refused(pickup_bridge.claims,PICKUP_NATIVE_QUEUE,sst_net_my_id(),
++        pickup_bridge.generation,refused);
++    if(claim)sst_pickup_forget_local(&pickup_bridge.state,sst_net_my_id(),&claim->request);
++    if(ENV("SST_TRACE"))LOG("[sst-pickup] host refused claim item=%u placed=%u sequence=%u matched=%u\n",
++        refused->item,refused->placed_id,refused->sequence,claim!=NULL);
++    pthread_mutex_unlock(&pickup_bridge.mu);
++}
+ static void pickup_tick(Cpu *c,SstLocal local,uint64_t fm,bool allowed) {
+     (void)c;(void)fm;
+     pthread_mutex_lock(&pickup_bridge.mu);pickup_generation();
+     if(sst_net_status(NULL,0)!=SST_ONLINE) {
+         sst_pickup_reset(&pickup_bridge.state);memset(pickup_bridge.observed,0,sizeof pickup_bridge.observed);
+-        pickup_bridge.safe_since=0;
++        memset(pickup_bridge.claims,0,sizeof pickup_bridge.claims);pickup_bridge.safe_since=0;
+     }
+     if(local.valid) {
+         uint32_t epoch=sst_world_same_area(&pickup_bridge.state.scene,&local.scene)?pickup_bridge.state.epoch:0;
+@@ -131,20 +141,24 @@ static void pickup_tick(Cpu *c,SstLocal local,uint64_t fm,bool allowed) {
+     bool enabled=g_sst.sync_pickups && !pickup_bridge.conflict && sst_net_status(NULL,0)==SST_ONLINE;
+     pthread_mutex_unlock(&pickup_bridge.mu);
+     sst_net_poll_pickups(enabled?pickup_incoming:NULL,NULL);
++    sst_net_poll_pickup_refusals(enabled?pickup_refused:NULL,NULL);
+     if(!enabled || !allowed) {pickup_bridge.safe_since=0;return;}
+     uint64_t now=sst_now_ms();if(!pickup_bridge.safe_since)pickup_bridge.safe_since=now;
+     // No mutex across guest calls: model/inventory calls can enter reboot safe points.
+     pthread_mutex_lock(&pickup_bridge.mu);
+     // One ordered claim in flight. Retry until its host receipt arrives, allowing
+-    // normal-pose publication to catch up after a native item-get event.
+-    PickupObservation *first=NULL;
+-    for(unsigned i=0;i<PICKUP_NATIVE_QUEUE;i++) {
+-        PickupObservation *p=&pickup_bridge.observed[i];
+-        if(p->queued && p->generation==pickup_bridge.generation && sst_world_same_area(&p->request.scene,&local.scene) &&
+-            (!first || (int32_t)(p->request.sequence-first->request.sequence)<0))first=p;
++    // normal-pose publication to catch up after a native item-get event. A refused claim, or one
++    // with no receipt after SST_PICKUP_CLAIM_ATTEMPTS sends, retires instead of blocking the area.
++    unsigned abandoned=0;
++    int first=sst_pickup_outgoing_next(pickup_bridge.claims,PICKUP_NATIVE_QUEUE,&local.scene,pickup_bridge.generation,now,&abandoned);
++    for(unsigned i=0;abandoned && i<PICKUP_NATIVE_QUEUE;i++) {
++        SstPickupOutgoing *o=&pickup_bridge.claims[i];
++        if(!o->queued && o->attempts>=SST_PICKUP_CLAIM_ATTEMPTS && o->generation==pickup_bridge.generation &&
++            sst_pickup_forget_local(&pickup_bridge.state,sst_net_my_id(),&o->request))o->attempts=0;
+     }
+-    if(first && now-pickup_bridge.safe_since>=150 && now-first->sent_ms>=250 &&
+-        sst_net_send_pickup(&first->request))first->sent_ms=now;
++    if(abandoned && ENV("SST_TRACE"))LOG("[sst-pickup] gave up %u unanswered claim(s)\n",abandoned);
++    if(first>=0 && now-pickup_bridge.safe_since>=150 && sst_net_send_pickup(&pickup_bridge.claims[first].request))
++        sst_pickup_outgoing_sent(&pickup_bridge.claims[first],now);
+     pthread_mutex_unlock(&pickup_bridge.mu);
+ 
+ }
+@@ -211,5 +225,5 @@ static void pickup_debug_test_input(Cpu *c) {
+ }
+ RT_ON_RESET(sst_pickup_bridge_reset) {
+     sst_pickup_reset(&pickup_bridge.state);memset(pickup_bridge.observed,0,sizeof pickup_bridge.observed);
+-    pickup_bridge.generation=0;pickup_bridge.conflict=false;pickup_remote_grant=false;pickup_debug_scratch=0;
++    memset(pickup_bridge.claims,0,sizeof pickup_bridge.claims);pickup_bridge.generation=0;pickup_bridge.conflict=false;pickup_remote_grant=false;pickup_debug_scratch=0;
+ }
+-- 
+2.43.0
+

@@ -15,6 +15,30 @@ extern "C" {
 #define SST_PROTO 47
 #define SST_MAX_PLAYERS 16
 #define SST_STR 64
+// Length of the longest prefix of s within max bytes that ends on a UTF-8 code-point boundary.
+// Every place that cuts a player string (name, room, team) uses this, so a cut never splits a
+// multi-byte character; a trailing incomplete sequence (an older peer's mid-character cut) is
+// dropped too. Bytes that are not UTF-8 lead/continuation patterns are kept as single units.
+static inline size_t sst_utf8_prefix(const char *s, size_t max) {
+    const unsigned char *u = (const unsigned char *)s;
+    size_t n = 0;
+    while (n < max && u[n]) n++;
+    size_t start = n;
+    for (unsigned back = 0; back < 3 && start && (u[start - 1] & 0xc0) == 0x80; back++) start--;
+    if (!start) return n;
+    unsigned char lead = u[start - 1];
+    size_t need = lead >= 0xf0 && lead < 0xf8 ? 4 : lead >= 0xe0 && lead < 0xf0 ? 3 : lead >= 0xc0 && lead < 0xe0 ? 2 : 1;
+    // The last sequence starts at start-1 (a lead byte) and must be complete within n.
+    if (need > 1 && n - (start - 1) < need) return start - 1;
+    return n;
+}
+// snprintf("%s") for player strings: copies at most cap-1 bytes, never splitting a character.
+static inline void sst_utf8_copy(char *dst, size_t cap, const char *src) {
+    if (!dst || !cap) return;
+    size_t n = src ? sst_utf8_prefix(src, cap - 1) : 0;
+    for (size_t i = 0; i < n; i++) dst[i] = src[i];
+    dst[n] = 0;
+}
 // Pose-context bits are independent of sword(0..1) and world/motion(5..7).
 // Existing protocol45 transports preserve this byte; old clients ignore these bits.
 #define SST_POSE_CONTEXT_MASK 0x1c
@@ -213,6 +237,9 @@ typedef struct SstPickupCommit SstPickupCommit;
 typedef void (*SstPickupFn)(const SstPickupCommit *, void *);
 bool sst_net_send_pickup(const SstPickup *pickup); // true only when queued on this live connection
 void sst_net_poll_pickups(SstPickupFn fn, void *user);
+// Host refusals of this client's own pickup claims (the exact request, see sst_pickup_refusal_encode).
+typedef void (*SstPickupRefusalFn)(const SstPickup *, void *);
+void sst_net_poll_pickup_refusals(SstPickupRefusalFn fn, void *user);
 
 #include "sst_chest.h"
 void sst_net_send_chest(const SstChestReward *reward);

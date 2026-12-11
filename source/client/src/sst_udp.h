@@ -117,3 +117,7 @@ static inline bool sst_udp_spend(SstUdpBudget *b, uint64_t now, size_t bytes) {
 // (per sender, and per receiver on the host) spills to TCP, rotating through actors: owner
 // election needs some MOTION within SST_MOTION_INCUMBENT_MS, and followers need corrections.
 #define SST_UDP_MOTION_SPILL_MS 100u
+// A budget-starved pose spills to TCP at most once per SST_UDP_POSE_SPILL_MS per sender (the client
+// side caps its own spill at 10/s too), so a starved receiver keeps a fresh avatar and owner
+// election without the host converting every 30-60 Hz UDP pose into a reliable TCP frame.
+#define SST_UDP_POSE_SPILL_MS 100u

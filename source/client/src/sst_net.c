@@ -63,6 +63,15 @@ static SstScene my_scene;
 typedef struct { uint8_t kind, value; uint16_t index, from; } Flag;
 static Flag out_flags[FLAG_QUEUE], in_flags[FLAG_QUEUE];
 static int out_n, in_n;
+// Incoming flags beyond FLAG_QUEUE distinct pending keys: a host replays its whole cache (up to
+// 16 x 65536 keys) on every WORLD_REQUEST, including while the game cannot drain (a joiner on the
+// title screen). A lazily allocated dense map over the wire key space holds the excess, so a replay
+// is never truncated (which forced a recovery round trip that could overflow again). Freed when
+// drained. Guarded by mu.
+#define FLAG_KEYS (16u * 65536u)
+typedef struct { uint8_t value[FLAG_KEYS]; uint16_t from[FLAG_KEYS]; uint64_t dirty[FLAG_KEYS / 64]; } FlagSpill;
+static FlagSpill *in_spill;
+static unsigned in_spill_n, in_spill_cursor;
 // A repeated snapshot occupies one entry per logical flag, rather than one per packet.
 static uint16_t out_flag_slots[FLAG_SLOTS], in_flag_slots[FLAG_SLOTS];
 static bool recovery_needed;
@@ -87,6 +96,11 @@ static unsigned prop_carries, prop_places;
 #define PICKUP_QUEUE 256
 static SstPickupCommit in_pickups[PICKUP_QUEUE];
 static unsigned pickup_n;
+// Host refusals of this client's own claims (direction 3). One claim is in flight at a time, so a
+// small queue suffices; an overflow only falls back to the bridge's bounded retries.
+#define PICKUP_REFUSAL_QUEUE 16
+static SstPickup in_refusals[PICKUP_REFUSAL_QUEUE];
+static unsigned refusal_n;
 static SstChestReward in_chests[SST_CHESTS];
 static int chest_n;
 static bool world_request;
@@ -117,6 +131,12 @@ static uint64_t motion_eligible_since; static SstScene motion_eligible_scene;
 static void note_motion_incumbent(uint16_t id, const SstScene *scene, uint64_t now) {
     if (!id || !scene) return;
     motion_incumbent = id; motion_incumbent_at = now; motion_incumbent_scene = *scene;
+}
+// Caller holds mu. The incumbent still inside its SST_MOTION_INCUMBENT_MS window in this area, or 0.
+static uint16_t live_motion_incumbent(const SstScene *scene, uint64_t now_ms) {
+    return scene && motion_incumbent_at && motion_incumbent_at <= now_ms + SST_MOTION_FUTURE_MS &&
+        (motion_incumbent_at > now_ms || now_ms - motion_incumbent_at <= SST_MOTION_INCUMBENT_MS) &&
+        sst_world_same_area(&motion_incumbent_scene, scene) ? motion_incumbent : 0;
 }
 static uint64_t enemy_rx_at, motion_rx_at;
 static bool rejected_retry; // transient host rejection: end this connection, keep retrying
@@ -170,7 +190,7 @@ static void put16(Buf *b, uint16_t v) { put8(b, v & 0xff); put8(b, v >> 8); }
 static void put32(Buf *b, uint32_t v) { put16(b, v & 0xffff); put16(b, v >> 16); }
 static void putf(Buf *b, float f) { uint32_t v; memcpy(&v, &f, 4); put32(b, v); }
 static void putstr(Buf *b, const char *s) {
-    size_t n = strnlen(s, 255);
+    size_t n = sst_utf8_prefix(s, 255);
     put8(b, (uint8_t)n);
     for (size_t i = 0; i < n; i++) put8(b, (uint8_t)s[i]);
 }
@@ -184,6 +204,7 @@ static void getstr(Rd *r, char *out, size_t cap) {
     size_t n = get8(r), k = 0;
     for (size_t i = 0; i < n; i++) { uint8_t c = get8(r); if (k + 1 < cap) out[k++] = (char)c; }
     out[k] = 0;
+    out[sst_utf8_prefix(out, k)] = 0; // a cut (or an older peer's cut) never ends mid-character
 }
 
 // Queue a frame for the network thread. Caller holds mu.
@@ -425,11 +446,42 @@ static bool queue_flag(Flag *flags, int *count, uint16_t *slots, Flag flag) {
     flags[*count] = flag; slots[slot] = ++*count; return true;
 }
 
+// Caller holds mu. False only when the spill map cannot be allocated.
+static bool spill_flag(Flag flag) {
+    if (flag.kind >= 16) return false;
+    if (!in_spill && !(in_spill = calloc(1, sizeof *in_spill))) return false;
+    uint32_t key = (uint32_t)flag.kind * 65536 + flag.index;
+    uint64_t bit = 1ull << (key & 63);
+    if (!(in_spill->dirty[key / 64] & bit)) { in_spill->dirty[key / 64] |= bit; in_spill_n++; }
+    in_spill->value[key] |= flag.value; in_spill->from[key] = flag.from;
+    return true;
+}
+// Caller holds mu. Moves up to max spilled flags into out (key order from a rotating cursor).
+static int take_spill(Flag *out, int max) {
+    int n = 0;
+    for (unsigned scanned = 0; in_spill && in_spill_n && n < max && scanned <= FLAG_KEYS / 64; scanned++) {
+        unsigned word = in_spill_cursor % (FLAG_KEYS / 64);
+        uint64_t bits = in_spill->dirty[word];
+        for (unsigned b = 0; b < 64 && bits && n < max; b++) {
+            if (!(bits & (1ull << b))) continue;
+            unsigned key = word * 64 + b;
+            bits &= ~(1ull << b);
+            out[n++] = (Flag){.kind = (uint8_t)(key >> 16), .index = (uint16_t)key,
+                              .value = in_spill->value[key], .from = in_spill->from[key]};
+            in_spill->dirty[word] &= ~(1ull << (key & 63)); in_spill->value[key] = 0; in_spill_n--;
+        }
+        if (!in_spill->dirty[word]) in_spill_cursor = word + 1;
+    }
+    if (in_spill && !in_spill_n) { free(in_spill); in_spill = NULL; in_spill_cursor = 0; }
+    return n;
+}
+static void clear_spill(void) { free(in_spill); in_spill = NULL; in_spill_n = in_spill_cursor = 0; }
+
 // Caller holds mu. Drain old flags AND damage before asking for replacement snapshots.
 // Retain a pending refresh across the cooldown or a stalled outgoing socket.
 static void recover_after_drain(void) {
     uint64_t now = sst_now_ms();
-    if (!recovery_needed || in_n || enemy_n || status != SST_ONLINE ||
+    if (!recovery_needed || in_n || in_spill_n || enemy_n || status != SST_ONLINE ||
         send_len > 64 * 1024 || (recovery_at && now - recovery_at < 1000)) return;
     Buf empty = {0}; queue_frame(T_WORLD_REQUEST, &empty); queue_frame(T_RESYNC, &empty);
     recovery_needed = false; recovery_at = now; queue_recoveries++;
@@ -506,7 +558,7 @@ static void forget_props(uint16_t from) {
     prop_event_n = kept;
 }
 static void forget_pickups(uint16_t from) {
-    if (!from) { pickup_n = 0; return; }
+    if (!from) { pickup_n = refusal_n = 0; return; }
     unsigned kept = 0;
     for (unsigned i = 0; i < pickup_n; i++)
         if (in_pickups[i].from != from) in_pickups[kept++] = in_pickups[i];
@@ -715,7 +767,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
         uint16_t from = get16(&r);
         Flag f = {.from = from};
         f.kind = get8(&r); f.index = get16(&r); f.value = get8(&r);
-        if (!r.bad && r.o == n && !queue_flag(in_flags, &in_n, in_flag_slots, f)) {
+        if (!r.bad && r.o == n && !queue_flag(in_flags, &in_n, in_flag_slots, f) && !spill_flag(f)) {
             recovery_needed = true;
             refresh_active = refresh_done = 0; // a partial replay cannot acknowledge recovery
         }
@@ -859,7 +911,14 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
         break;
     }
     case T_PICKUP: {
-        SstPickupCommit commit;
+        SstPickupCommit commit; SstPickup refused;
+        if (sst_pickup_refusal_decode(body, n, &refused)) {
+            bool seen = false;
+            for (unsigned i = 0; i < refusal_n && !seen; i++)
+                seen = in_refusals[i].sequence == refused.sequence && sst_pickup_key_equal(&in_refusals[i], my_id, &refused, my_id);
+            if (!seen && refusal_n < PICKUP_REFUSAL_QUEUE && status == SST_ONLINE) in_refusals[refusal_n++] = refused;
+            break;
+        }
         if (!sst_pickup_commit_decode(body, n, &commit)) break;
         SstPlayer *source = player(commit.from, false);
         commit.presence_generation = commit.from == my_id ? atomic_load(&generation) :
@@ -1091,7 +1150,7 @@ out:
     in_n = enemy_n = motion_n = anim_n = chest_n = prop_n = prop_event_n = 0; motion_incumbent_at = 0; motion_eligible_since = 0; world_request = false;
     forget_pickups(0);
     refresh_active = refresh_done = 0;
-    memset(in_flag_slots, 0, sizeof in_flag_slots); recovery_needed = false;
+    memset(in_flag_slots, 0, sizeof in_flag_slots); clear_spill(); recovery_needed = false;
     pthread_mutex_unlock(&mu);
     sst_socket_close(fd);
 }
@@ -1160,7 +1219,7 @@ void sst_net_start(const SstConfig *c) {
     my_id = 0;
     have_scene = false;
     out_n = in_n = 0;
-    memset(out_flag_slots, 0, sizeof out_flag_slots); memset(in_flag_slots, 0, sizeof in_flag_slots);
+    memset(out_flag_slots, 0, sizeof out_flag_slots); memset(in_flag_slots, 0, sizeof in_flag_slots); clear_spill();
     recovery_needed = false; recovery_at = 0; queue_recoveries = 0;
     enemy_n = motion_n = anim_n = chest_n = prop_n = prop_event_n = 0; motion_incumbent_at = 0; motion_eligible_since = 0; world_request = false;
     forget_pickups(0);
@@ -1330,6 +1389,7 @@ void sst_net_poll_flags(SstFlagFn fn, void *user) {
     int n = in_n;
     memcpy(local, in_flags, n * sizeof *local);
     in_n = 0;
+    n += take_spill(local + n, FLAG_QUEUE - n); // a replay's excess, one queue's worth per frame
     memset(in_flag_slots, 0, sizeof in_flag_slots); recover_after_drain();
     pthread_mutex_unlock(&mu);
     for (int i = 0; i < n; i++) fn(local[i].kind, local[i].index, local[i].value, local[i].from, user);
@@ -1357,7 +1417,7 @@ uint32_t sst_net_request_world_tracked(void) {
 SstWorldRefresh sst_net_world_refresh(uint32_t token) {
     pthread_mutex_lock(&mu);
     SstWorldRefresh state = !token || status != SST_ONLINE || token != refresh_active || recovery_needed ?
-        SST_REFRESH_INVALID : refresh_done != token || in_n || chest_n ? SST_REFRESH_WAITING : SST_REFRESH_READY;
+        SST_REFRESH_INVALID : refresh_done != token || in_n || in_spill_n || chest_n ? SST_REFRESH_WAITING : SST_REFRESH_READY;
     pthread_mutex_unlock(&mu);
     return state;
 }
@@ -1398,7 +1458,15 @@ void sst_net_send_motion(const SstEnemyMotion *m) {
         for (int i = 0; i < 3; i++) put16(&b, (uint16_t)m->rot[i]);
         for (int i = 0; i < 3; i++) putf(&b, m->velocity[i]);
         queue_live(T_MOTION, &b,m->key);
-        note_motion_incumbent(my_id, &m->scene, sst_now_ms());
+        // Self-incumbency follows the election (the host's motion_owner rule), not merely our own sends.
+        // A relayed MOTION from another player is the host's acceptance of that player: while it is live
+        // and eligible the host drops ours, so a send of ours (e.g. later in the same tick the election
+        // ran) must not overwrite that evidence, or this client keeps electing itself while the host
+        // discards its packets. An ineligible incumbent (paused, in an event) does not hold the area.
+        uint64_t now_ms = sst_now_ms();
+        uint16_t incumbent = live_motion_incumbent(&m->scene, now_ms);
+        if (sst_motion_owner_sticky(my_id, true, &m->scene, cfg.team, players, SST_MAX_PLAYERS, now_ms, incumbent) == my_id)
+            note_motion_incumbent(my_id, &m->scene, now_ms);
     }
     pthread_mutex_unlock(&mu);
 }
@@ -1515,6 +1583,13 @@ void sst_net_poll_pickups(SstPickupFn fn, void *user) {
     pthread_mutex_unlock(&mu);
     if (fn) for (unsigned i = 0; i < count; i++) fn(&batch[i], user);
 }
+void sst_net_poll_pickup_refusals(SstPickupRefusalFn fn, void *user) {
+    SstPickup batch[PICKUP_REFUSAL_QUEUE]; unsigned count;
+    pthread_mutex_lock(&mu);
+    count = refusal_n; memcpy(batch, in_refusals, count * sizeof *batch); refusal_n = 0;
+    pthread_mutex_unlock(&mu);
+    if (fn) for (unsigned i = 0; i < count; i++) fn(&batch[i], user);
+}
 void sst_net_send_chest(const SstChestReward *r) {
     if (!sst_chest_valid(r)) return;
     pthread_mutex_lock(&mu);
@@ -1537,9 +1612,7 @@ uint16_t sst_net_motion_owner(const SstScene *scene, bool eligible) {
     eligible = eligible && sst_motion_enabled() && !(sst_world_pose_flags() & 0xc0);
     pthread_mutex_lock(&mu);
     uint64_t now_ms = sst_now_ms();
-    uint16_t incumbent = scene && motion_incumbent_at && motion_incumbent_at <= now_ms + SST_MOTION_FUTURE_MS &&
-        (motion_incumbent_at > now_ms || now_ms - motion_incumbent_at <= SST_MOTION_INCUMBENT_MS) &&
-        sst_world_same_area(&motion_incumbent_scene, scene) ? motion_incumbent : 0;
+    uint16_t incumbent = live_motion_incumbent(scene, now_ms);
     if (!eligible || !scene) motion_eligible_since = 0;
     else if (!motion_eligible_since || !sst_world_same_area(&motion_eligible_scene, scene)) {
         motion_eligible_since = now_ms; motion_eligible_scene = *scene;

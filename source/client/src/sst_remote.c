@@ -116,7 +116,7 @@ int sst_remote_sample(const SstScene *local, const SstPlayer *ps, int count, dou
         out[n].id = p->id;
         out[n].presence_generation = p->presence_generation;
         out[n].tick_a = s->poses.shown_a; out[n].tick_c = s->poses.shown_c; out[n].tick_t = s->poses.shown_t;
-        snprintf(out[n].name, sizeof out[n].name, "%s", p->name);
+        sst_utf8_copy(out[n].name, sizeof out[n].name, p->name);
         out[n++].pose = smooth;
     }
     for (int j = 0; j < SST_MAX_PLAYERS; j++)

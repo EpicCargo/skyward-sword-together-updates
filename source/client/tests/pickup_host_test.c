@@ -52,6 +52,18 @@ int main(void) {
     setup(h);request(h,0,sample(1,1));epoch=result(&h->peer[0]).epoch;
     for(unsigned i=0;i<4;i++)h->peer[i].scene.room=8;
     pickup_prune(h);assert(sst_pickup_host_begin(&h->pickups,&area)!=epoch);
-    free(h);puts("pickup host PASS: authenticated claims, collector ACK, cross-area team gain, no-award retries/snapshots, sequence and area epochs");
+    // A full area refuses explicitly, to the claimer only, so it stops resending (before: silence,
+    // and the claimer retried the oldest claim every 250 ms forever, blocking later ones).
+    setup(h);for(unsigned i=0;i<SST_PICKUPS_PER_AREA;i++)request(h,0,sample(10+i,i+1));
+    clear_tx(h);request(h,0,sample(300,SST_PICKUPS_PER_AREA+1));
+    SstPickup refused;assert(h->peer[0].tx_n>=5 && h->peer[0].tx[4]==PICKUP && rd32(h->peer[0].tx)-1+5==h->peer[0].tx_n);
+    assert(sst_pickup_refusal_decode(h->peer[0].tx+5,h->peer[0].tx_n-5,&refused));
+    assert(refused.placed_id==300 && refused.sequence==SST_PICKUPS_PER_AREA+1);
+    assert(!h->peer[1].tx_n && !h->peer[2].tx_n && !h->peer[0].closing);
+    // So does a conflicting reward for a recorded key; a recorded key itself stays a duplicate.
+    clear_tx(h);SstPickup conflict=sample(10,SST_PICKUPS_PER_AREA+2);conflict.item=3;conflict.params=3|(255u<<10);
+    request(h,0,conflict);assert(sst_pickup_refusal_decode(h->peer[0].tx+5,h->peer[0].tx_n-5,&refused) && !h->peer[1].tx_n);
+    clear_tx(h);request(h,1,sample(10,1));assert(result(&h->peer[1]).snapshot);
+    free(h);puts("pickup host PASS: authenticated claims, collector ACK, cross-area team gain, no-award retries/snapshots, sequence and area epochs, explicit refusal when full");
     return 0;
 }

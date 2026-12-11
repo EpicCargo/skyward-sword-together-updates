@@ -293,6 +293,8 @@ test: $(B)/prop_roster_test $(B)/origin_test $(B)/geometry_only_test $(B)/phase_
 	./$(B)/fuzz_host_test
 	./$(B)/lifecycle_soak_test --quiet --seconds 30
 	./$(B)/udp_queue_test
+	./$(B)/host_catchup_test
+	./$(B)/flag_spill_test
 	python3 tests/queue_e2e.py
 	python3 tests/queue_e2e.py tests/fixtures/queue-backlog.json
 	python3 tests/refresh_e2e.py
@@ -443,6 +445,18 @@ test: $(B)/host_id_wrap_test
 
 $(B)/host_id_wrap_test: tests/host_id_wrap_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -DSST_HOST_TEST_HOOKS -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ tests/host_id_wrap_test.c $(LIB) $(LDLIBS)
+
+# A maximal WORLD_REQUEST replay is paced by the host send queue; starved POSE spills are rate limited.
+test: $(B)/host_catchup_test
+
+$(B)/host_catchup_test: tests/host_catchup_test.c $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ tests/host_catchup_test.c $(filter-out src/sst_host.c,$(LIB)) $(LDLIBS)
+
+# A maximal flag replay is kept while the game does not drain; player strings cut on code points.
+test: $(B)/flag_spill_test
+
+$(B)/flag_spill_test: tests/flag_spill_test.c $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ tests/flag_spill_test.c $(filter-out src/sst_net.c,$(LIB)) $(LDLIBS)
 
 # A peer that stops reading is released at its send-queue limit, not after 30 s.
 test: $(B)/host_slow_reader_test

@@ -272,8 +272,59 @@ static void personal_decisions(void) {
     free(s);
 }
 
+// A full area (or any never-recorded claim) must not block later claims forever. The host answers
+// with a refusal naming the exact request; a claim that gets nothing retires after bounded sends.
+static void outgoing_claims(void) {
+    SstScene here=scene(1);
+    // Refusal codec: direction 3 carries the exact request; commits and requests do not decode as one.
+    SstPickup refused=pickup(1,300,257,4),decoded;uint8_t bytes[SST_PICKUP_WIRE_MAX];
+    size_t n=sst_pickup_refusal_encode(&refused,bytes,sizeof bytes);
+    assert(n==25+5 && bytes[0]==3 && sst_pickup_refusal_decode(bytes,n,&decoded) && !memcmp(&decoded,&refused,sizeof decoded));
+    SstPickupCommit c;assert(!sst_pickup_commit_decode(bytes,n,&c) && !sst_pickup_decode(bytes,n,&decoded));
+    n=sst_pickup_encode(&refused,bytes,sizeof bytes);assert(n && !sst_pickup_refusal_decode(bytes,n,&decoded));
+    // Host: the 257th distinct claim in one area is FULL; the 256 receipts stay.
+    SstPickupHost *h=calloc(1,sizeof *h);assert(h && sst_pickup_host_begin(h,&here));
+    for(unsigned i=0;i<SST_PICKUPS_PER_AREA;i++){SstPickup p=pickup(1,i,i+1,4);assert(sst_pickup_host_claim(h,1,&p,&c)==SST_PICKUP_CLAIM_NEW);}
+    SstPickup over=pickup(1,300,257,4);assert(sst_pickup_host_claim(h,1,&over,&c)==SST_PICKUP_CLAIM_FULL);
+    free(h);
+    // Client queue: the oldest claim is in flight; later claims wait behind it.
+    SstPickupOutgoing q[4]={{.request=pickup(1,300,257,4),.generation=9,.queued=true},
+        {.request=pickup(1,301,258,4),.generation=9,.queued=true},{.request=pickup(2,302,259,4),.generation=9,.queued=true},
+        {.request=pickup(1,303,260,4),.generation=8,.queued=true}};
+    unsigned abandoned=0;uint64_t now=1000;
+    int first=sst_pickup_outgoing_next(q,4,&here,9,now,&abandoned);assert(first==0 && !abandoned);
+    sst_pickup_outgoing_sent(&q[0],now);
+    assert(sst_pickup_outgoing_next(q,4,&here,9,now+SST_PICKUP_RETRY_MS-1,NULL)==-1); // in flight
+    assert(sst_pickup_outgoing_next(q,4,&here,9,now+SST_PICKUP_RETRY_MS,NULL)==0);    // resend the same one
+    // An explicit refusal retires exactly that request (key + sequence), and the next claim goes out.
+    SstPickup other_seq=q[0].request;other_seq.sequence=999;
+    assert(!sst_pickup_outgoing_refused(q,4,7,9,&other_seq) && q[0].queued);
+    assert(!sst_pickup_outgoing_refused(q,4,7,8,&q[0].request) && q[0].queued); // old generation
+    assert(sst_pickup_outgoing_refused(q,4,7,9,&q[0].request)==&q[0] && !q[0].queued);
+    assert(sst_pickup_outgoing_next(q,4,&here,9,now+1,NULL)==1);
+    // No answer at all: after SST_PICKUP_CLAIM_ATTEMPTS sends the claim retires instead of blocking.
+    unsigned sends=0;now=5000;
+    for(;;) {
+        first=sst_pickup_outgoing_next(q,4,&here,9,now,&abandoned);
+        if(first!=1)break;
+        sst_pickup_outgoing_sent(&q[1],now);sends++;now+=SST_PICKUP_RETRY_MS;
+    }
+    assert(sends==SST_PICKUP_CLAIM_ATTEMPTS && abandoned==1 && !q[1].queued && first==-1); // nothing else here
+    assert(sst_pickup_outgoing_next(q,4,&q[2].request.scene,9,now,NULL)==2);           // other area unaffected
+    // A receipt retires the key it names.
+    SstPickupCommit receipt={.pickup=q[2].request,.epoch=4,.from=7,.snapshot=true};
+    sst_pickup_outgoing_receipt(q,4,7,9,&receipt);assert(!q[2].queued && q[3].queued);
+    // Forgetting the uncommitted local proof of a refused claim frees its record; a committed one stays.
+    SstPickupState *s=calloc(1,sizeof *s);assert(s && sst_pickup_begin(s,&here,0));
+    SstPickup mine=pickup(1,300,257,4);assert(sst_pickup_local(s,7,&mine,100));
+    SstPickup wrong=mine;wrong.sequence=1;assert(!sst_pickup_forget_local(s,7,&wrong));
+    assert(sst_pickup_forget_local(s,7,&mine));
+    for(unsigned i=0;i<SST_PICKUP_RECORDS;i++)assert(!s->records[i].used);
+    free(s);
+}
+
 int main(void) {
-    registry_and_codecs();host_ledger();personal_decisions();
-    puts("pickup state PASS: consumed-only registry, native drop/rarity/class guards, strict codecs, non-evicting claims, source-token identity, cross-area consumption records and local/snapshot dedup");
+    registry_and_codecs();host_ledger();personal_decisions();outgoing_claims();
+    puts("pickup state PASS: consumed-only registry, native drop/rarity/class guards, strict codecs, non-evicting claims, source-token identity, cross-area consumption records and local/snapshot dedup; refused or unanswered claims retire without blocking the area");
     return 0;
 }

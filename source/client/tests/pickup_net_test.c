@@ -20,6 +20,8 @@ static void incoming(SstPickupCommit c) {
 static unsigned count;static SstPickupCommit delivered;
 static void consume(const SstPickupCommit *c,void *user){(void)user;count++;delivered=*c;}
 static void drain(unsigned expected){count=0;sst_net_poll_pickups(consume,NULL);assert(count==expected && !pickup_n);}
+static unsigned refused_count;static SstPickup refused_last;
+static void refused_seen(const SstPickup *p,void *user){(void)user;refused_count++;refused_last=*p;}
 int main(void) {
     setup();SstPickupCommit c={.pickup=sample(1,1),.from=2,.epoch=3};
     incoming(c);assert(pickup_n==1);drain(1);
@@ -53,7 +55,13 @@ int main(void) {
     assert(sst_net_send_pickup(&p) && sendbuf[4]==T_PICKUP);
     SstPickup decoded;assert(sst_pickup_decode(sendbuf+5,send_len-5,&decoded));
     status=SST_OFFLINE;size_t before=send_len;assert(!sst_net_send_pickup(&p) && send_len==before);
+    // A host refusal of our own claim reaches the bridge once (duplicates coalesce), never as a commit.
+    setup();p=sample(300,257);n=sst_pickup_refusal_encode(&p,bytes,sizeof bytes);assert(n);
+    on_frame(T_PICKUP,bytes,n);on_frame(T_PICKUP,bytes,n);drain(0);assert(refusal_n==1);
+    refused_count=0;sst_net_poll_pickup_refusals(refused_seen,NULL);
+    assert(refused_count==1 && refused_last.placed_id==300 && refused_last.sequence==257 && !refusal_n);
+    on_frame(T_PICKUP,bytes,n);forget_pickups(0);assert(!refusal_n); // a reconnect forgets them
     sock=SST_INVALID_SOCKET;free(sendbuf);sendbuf=NULL;send_len=send_cap=0;
-    puts("pickup transport PASS: direction, cross-area authority, collector ACK, retained commits, snapshot scope, bounded queue, reconnect reset");
+    puts("pickup transport PASS: refusals, direction, cross-area authority, collector ACK, retained commits, snapshot scope, bounded queue, reconnect reset");
     return 0;
 }
