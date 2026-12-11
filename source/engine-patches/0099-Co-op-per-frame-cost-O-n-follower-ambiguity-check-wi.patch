@@ -1,0 +1,93 @@
+From 6beda11347aeb183504a3fab44b708d5df206c07 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Fri, 11 Dec 2026 06:07:07 -0500
+Subject: [PATCH] Co-op per-frame cost: O(n) follower ambiguity check with
+ hinted track lookup; rig palettes uploaded without a stack bounce
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/hle/sst_world.c   | 36 ++++++++++++++++++++++++------------
+ runtime/nvn/vulkan/exec.c | 10 ++++++++++
+ 2 files changed, 34 insertions(+), 12 deletions(-)
+
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index b8b0a67..5de3143 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -2201,6 +2201,24 @@ static bool motion_source_live(const SstMotionTrack *track, const SstPlayer *pla
+     }
+     return false;
+ }
++// out[i]: another discovered actor (live or not) has actors[i]'s key and profile. One O(n) pass
++// with open addressing over the whole list replaces a pairwise O(n^2) scan per live actor.
++static void actors_ambiguous(bool out[SST_ENEMIES]) {
++    enum { SLOTS = 4 * SST_ENEMIES }; // power of two, load <= 1/4
++    uint16_t first[SLOTS]; // actors[] index + 1 of the first actor seen with a key/profile pair
++    memset(first, 0, sizeof first);
++    for (unsigned i = 0; i < actor_count; i++) {
++        out[i] = false;
++        uint64_t h = (actors[i].key ^ (uint64_t)actors[i].profile << 48) * 0x9e3779b97f4a7c15ull;
++        for (unsigned at = (unsigned)(h >> 54) & (SLOTS - 1);; at = (at + 1) & (SLOTS - 1)) {
++            unsigned f = first[at];
++            if (!f) { first[at] = (uint16_t)(i + 1); break; }
++            if (actors[f - 1].key == actors[i].key && actors[f - 1].profile == actors[i].profile) {
++                out[i] = out[f - 1] = true; break;
++            }
++        }
++    }
++}
+ static void follow_frame(uint64_t now) {
+     if (!motion_follow) return;
+     now = sst_now_ms();
+@@ -2240,21 +2258,15 @@ static void follow_frame_body(uint64_t now) {
+     // Pose timestamps were copied under the network lock. Sample afterward so
+     // a pose received during the tree traversal is not rejected as "future".
+     now = sst_now_ms();
++    bool ambiguous[SST_ENEMIES], marked = false;
+     for (unsigned i = 0; i < actor_count; i++) {
+         const Actor *a = &actors[i];
+         if (!motion_actor_live(a, local.scene.room)) continue;
+-        bool ambiguous = false;
+-        for (unsigned j = 0; j < actor_count; j++)
+-            if (j != i && actors[j].key == a->key && actors[j].profile == a->profile) ambiguous = true;
+-        if (ambiguous) continue;
+-        const SstMotionTrack *track = NULL;
+-        for (unsigned j = 0; j < SST_ENEMIES; j++) {
+-            const SstMotionTrack *candidate = &motion.actors[j];
+-            if (candidate->used && candidate->has_target && candidate->key == a->key &&
+-                candidate->instance == a->instance && candidate->profile == a->profile) {
+-                track = candidate; break;
+-            }
+-        }
++        if (!marked) { actors_ambiguous(ambiguous); marked = true; }
++        if (ambiguous[i]) continue;
++        // Track keys are unique (sst_motion_track): the hinted lookup is the old first-match scan.
++        const SstMotionTrack *track = sst_motion_track(&motion, a->key, a->instance);
++        if (track && track->profile != a->profile) track = NULL;
+         float pos[3], velocity[3]; int16_t rotation[3];
+         if (!track || !motion_source_live(track, players, count, now) ||
+             !sst_motion_sample(&motion, a->key, a->instance, now, pos, rotation, velocity)) continue;
+diff --git a/runtime/nvn/vulkan/exec.c b/runtime/nvn/vulkan/exec.c
+index a2c714a..59768eb 100644
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -2098,6 +2098,16 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
+     if (size > r.size && r.size) size = r.size;
+     if (size < 16) size = 16;
+     if (sst_replay_transform && stage == 0 && (idx == 0 || idx == 3 || idx == 4) && size <= 0x10000) {
++        if (sst_replay_rig && idx != 0) {
++            // Streamed palettes replace every byte and never read the guest copy: upload the rig's
++            // own placed palette (render-thread SstRigPose, distinct from guest and transient memory,
++            // read before any other rig call) instead of bouncing it through a 64 KB stack copy.
++            const void *palette = sst_rig_uniform_palette(sst_replay_rig, sst_replay_rig_mesh, sst_replay_pose,
++                                                          sst_replay_view, idx, size);
++            if (palette) return ubo_span(vk_transient_copy(palette, size, 256), size);
++            sst_replay_failed = true;
++            return ubo_span(vk_transient_copy(zeros, size, 256), size);
++        }
+         // Transform in ordinary CPU memory before uploading. Reading back a write-combined
+         // Vulkan upload allocation for every matrix element stalls discrete GPUs badly.
+         float m[0x10000 / sizeof(float)];
+-- 
+2.43.0
+

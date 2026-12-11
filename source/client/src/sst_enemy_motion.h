@@ -88,6 +88,10 @@ void sst_motion_observe_at(SstMotionState *s, uint64_t key, uint32_t instance, u
 bool sst_motion_receive(SstMotionState *s, const SstEnemyMotion *m, uint64_t now);
 bool sst_motion_sample(const SstMotionState *s, uint64_t key, uint32_t instance, uint64_t now,
                         float pos[3], int16_t rot[3], float velocity[3]);
+// The track a follower applies to actor (key, instance): used, has a target, same key and instance.
+// Exactly the first match of a scan over actors[] (hinted O(1), full scan on a hint miss). No
+// liveness check: sst_motion_sample still decides whether it is fresh enough to show.
+const SstMotionTrack *sst_motion_track(const SstMotionState *s, uint64_t key, uint32_t instance);
 void sst_motion_configure(bool enabled);
 bool sst_motion_enabled(void);
 #ifdef __cplusplus

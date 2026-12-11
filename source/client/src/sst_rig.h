@@ -86,6 +86,11 @@ bool sst_rig_remote_prepare(uint16_t id, uint32_t presence, uint32_t tick_a, uin
 // false: the remote cannot show this mesh (caller skips the draw).
 bool sst_rig_uniform(SstRigPose *pose, uint16_t mesh, const SstPose *remote, const float view[12],
                      unsigned buffer, void *uniform, size_t size);
+// Buffers 3/4 only: the size bytes sst_rig_uniform would write, borrowed from pose's cached view-space
+// palette (same checks and stats; NULL when denied) so a caller can upload them without a bounce
+// copy. The uniform's previous contents never matter for these buffers. Read before the next call on pose.
+const void *sst_rig_uniform_palette(SstRigPose *pose, uint16_t mesh, const SstPose *remote, const float view[12],
+                                    unsigned buffer, size_t size);
 // solved counts solver runs; solve_reused counts draws served by the solve of the same pose tick.
 typedef struct { uint64_t solved, solve_failed, packets, received, rejected, prepared, uniform_ok, uniform_denied, solve_reused; } SstRigStats;
 SstRigStats sst_rig_stats(void);

@@ -614,6 +614,7 @@ static uint64_t fnv(uint64_t h, const void *p, size_t n) {
 // draws of the body (meshes 6/9/12 share the 368-matrix palette), the head and a model-only sword,
 // buffers 0/3/4 for skinned meshes as the Vulkan uniform hook issues them.
 enum { PEERS = 3, RX_FRAMES = 600, BODY2_MESH = 9, BODY3_MESH = 12 };
+static void replay_uniform_path(SstRigPose *pose, unsigned peers, uint32_t tick, uint64_t now);
 static void receiver_path(void) {
     sst_rig_remote_reset();
     CHECK(sst_rig_load_brres(brres_data, brres_size));
@@ -738,8 +739,163 @@ static void receiver_path(void) {
            "uniforms (palette build + transforms) %.2f us, total %.2f us\n", PEERS,
            t_rx / RX_FRAMES * 1e6, t_prepare / RX_FRAMES * 1e6, t_uniform / RX_FRAMES * 1e6,
            (t_rx + t_prepare + t_uniform) / RX_FRAMES * 1e6);
+    replay_uniform_path(pose, PEERS, 100 + (RX_FRAMES - 1) / 2, 1000000 + (uint64_t)(RX_FRAMES - 1) * 16);
     sst_rig_remote_reset();
     sst_rig_unload();
+}
+
+// ------------------------------------------------------------------ replay uniform hook (engine exec.c cbuf_info)
+// CPU replica of the Vulkan replay uniform hook for streamed remotes. old_hook is the previous engine code
+// verbatim (guest -> 64 KB stack copy -> sst_rig_uniform -> transient upload); new_hook borrows the placed
+// palette for buffers 3/4 (sst_rig_uniform_palette) and keeps the stack copy for buffer 0, where guest bytes
+// outside the model matrix survive. The "transient ring" is ordinary memory here, so the timings show the
+// copies saved, not the write-combined upload cost of a real GPU mapping.
+enum { RING_BYTES = 8u << 20 };
+static uint8_t *ring;
+static size_t ring_used;
+static const uint8_t *transient_copy(const void *data, size_t size) {
+    size_t off = (ring_used + 255) & ~(size_t)255;
+    if (off + size > RING_BYTES) off = 0;
+    ring_used = off + size;
+    memcpy(ring + off, data, size);
+    return ring + off;
+}
+static const uint8_t hook_zeros[0x10000];
+static bool hook_failed;
+static const uint8_t *old_hook(SstRigPose *rig, uint16_t mesh, const SstPose *pose, const float *view, int idx,
+                               const void *guest, size_t size) {
+    float m[0x10000 / sizeof(float)];
+    memcpy(m, guest, size);
+    if (rig && sst_rig_uniform(rig, mesh, pose, view, idx, m, size)) return transient_copy(m, size);
+    hook_failed = true;
+    return transient_copy(hook_zeros, size);
+}
+static const uint8_t *new_hook(SstRigPose *rig, uint16_t mesh, const SstPose *pose, const float *view, int idx,
+                               const void *guest, size_t size) {
+    if (rig && idx != 0) {
+        const void *palette = sst_rig_uniform_palette(rig, mesh, pose, view, idx, size);
+        if (palette) return transient_copy(palette, size);
+        hook_failed = true;
+        return transient_copy(hook_zeros, size);
+    }
+    float m[0x10000 / sizeof(float)];
+    memcpy(m, guest, size);
+    if (rig && sst_rig_uniform(rig, mesh, pose, view, idx, m, size)) return transient_copy(m, size);
+    hook_failed = true;
+    return transient_copy(hook_zeros, size);
+}
+typedef const uint8_t *(*Hook)(SstRigPose *, uint16_t, const SstPose *, const float *, int, const void *, size_t);
+typedef struct { uint16_t mesh; int idx; size_t size; } HookDraw;
+// One replay draw through a hook; returns its observable result: upload bytes, failure flag, stat deltas.
+static uint64_t hook_result(Hook hook, SstRigPose *rig, const HookDraw *d, const SstPose *remote, const float *view,
+                            const uint8_t *guest, uint64_t h) {
+    SstRigStats before = sst_rig_stats();
+    hook_failed = false;
+    const uint8_t *out = hook(rig, d->mesh, remote, view, d->idx, guest, d->size);
+    SstRigStats after = sst_rig_stats();
+    uint64_t ok = after.uniform_ok - before.uniform_ok, denied = after.uniform_denied - before.uniform_denied;
+    h = fnv(h, out, d->size);
+    h = fnv(h, &hook_failed, sizeof hook_failed);
+    h = fnv(h, &ok, sizeof ok); h = fnv(h, &denied, sizeof denied);
+    return h;
+}
+static void replay_uniform_path(SstRigPose *pose, unsigned peers, uint32_t tick, uint64_t now) {
+    ring = malloc(RING_BYTES);
+    CHECK(ring != NULL);
+    if (!ring) return;
+    static uint8_t guest[0x10000], guest_b[0x10000], guest_keep[0x10000];
+    for (unsigned i = 0; i < sizeof guest; i++) { guest[i] = (uint8_t)(i * 37 + 11); guest_b[i] = (uint8_t)~guest[i]; }
+    memcpy(guest_keep, guest, sizeof guest);
+    float view[12] = {0.8f, 0, -0.6f, 10, 0, 1, 0, -120, 0.6f, 0, 0.8f, -300};
+    float bad_view[12]; memcpy(bad_view, view, sizeof view); bad_view[3] = NAN;
+    // The replay's draws (buffer 0 = model matrix in cbuf 3, 3/4 = palettes) and every deny path.
+    const HookDraw draws[] = {
+        {BODY_MESH, 0, 176}, {BODY_MESH, 3, 368 * 48}, {BODY_MESH, 4, 368 * 48},
+        {9, 0, 176}, {9, 3, 368 * 48}, {9, 4, 368 * 48}, {12, 3, 368 * 48}, {12, 4, 368 * 48},
+        {HEAD_MESH, 0, 176}, {HEAD_MESH, 3, 24 * 48}, {HEAD_MESH, 4, 24 * 48}, {SWORD_MESH, 0, 176},
+        {BODY_MESH, 3, 100 * 48}, {HEAD_MESH, 4, 7 * 48},                   // shorter ranges: prefix of the cache
+        {BODY_MESH, 3, 369 * 48}, {HEAD_MESH, 4, 25 * 48},                  // past the model's view matrices
+        {BODY_MESH, 3, 368 * 48 - 4}, {BODY_MESH, 4, 16}, {BODY_MESH, 0, 96}, // not whole matrices / too short
+        {SWORD_MESH, 3, 48}, {SWORD_MESH, 4, 96}, {40, 3, 48}, {63, 4, 96}, // no skinning for this mesh
+        {64, 3, 48}, {0xffff, 4, 48}, {64, 0, 176},                         // outside the mesh table
+        {BODY_MESH, 3, 0x10000 - 0x10000 % 48},
+    };
+    enum { DRAWS = sizeof draws / sizeof *draws };
+    SstRigPose idle; memset(&idle, 0, sizeof idle); // a peer without a ready skeleton
+    uint64_t h_old = 0xcbf29ce484222325ull, h_new = h_old, h_new_b = h_old;
+    unsigned cases = 0;
+    for (unsigned round = 0; round < 40; round++) {
+        float t = (float)(round % 8) / 8.0f;
+        for (unsigned p = 0; p < peers; p++) {
+            SstPose remote = {0};
+            remote.pos[0] = 100.0f * p + round; remote.pos[2] = 40.0f; remote.rot[1] = (int16_t)(2500 * p + 311 * round);
+            for (unsigned v = 0; v < 3; v++) {
+                const float *cam = v == 2 ? bad_view : view;
+                for (unsigned k = 0; k < DRAWS; k++)
+                    for (unsigned which = 0; which < 3; which++) { // ready peer, idle peer, no rig at all
+                        SstRigPose *rig = which == 0 ? &pose[p] : which == 1 ? &idle : NULL;
+                        // Each hook sees the same rig cache state: both start from a fresh prepare.
+                        sst_rig_remote_prepare((uint16_t)(2 + p), 7, tick - 3, tick - 2, t, now, &pose[p]);
+                        h_old = hook_result(old_hook, rig, &draws[k], &remote, cam, guest, h_old);
+                        sst_rig_remote_prepare((uint16_t)(2 + p), 7, tick - 3, tick - 2, t, now, &pose[p]);
+                        h_new = hook_result(new_hook, rig, &draws[k], &remote, cam, guest, h_new);
+                        // Different guest contents: palettes ignore them, buffer 0 keeps them outside +64..+112.
+                        sst_rig_remote_prepare((uint16_t)(2 + p), 7, tick - 3, tick - 2, t, now, &pose[p]);
+                        uint64_t a = hook_result(old_hook, rig, &draws[k], &remote, cam, guest_b, 0);
+                        sst_rig_remote_prepare((uint16_t)(2 + p), 7, tick - 3, tick - 2, t, now, &pose[p]);
+                        uint64_t b = hook_result(new_hook, rig, &draws[k], &remote, cam, guest_b, 0);
+                        CHECK(a == b);
+                        h_new_b = fnv(h_new_b, &b, sizeof b);
+                        cases++;
+                    }
+            }
+            // Cached draws in sequence (no prepare between): the palette cache serves later meshes.
+            uint64_t seq_old = 0, seq_new = 0;
+            sst_rig_remote_prepare((uint16_t)(2 + p), 7, tick - 3, tick - 2, t, now, &pose[p]);
+            for (unsigned k = 0; k < DRAWS; k++) seq_old = hook_result(old_hook, &pose[p], &draws[k], &remote, view, guest, seq_old);
+            sst_rig_remote_prepare((uint16_t)(2 + p), 7, tick - 3, tick - 2, t, now, &pose[p]);
+            for (unsigned k = 0; k < DRAWS; k++) seq_new = hook_result(new_hook, &pose[p], &draws[k], &remote, view, guest, seq_new);
+            CHECK(seq_old == seq_new);
+        }
+    }
+    CHECK(h_old == h_new);
+    CHECK(!memcmp(guest, guest_keep, sizeof guest)); // guest memory is only ever read
+    printf("rig_bench: replay hook old/new %u draws (%u kinds incl. every deny path, 3 rig states, 2 guest fills): "
+           "uploads, failure flags and stats %s (hash %016llx)\n", cases, (unsigned)DRAWS,
+           h_old == h_new ? "identical" : "DIFFER", (unsigned long long)h_new);
+
+    // Timing: a peer's body (3 meshes) and head per render frame, buffers 0/3/4, as the Vulkan hook sees them.
+    const HookDraw frame[] = {{BODY_MESH, 0, 176}, {BODY_MESH, 3, 368 * 48}, {BODY_MESH, 4, 368 * 48},
+                              {9, 0, 176}, {9, 3, 368 * 48}, {9, 4, 368 * 48},
+                              {12, 0, 176}, {12, 3, 368 * 48}, {12, 4, 368 * 48},
+                              {HEAD_MESH, 0, 176}, {HEAD_MESH, 3, 24 * 48}, {HEAD_MESH, 4, 24 * 48}};
+    enum { FRAME_DRAWS = sizeof frame / sizeof *frame, REPEAT = 400 };
+    // cold: a new pose every frame (palette build + transforms dominate); warm: the same pose and camera drawn
+    // again (another pass), served from the placed-palette cache, so only the hook's own copies remain.
+    double t_hook[2][2] = {{0, 0}, {0, 0}};
+    volatile uint8_t sink = 0;
+    for (unsigned warm = 0; warm < 2; warm++)
+    for (unsigned r = 0; r < REPEAT; r++)
+        for (unsigned which = 0; which < 2; which++) {
+            Hook hook = which ? new_hook : old_hook;
+            if (!warm || !r)
+                for (unsigned p = 0; p < peers; p++)
+                    sst_rig_remote_prepare((uint16_t)(2 + p), 7, tick - 3, tick - 2, (r & 1) ? .75f : .25f, now, &pose[p]);
+            unsigned at = warm ? 0 : r;
+            double t0 = now_s();
+            for (unsigned p = 0; p < peers; p++) {
+                SstPose remote = {0};
+                remote.pos[0] = 100.0f * p; remote.pos[2] = 40.0f + at; remote.rot[1] = (int16_t)(3000 * p + 17 * at);
+                for (unsigned k = 0; k < FRAME_DRAWS; k++)
+                    sink ^= hook(&pose[p], frame[k].mesh, &remote, view, frame[k].idx, guest, frame[k].size)[frame[k].size - 1];
+            }
+            t_hook[warm][which] += now_s() - t0;
+        }
+    (void)sink;
+    printf("rig_bench: replay hook per render frame, %u peers x %u draws: new pose old %.2f us -> new %.2f us; "
+           "cached pose (hook copies only) old %.2f us -> new %.2f us\n", peers, (unsigned)FRAME_DRAWS,
+           t_hook[0][0] / REPEAT * 1e6, t_hook[0][1] / REPEAT * 1e6, t_hook[1][0] / REPEAT * 1e6, t_hook[1][1] / REPEAT * 1e6);
+    free(ring); ring = NULL;
 }
 
 int main(int argc, char **argv) {

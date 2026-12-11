@@ -96,7 +96,14 @@ $(B)/frame_bench_test: tests/frame_bench_test.c $(LIB) src/sst_notice.c $(HDR) |
 $(B)/frame_bench: tests/frame_bench_test.c $(LIB) src/sst_notice.c $(HDR) | $(B)
 	$(CC) $(CFLAGS) -DSST_FRAME_BENCH_EQUIVALENCE -o $@ tests/frame_bench_test.c $(FRAME_BENCH_SRC) $(LDLIBS)
 
-test: $(B)/resource_pose_test $(B)/resource_model_test $(B)/resource_world_test $(B)/rig_test $(B)/rig_bench_test $(B)/rig_bench_libm_test $(B)/frame_bench_test $(B)/motion_reconcile_test
+# Engine follower loop replica (runtime/hle/sst_world.c): old vs current selection give identical writes.
+# ./build/follow_lookup_bench [repeats] for timings.
+$(B)/follow_lookup_test: tests/follow_lookup_test.c $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/follow_lookup_test.c $(LIB) $(LDLIBS)
+$(B)/follow_lookup_bench: tests/follow_lookup_test.c $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -o $@ tests/follow_lookup_test.c $(LIB) $(LDLIBS)
+
+test: $(B)/resource_pose_test $(B)/resource_model_test $(B)/resource_world_test $(B)/rig_test $(B)/rig_bench_test $(B)/rig_bench_libm_test $(B)/frame_bench_test $(B)/motion_reconcile_test $(B)/follow_lookup_test
 
 # Optional ENEMY_ANIM 0x35 (docs/enemy-animation-sync.md): policy/codec, client queue, embedded host, Node relay.
 $(B)/enemy_anim_test: tests/enemy_anim_test.c $(LIB) $(HDR) | $(B)
@@ -214,6 +221,7 @@ test: $(B)/prop_roster_test $(B)/origin_test $(B)/geometry_only_test $(B)/phase_
 	./$(B)/rig_bench_test 50
 	./$(B)/rig_bench_libm_test 20
 	./$(B)/frame_bench_test 1
+	./$(B)/follow_lookup_test 20
 	./$(B)/motion_reconcile_test
 	./$(B)/enemy_anim_test
 	./$(B)/anim_net_test

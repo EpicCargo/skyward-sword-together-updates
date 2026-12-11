@@ -222,6 +222,16 @@ bool sst_motion_sample(const SstMotionState *s, uint64_t key, uint32_t instance,
     }
     return false;
 }
+const SstMotionTrack *sst_motion_track(const SstMotionState *s, uint64_t key, uint32_t instance) {
+    if (!s) return NULL;
+    int known = hinted(s, key);
+    for (unsigned i = known >= 0 ? (unsigned)known : 0; i < SST_ENEMIES; i++) {
+        const SstMotionTrack *a = &s->actors[i];
+        if (a->used && a->has_target && a->key == key && a->instance == instance) return a;
+        if (known >= 0) break; // the only track with this key
+    }
+    return NULL;
+}
 
 SstMotionReconcile sst_motion_reconcile(const float native[3], const float target[3], float out[3]) {
     float d[3], n = 0;

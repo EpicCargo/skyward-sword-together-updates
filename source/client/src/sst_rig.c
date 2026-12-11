@@ -715,6 +715,26 @@ static bool build_model(SstRigPose *pose, int model) {
 
 static bool hand_mesh(uint16_t mesh) { return mesh >= 46 && mesh <= 54; }
 
+// View-space palette for buffer 3 (positions) or 4 (normals): size / 48 matrices of pose's cached
+// placement, or NULL when the remote cannot show this mesh. Valid until the next call on pose or prepare.
+static const void *placed_palette(SstRigPose *pose, MeshInfo *info, const float mv[12], unsigned buffer, size_t size) {
+    if (buffer != 3 && buffer != 4) return NULL;
+    if (!info->count || info->model < 0 || !build_model(pose, info->model) || !size || size % 48 ||
+        size > (size_t)models[info->model].model.view_matrices * 48) return NULL;
+    unsigned count = (unsigned)(size / 48), b = buffer - 3;
+    // transform_palette is a pure per-matrix function of (palette, mv): a cached result made from the same
+    // built palette and bit-identical mv is exactly what this draw would compute. prepare() clears the cache.
+    if (!pose->placed[b].valid || pose->placed[b].model != info->model || pose->placed[b].count < count ||
+        memcmp(pose->placed[b].mv, mv, sizeof pose->placed[b].mv)) {
+        unsigned all = models[info->model].model.view_matrices;
+        transform_palette(pose->placed_palette[b], buffer == 3 ? (const float (*)[12])pose->positions[info->model]
+                                                               : (const float (*)[12])pose->normals[info->model],
+                          all, mv, buffer == 4);
+        pose->placed[b].valid = true; pose->placed[b].model = info->model; pose->placed[b].count = all;
+        memcpy(pose->placed[b].mv, mv, sizeof pose->placed[b].mv);
+    }
+    return pose->placed_palette[b];
+}
 bool sst_rig_uniform(SstRigPose *pose, uint16_t mesh, const SstPose *remote, const float view[12],
                      unsigned buffer, void *uniform, size_t size) {
     float mv[12];
@@ -753,25 +773,22 @@ bool sst_rig_uniform(SstRigPose *pose, uint16_t mesh, const SstPose *remote, con
         STAT(uniform_ok);
         return true;
     }
-    if (buffer != 3 && buffer != 4) goto deny;
-    if (!info->count || info->model < 0 || !build_model(pose, info->model) || !size || size % 48 ||
-        size > (size_t)models[info->model].model.view_matrices * 48) goto deny;
-    unsigned count = (unsigned)(size / 48), b = buffer - 3;
-    // transform_palette is a pure per-matrix function of (palette, mv): a cached result made from the same
-    // built palette and bit-identical mv is exactly what this draw would compute. prepare() clears the cache.
-    if (!pose->placed[b].valid || pose->placed[b].model != info->model || pose->placed[b].count < count ||
-        memcmp(pose->placed[b].mv, mv, sizeof mv)) {
-        unsigned all = models[info->model].model.view_matrices;
-        transform_palette(pose->placed_palette[b], buffer == 3 ? (const float (*)[12])pose->positions[info->model]
-                                                               : (const float (*)[12])pose->normals[info->model],
-                          all, mv, buffer == 4);
-        pose->placed[b].valid = true; pose->placed[b].model = info->model; pose->placed[b].count = all;
-        memcpy(pose->placed[b].mv, mv, sizeof mv);
-    }
-    memcpy(uniform, pose->placed_palette[b], (size_t)count * 48);
+    const void *palette = placed_palette(pose, info, mv, buffer, size);
+    if (!palette) goto deny;
+    memcpy(uniform, palette, size); // size == count * 48
     STAT(uniform_ok);
     return true;
 deny:
     STAT(uniform_denied);
     return false;
+}
+const void *sst_rig_uniform_palette(SstRigPose *pose, uint16_t mesh, const SstPose *remote, const float view[12],
+                                    unsigned buffer, size_t size) {
+    float mv[12];
+    const void *palette = NULL;
+    if (pose && pose->ready && mesh < MESHES && model_view(remote, view, mv))
+        palette = placed_palette(pose, &meshes[mesh], mv, buffer, size);
+    if (palette) STAT(uniform_ok);
+    else STAT(uniform_denied);
+    return palette;
 }
