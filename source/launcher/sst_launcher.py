@@ -83,35 +83,54 @@ def location(value: str, base: str|None=None) -> str:
     u=urllib.parse.urlparse(value)
     if base and urllib.parse.urlparse(base).scheme in {'https','http'} and u.scheme not in {'https','http'}:
         raise UpdateError('Online channels cannot read local update files.')
+    if base and urllib.parse.urlparse(base).scheme=='https' and u.scheme=='http':
+        raise UpdateError('An HTTPS update channel cannot name plain HTTP downloads.')
     if os.name=='nt' and len(value)>2 and value[0].isalpha() and value[1]==':' and value[2] in '/\\':return str(Path(value).absolute())
     if u.scheme in {'https','file'}:return value
     if u.scheme=='http' and u.hostname in {'127.0.0.1','localhost','::1'}:return value
     if u.scheme:raise UpdateError('Online updates require HTTPS. Local folders are also supported.')
     return str(Path(value).absolute())
 
+# The built-in channel is a GitHub release: /releases/latest/download/<asset> on github.com answers 302 to
+# /releases/download/<tag>/<asset>, which answers 302 to a signed asset URL on release-assets.githubusercontent.com
+# (objects.githubusercontent.com before 2025). codeload.github.com serves source archives. Until the feed is
+# signed, its file URLs and every redirect hop must stay on these HTTPS hosts. A custom channel is not pinned.
+DEFAULT_FEED_HOSTS = frozenset({'github.com','objects.githubusercontent.com','release-assets.githubusercontent.com','codeload.github.com'})
+
+def pinned_url_ok(value: str) -> bool:
+    u=urllib.parse.urlparse(value)
+    return u.scheme=='https' and (u.hostname or '') in DEFAULT_FEED_HOSTS and not u.username and not u.password
+
 class _HttpsRedirects(urllib.request.HTTPRedirectHandler):
     # Checked on every hop: an https -> http -> https chain must not pass because only its last hop is HTTPS.
+    pinned=False
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if urllib.parse.urlparse(req.full_url).scheme=='https' and urllib.parse.urlparse(newurl).scheme!='https':
             fp.close();raise UpdateError('An update redirected away from HTTPS.')
+        if self.pinned and not pinned_url_ok(newurl):
+            fp.close();raise UpdateError('An update from the official channel redirected away from GitHub.')
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
-def open_source(value: str, ca_file: Path|None=None, timeout=45):
-    u=urllib.parse.urlparse(value)
+def open_source(value: str, ca_file: Path|None=None, timeout=45, channel: str|None=None):
+    # channel: the feed this file was named by. The default feed and everything it names are host-pinned.
+    u=urllib.parse.urlparse(value);pinned=DEFAULT_FEED in (value,channel)
+    if pinned and not pinned_url_ok(value):raise UpdateError('The official update channel may only download from GitHub over HTTPS.')
     if not u.scheme or (os.name=='nt' and re.match(r'^[A-Za-z]:[\\/]',value)):
         return Path(value).open('rb')
     ctx=ssl.create_default_context(cafile=str(ca_file) if ca_file and ca_file.exists() else None)
     request=urllib.request.Request(value,headers={'User-Agent':'SST-Update-Play/1','Cache-Control':'no-cache'})
-    response=urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx),_HttpsRedirects).open(request,timeout=timeout)
+    redirects=_HttpsRedirects();redirects.pinned=pinned
+    response=urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx),redirects).open(request,timeout=timeout)
     final=urllib.parse.urlparse(response.geturl())
     if u.scheme=='https' and final.scheme!='https': response.close();raise UpdateError('An update redirected away from HTTPS.')
+    if pinned and not pinned_url_ok(response.geturl()): response.close();raise UpdateError('An update from the official channel redirected away from GitHub.')
     return response
 
-def fetch_json(value: str, ca_file=None, expected=None, timeout=45):
+def fetch_json(value: str, ca_file=None, expected=None, timeout=45, channel=None):
     # http.client errors (a non-HTTP reply) and RecursionError (deeply nested JSON) are not OSError/ValueError:
     # they must still become UpdateError so check() can fall back to the installed build.
     try:
-        with open_source(value,ca_file,timeout) as f: raw=f.read(MAX_JSON+1)
+        with open_source(value,ca_file,timeout,channel) as f: raw=f.read(MAX_JSON+1)
     except http.client.HTTPException as exc: raise UpdateError('The update channel did not answer over HTTP.') from exc
     if len(raw)>MAX_JSON: raise UpdateError('Update metadata is too large.')
     if expected and hashlib.sha256(raw).hexdigest()!=expected: raise UpdateError('Update metadata checksum mismatch.')
@@ -152,7 +171,7 @@ def upgrade_launcher(root: Path, feed, source, ca_file=None, smoke_test=launcher
     if type(meta.get('version'))!=int or meta['version']<=LAUNCHER_VERSION:return False
     if not re.fullmatch(r'[a-f0-9]{64}',str(meta.get('sha256',''))) or type(meta.get('size'))!=int or not 0<meta['size']<=512*1024 or not isinstance(meta.get('url'),str):
         raise UpdateError('Invalid launcher update metadata.')
-    with open_source(location(meta['url'],source),ca_file,timeout=10) as f:raw=f.read(512*1024+1)
+    with open_source(location(meta['url'],source),ca_file,timeout=10,channel=source) as f:raw=f.read(512*1024+1)
     if len(raw)!=meta['size'] or hashlib.sha256(raw).hexdigest()!=meta['sha256']:raise UpdateError('Launcher update checksum mismatch.')
     try:tree=ast.parse(raw)
     except (SyntaxError,ValueError) as exc:raise UpdateError('The launcher update is not valid Python; the current launcher was kept.') from exc
@@ -616,7 +635,7 @@ class Launcher:
         size=package.get('size')
         if type(size)!=int or not 0<size<=MAX_ARCHIVE:raise UpdateError('Invalid download size.')
         if not isinstance(package.get('manifest'),str) or not isinstance(package.get('url'),str):raise UpdateError('Invalid update location.')
-        manifest=validate_manifest(fetch_json(location(package['manifest'],data['_source']),self.ca,package['manifest_sha256']))
+        manifest=validate_manifest(fetch_json(location(package['manifest'],data['_source']),self.ca,package['manifest_sha256'],channel=data['_source']))
         if not isinstance(package.get('prefix',''),str) or '\\' in package.get('prefix',''):raise UpdateError('Invalid archive prefix.')
         if manifest.get('release_id')!=release['id'] or manifest.get('platform')!=self.platform:raise UpdateError('Update manifest version mismatch.')
         cache=self.root/'cache';cache.mkdir(exist_ok=True);archive=cache/(package['sha256']+'.zip')
@@ -627,7 +646,7 @@ class Launcher:
             self.report('Downloading SST update…',2)
             try:
                 try:
-                    with open_source(location(package['url'],data['_source']),self.ca) as src,temp.open('wb') as dst:
+                    with open_source(location(package['url'],data['_source']),self.ca,channel=data['_source']) as src,temp.open('wb') as dst:
                         while chunk:=src.read(1024*1024):
                             total+=len(chunk)
                             if total>size:raise UpdateError('Download exceeds its declared size.')

@@ -227,6 +227,81 @@ class Redirecting(http.server.BaseHTTPRequestHandler):
         elif target is None:self.send_response(404);self.send_header('Content-Length','0');self.end_headers()
         else:self.send_response(200);self.send_header('Content-Length',str(len(target)));self.end_headers();self.wfile.write(target)
 
+class DefaultChannelPinning(Fixture):
+    """Review 2026-12-11: the built-in GitHub channel may only download from GitHub hosts; custom channels keep the old rules."""
+    GITHUB=['https://github.com/EpicCargo/skyward-sword-together-updates/releases/latest/download/sst.zip',
+            'https://objects.githubusercontent.com/github-production-release-asset/1/2?sig=x',
+            'https://release-assets.githubusercontent.com/github-production-release-asset/1/2?sig=x',
+            'https://codeload.github.com/EpicCargo/skyward-sword-together-updates/zip/refs/tags/v1']
+    def tls_fixture(self):
+        if not shutil.which('openssl'):self.skipTest('OpenSSL required for local TLS certificate')
+        import ssl,subprocess
+        key,cert=self.base/'key.pem',self.base/'cert.pem'
+        if not cert.exists():
+            subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost,IP:127.0.0.1',
+                            '-keyout',str(key),'-out',str(cert)],check=True,timeout=30,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        def tls(routes):
+            server=http.server.ThreadingHTTPServer(('127.0.0.1',0),Redirecting);server.routes=routes
+            ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(cert,key);server.socket=ctx.wrap_socket(server.socket,server_side=True)
+            threading.Thread(target=server.serve_forever,daemon=True).start();self.addCleanup(server.server_close);self.addCleanup(server.shutdown)
+            return server.server_port
+        return cert,tls
+    def pin_loopback(self,feed):
+        # Stand-in for GitHub: the default feed is a loopback HTTPS URL and only 127.0.0.1 is "on-host"; localhost is "off-host".
+        for patch in [mock.patch.object(m,'DEFAULT_FEED',feed),mock.patch.object(m,'DEFAULT_FEED_HOSTS',frozenset({'127.0.0.1'}))]:
+            patch.start();self.addCleanup(patch.stop)
+    def test_github_release_hosts_pass_and_others_are_refused(self):
+        for url in self.GITHUB:
+            with self.subTest(url=url):self.assertTrue(m.pinned_url_ok(url))
+        for url in ['https://example.com/sst.zip','http://github.com/x','https://github.com.evil.example/x','https://evil.example/github.com',
+                    'https://raw.githubusercontent.com/x','https://user@github.com/x','https://gist.github.com/x']:
+            with self.subTest(url=url):self.assertFalse(m.pinned_url_ok(url))
+    def test_default_feed_with_off_host_download_is_refused(self):
+        for name,url in [('manifest','https://example.com/v1.json'),('url','https://example.com/v1.zip')]:
+            with self.subTest(name=name),self.assertRaisesRegex(m.UpdateError,'only download from GitHub'):
+                m.open_source(m.location(url,m.DEFAULT_FEED),channel=m.DEFAULT_FEED)
+        feed={'launcher':{'version':m.LAUNCHER_VERSION+1,'url':'https://example.com/sst_launcher.py','size':5,'sha256':'0'*64}}
+        with self.assertRaisesRegex(m.UpdateError,'only download from GitHub'):m.upgrade_launcher(self.app.root,feed,m.DEFAULT_FEED)
+    def test_default_feed_install_with_off_host_package_is_refused(self):
+        feed=self.release();e=feed['release']['platforms']['linux-x86_64'];e.update(manifest='https://example.com/v1.json',url='https://example.com/v1.zip')
+        data={**feed,'_source':m.DEFAULT_FEED,'_fallback':False}
+        with self.assertRaisesRegex(m.UpdateError,'only download from GitHub'):self.app.install(data,e)
+        self.assertIsNone(self.app.state.get('active'))
+    def test_default_feed_redirect_off_host_is_refused(self):
+        cert,tls=self.tls_fixture()
+        offhost=tls({'v1.zip':b'attacker'})
+        port=tls({'feed.json':b'{}','v1.zip':f'https://localhost:{offhost}/v1.zip'})
+        feed=f'https://127.0.0.1:{port}/feed.json';self.pin_loopback(feed)
+        with self.assertRaisesRegex(m.UpdateError,'redirected away from GitHub'):m.open_source(m.location('v1.zip',feed),cert,channel=feed)
+        # The feed fetch itself is pinned too, without a channel argument.
+        moved=tls({'feed.json':f'https://localhost:{offhost}/v1.zip'});self.pin_loopback(f'https://127.0.0.1:{moved}/feed.json')
+        with self.assertRaisesRegex(m.UpdateError,'redirected away from GitHub'):m.fetch_json(f'https://127.0.0.1:{moved}/feed.json',cert)
+    def test_default_feed_redirect_between_allowed_hosts_passes(self):
+        cert,tls=self.tls_fixture()
+        asset=tls({'asset':b'release bytes'})
+        port=tls({'feed.json':b'{"ok":1}','v1.zip':f'https://127.0.0.1:{asset}/asset'})
+        feed=f'https://127.0.0.1:{port}/feed.json';self.pin_loopback(feed)
+        self.assertEqual(m.fetch_json(feed,cert),{'ok':1})
+        with m.open_source(m.location('v1.zip',feed),cert,channel=feed) as f:self.assertEqual(f.read(),b'release bytes')
+    def test_custom_feed_keeps_any_https_host_and_loopback_http(self):
+        cert,tls=self.tls_fixture()
+        offhost=tls({'v1.zip':b'mirror bytes'})
+        port=tls({'feed.json':b'{"ok":1}','v1.zip':f'https://localhost:{offhost}/v1.zip'})
+        feed=f'https://127.0.0.1:{port}/feed.json'  # DEFAULT_FEED unchanged: this is a custom channel
+        self.assertEqual(m.fetch_json(feed,cert),{'ok':1})
+        with m.open_source(m.location('v1.zip',feed),cert,channel=feed) as f:self.assertEqual(f.read(),b'mirror bytes')
+        self.assertEqual(m.location('https://example.com/v1.zip',feed),'https://example.com/v1.zip')
+        # Loopback-http custom channel: relative and loopback http file URLs still work end to end.
+        self.release();url=Offline.serve(self,{'feed.json':((self.releases/'feed.json').read_bytes(),'full'),'v1.json':((self.releases/'v1.json').read_bytes(),'full'),'v1.zip':((self.releases/'v1.zip').read_bytes(),'full')})
+        self.assertEqual(m.location(url+'v1.zip',url+'feed.json'),url+'v1.zip')
+        self.app.config['feed']=url+'feed.json';self.app.run('update');self.assertEqual(self.app.state['active']['id'],'v1')
+    def test_https_feed_naming_http_file_is_refused(self):
+        for feed in [m.DEFAULT_FEED,'https://example.com/feed.json','https://127.0.0.1:8443/feed.json']:
+            for url in ['http://127.0.0.1:8000/v1.zip','http://localhost/v1.zip','http://example.com/v1.zip']:
+                with self.subTest(feed=feed,url=url),self.assertRaisesRegex(m.UpdateError,'cannot name plain HTTP'):m.location(url,feed)
+        feed=self.release();e=feed['release']['platforms']['linux-x86_64'];e['url']='http://127.0.0.1:1/v1.zip';e['manifest']='http://127.0.0.1:1/v1.json'
+        with self.assertRaisesRegex(m.UpdateError,'cannot name plain HTTP'):self.app.install({**feed,'_source':'https://example.com/feed.json','_fallback':False},e)
+
 class ReviewHardening(Fixture):
     def test_release_ids_windows_would_rename_are_refused(self):
         for rid in ['v1.','CON','nul.v1','Com1','LPT9.x']:
