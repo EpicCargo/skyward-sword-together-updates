@@ -7,7 +7,41 @@ static void paced_tick(uint64_t now) {
     udp_budget=(SstUdpBudget){.at=now,.credit=SST_UDP_HEADER+4+36+SST_UDP_POSE_RESERVE,.rate=6000};
     udp_tick(now);
 }
+// Guests read these messages. The Windows CRT strerror prints "Unknown error" for the socket
+// errno range, so every common Winsock code must map to an errno with fixed (glibc) wording.
+static void socket_error_text(void) {
+    static const struct { int code; const char *text; } table[]={
+        {ECONNREFUSED,"Connection refused"},{ETIMEDOUT,"Connection timed out"},
+        {EHOSTUNREACH,"No route to host"},{ENETUNREACH,"Network is unreachable"},
+        {EADDRINUSE,"Address already in use"},{EACCES,"Permission denied"},
+        {ECONNRESET,"Connection reset by peer"},{ECONNABORTED,"Software caused connection abort"},
+        {EADDRNOTAVAIL,"Cannot assign requested address"},{ENETDOWN,"Network is down"},
+        {EMSGSIZE,"Message too long"},{ENETRESET,"Network dropped connection on reset"},
+    };
+    for (size_t i=0;i<sizeof table/sizeof *table;i++) {
+        assert(!strcmp(sst_socket_strerror(table[i].code),table[i].text));
+#ifndef _WIN32
+        assert(!strcmp(sst_socket_strerror(table[i].code),strerror(table[i].code)));
+#endif
+    }
+#ifdef _WIN32
+    static const struct { int wsa, code; } wsa[]={
+        {WSAECONNREFUSED,ECONNREFUSED},{WSAETIMEDOUT,ETIMEDOUT},{WSAEHOSTUNREACH,EHOSTUNREACH},
+        {WSAENETUNREACH,ENETUNREACH},{WSAEADDRINUSE,EADDRINUSE},{WSAEACCES,EACCES},
+        {WSAECONNRESET,ECONNRESET},{WSAEMSGSIZE,EMSGSIZE},{WSAENETRESET,ENETRESET},
+        {WSAEWOULDBLOCK,EAGAIN},{WSAEINPROGRESS,EINPROGRESS},
+    };
+    for (size_t i=0;i<sizeof wsa/sizeof *wsa;i++) {
+        assert(sst_socket_code(wsa[i].wsa)==wsa[i].code);
+        assert(!strstr(sst_socket_strerror(sst_socket_code(wsa[i].wsa)),"Unknown"));
+    }
+#endif
+    // One bad or bounced datagram must not end a UDP drain; a would-block must.
+    assert(sst_socket_datagram_skippable(EMSGSIZE) && sst_socket_datagram_skippable(ECONNRESET));
+    assert(!sst_socket_datagram_skippable(EAGAIN));
+}
 int main(void) {
+    socket_error_text();
     {   // Enemy motion keeps a reserve for player poses; poses may use all of the credit.
         SstUdpBudget b={.at=1000,.credit=SST_UDP_HEADER+4+36,.rate=6000};
         assert(!sst_udp_spend_reserve(&b,1000,SST_UDP_HEADER+4+36,SST_UDP_POSE_RESERVE));

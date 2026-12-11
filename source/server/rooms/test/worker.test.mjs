@@ -509,3 +509,72 @@ test("initialization publishes active state only after alarm and metadata persis
   complete(); assert.equal((await creating).status, 201);
   assert.equal(room.meta.expires_at_ms, expires); assert.equal(ctx.values.get("meta").code, "ABC234");
 });
+
+// ---- online-room code path audit (2026-12-11) ----
+test("a source over its own creation budget does not spend the shared per-location budget", async () => {
+  const { env } = environment(); let shared = 0;
+  env.CREATE_GLOBAL_LIMITER.limit = async () => { shared++; return { success: true }; };
+  env.CREATE_LIMITER.limit = async () => ({ success: false });
+  for (let i = 0; i < 5; i++) {
+    const response = await worker.fetch(request("/api/rooms", { method: "POST" }), env);
+    assert.equal(response.status, 429); assert.equal((await response.json()).error, "create_rate_limited");
+  }
+  assert.equal(shared, 0);
+  env.CREATE_LIMITER.limit = async () => ({ success: true });
+  assert.equal((await worker.fetch(request("/api/rooms", { method: "POST" }), env)).status, 201); assert.equal(shared, 1);
+  env.CREATE_GLOBAL_LIMITER.limit = async () => ({ success: false });
+  assert.equal((await worker.fetch(request("/api/rooms", { method: "POST" }), env)).status, 429);
+});
+
+test("wrong, unknown and closed codes return distinct stable JSON errors before any upgrade", async () => {
+  const f = await hosted(), upgrade = { headers: { Upgrade: "websocket" } };
+  const unknown = f.metadata.code === "ABC234" ? "ABC235" : "ABC234";
+  const missing = await worker.fetch(request(`/r/${unknown}/join`, upgrade), f.env);
+  assert.equal(missing.status, 404); assert.deepEqual(await missing.json(), { error: "room_not_found" });
+  assert.equal(missing.headers.get("cache-control"), "no-store");
+  for (const bad of ["abc234", "ABC10O", "ABC2345", "ABC23"]) {
+    const response = await worker.fetch(request(`/r/${bad}/join`, upgrade), f.env);
+    assert.equal(response.status, 404); assert.deepEqual(await response.json(), { error: "not_found" });
+  }
+  await f.room.webSocketClose(f.host);
+  const gone = await connect(f, "join");
+  assert.equal(gone.response.status, 410); assert.deepEqual(await gone.response.json(), { error: "room_gone" });
+  // A revoked, unexpired room keeps its code reserved, so an old invite cannot reach a new host.
+  assert.equal((await f.room.fetch(new Request("https://room.internal/_create", { method: "POST", body: JSON.stringify({
+    code: f.metadata.code, host_hash: "b".repeat(64), expires_at_ms: Date.now() + 1000 }) }))).status, 409);
+});
+
+test("an expired room whose cleanup alarm never ran is re-armed on visit and reclaimed on creation", async t => {
+  const ctx = new Context(), room = new RoomRelay(ctx, {}); await room.ready;
+  const expires = Date.now() + 1000;
+  assert.equal((await room.fetch(creationRequest(expires))).status, 201);
+  ctx.alarm = null; // the platform gave up retrying the expiry alarm
+  t.mock.method(Date, "now", () => expires + 60_000);
+  const visit = await room.fetch(new Request("https://room.internal/r/ABC234/join", { headers: { Upgrade: "websocket" } }));
+  assert.equal(visit.status, 410); assert.equal((await visit.json()).error, "room_gone");
+  assert.equal(ctx.alarm, expires + 60_000); assert.equal(ctx.values.get("meta").host_hash, "");
+  ctx.alarm = null;
+  const created = await room.fetch(creationRequest(expires + 120_000));
+  assert.equal(created.status, 201); assert.equal(room.meta.revoked, false);
+  assert.equal(room.meta.host_hash, "a".repeat(64)); assert.equal(ctx.alarm, expires + 120_000);
+});
+
+test("room codes are uniform over the 32-symbol alphabet and creation retries a taken code", async () => {
+  const { env, rooms } = environment(), seen = new Map();
+  for (let i = 0; i < 400; i++) {
+    const response = await worker.fetch(request("/api/rooms", { method: "POST" }), env);
+    assert.equal(response.status, 201); const { code } = await response.json();
+    assert.match(code, /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/);
+    for (const c of code) seen.set(c, (seen.get(c) || 0) + 1);
+  }
+  assert.equal(rooms.size, 400); assert.equal(seen.size, 32);
+  // 2400 symbols: each of 32 expects 75. A biased mapping would leave some far below.
+  for (const count of seen.values()) assert.ok(count > 30 && count < 140, `symbol count ${count}`);
+  const original = crypto.getRandomValues.bind(crypto); let calls = 0;
+  const taken = [...rooms.keys()][0], bytes = Uint8Array.from(taken, c => CODE_ALPHABET.indexOf(c));
+  crypto.getRandomValues = array => { if (array.length === 6 && calls++ === 0) { array.set(bytes); return array; } return original(array); };
+  try {
+    const response = await worker.fetch(request("/api/rooms", { method: "POST" }), env);
+    assert.equal(response.status, 201); assert.notEqual((await response.json()).code, taken);
+  } finally { crypto.getRandomValues = original; }
+});

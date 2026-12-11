@@ -202,6 +202,8 @@ test: $(B)/prop_roster_test $(B)/origin_test $(B)/geometry_only_test $(B)/phase_
 	node tests/relay_id_wrap_test.js
 	node tests/relay_selftest_test.js
 	node tests/relay_parity_test.js $(B)/host_fixture
+	node --no-warnings --experimental-loader ../server/rooms/test/cloudflare-loader.mjs --test ../server/rooms/test/worker.test.mjs
+	SST_TEST_SESSION_HOST=$(abspath $(B)/sst-session-host$(EXEEXT)) python3 ../launcher/tests/test_online_room_codes.py
 	./$(B)/probe_tracks_test
 	python3 -c 'import subprocess,tempfile; d=tempfile.TemporaryDirectory(prefix="sst-probe-"); subprocess.run(["./$(B)/pose_probe_test",d.name],check=True); d.cleanup()'
 	./$(B)/carry_transport_test
@@ -334,6 +336,10 @@ $(B)/net_queue_alloc_test: tests/net_queue_alloc_test.c $(LIB) $(HDR) | $(B)
 # Launcher-owned, asset-free session helper. Reuses every current native-host extension.
 $(B)/sst-session-host$(EXEEXT): tools/session_host.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -o $@ tools/session_host.c $(LIB) $(LDLIBS)
+
+# Online room codes (recipe in the main test list): the Worker's mock suite plus
+# launcher refusals for wrong/expired/full codes against the actual Worker fixture.
+test: $(B)/sst-session-host$(EXEEXT)
 
 .PHONY: session-host-test
 session-host-test: $(B)/sst-session-host$(EXEEXT)

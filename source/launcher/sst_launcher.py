@@ -520,6 +520,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             size=int(self.headers.get('Content-Length','0'))
             if not 0<=size<=16384:raise UpdateError('Request too large.')
             data=json.loads(self.rfile.read(size) or b'{}')
+            if not isinstance(data,dict):raise UpdateError('Invalid request.')
             if self.path=='/api/config':self.server.app.save_config(data);self.send(200,{'ok':True})
             elif self.path=='/api/browse':self.send(200,{'path':choose_folder()})
             elif self.path=='/api/action':
@@ -550,7 +551,7 @@ UI = r'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewpo
 <header><small>SKYWARD SWORD TOGETHER</small><h1>Update once. Play together.</h1><p class="muted">Your game files and saves stay with you. The launcher handles SST updates.</p></header>
 <main><div class="row"><span class="pill" id="version">No runtime installed</span><span class="pill" id="protocol">Testing build</span><span class="pill" id="launcher">Launcher</span></div><p id="message">Connecting to the local launcher…</p><progress id="progress" max="100" value="0"></progress>
 <div class="row"><button class="primary" data-action="update-play">Update & Play</button><button data-action="play">Play installed build</button><button data-action="setup">Open game setup</button></div><p class="muted" id="notes">First time? Choose your prepared SSHD1.0.0 game folder below. Game files are not included.</p>
-<section><h2>Play online</h2><p class="muted">Create a room and share its code, or enter your friend's code. No router setup or VPN. Start an online room before launching the game.</p><div class="row"><button data-online="host">Host &amp; Play</button><input id="room-code" maxlength="6" placeholder="Room code" autocomplete="off"><button data-online="join">Join &amp; Play</button><button data-online="leave">Leave room</button></div><p id="online-status" class="muted">Online service is not configured yet.</p><p class="muted">Closing the launcher ends its online room. You can close the browser tab and leave the launcher running.</p></section>
+<section><h2>Play online</h2><p class="muted">Create a room and share its code, or enter your friend's code. No router setup or VPN. Start an online room before launching the game.</p><div class="row"><button data-online="host">Host &amp; Play</button><input id="room-code" maxlength="9" placeholder="Room code" autocomplete="off"><button data-online="join">Join &amp; Play</button><button data-online="leave">Leave room</button></div><p id="online-status" class="muted">Online service is not configured yet.</p><p class="muted">Closing the launcher ends its online room. You can close the browser tab and leave the launcher running.</p></section>
 <details id="settings"><summary>Game folder & settings</summary><p class="muted">Choose these once. To keep an older SST save, select its existing folder containing skyrecomp.ini and save/ as the save/settings folder.</p>
 <label>Prepared game folder<div class="row"><input id="game_dir" placeholder="Folder containing exefs/ and romfs.bin"><button id="browse-game">Browse</button></div></label>
 <label>Save and settings folder<div class="row"><input id="data_dir"><button id="browse-data">Browse</button></div></label>

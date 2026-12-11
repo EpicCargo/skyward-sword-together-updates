@@ -6,6 +6,12 @@ sys.path.insert(0,str(ROOT/'launcher'))
 import sst_online as online
 import sst_launcher as launcher
 
+# These sessions use example.invalid with a fake GuestTunnel: never let the
+# pre-launch room probe make a real DNS or network attempt from them.
+_probe=mock.patch.object(online,'probe_room',return_value=None)
+def setUpModule():_probe.start()
+def tearDownModule():_probe.stop()
+
 class Tunnel:
  def __init__(self,*args,**kwargs):self.closed=False
  def start(self):return self

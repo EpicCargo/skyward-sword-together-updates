@@ -92,6 +92,7 @@ jobs:
             ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 "client/build/$check"
           done
           python3 client/tests/session_host_test.py client/build/sst-session-host
+          SST_TEST_SESSION_HOST="$PWD/client/build/sst-session-host" python3 launcher/tests/test_online_room_codes.py
       - name: Run the complete client suite (includes the seeded wire fuzz under ASan/UBSan)
         run: make -C client -j"$(nproc)" CC=clang test
       - name: Check the actual engine bridge and object-capacity regressions
@@ -268,6 +269,11 @@ jobs:
           python3 scripts/resource_runner.py --rss-mib 4096 --available-mib 6144 \
             --nice 10 --lock build/developer-build.lock -- \
             python3 scripts/build-windows-runtime-ci.py
+          python3 scripts/verify-source.py
+      - name: Cross-compile the Windows network checker and Winsock tests (no Wine on this runner)
+        run: |
+          python3 scripts/build-windows-network.py \
+            --cc build/windows-runtime-ci/tools/llvm-mingw-20261020-ucrt-ubuntu-22.04-x86_64/bin/x86_64-w64-mingw32-clang
           python3 scripts/verify-source.py
       - name: Preserve the asset-free runtime validation artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

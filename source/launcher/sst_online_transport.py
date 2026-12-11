@@ -34,9 +34,46 @@ _GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 class TransportError(Exception):
     """Public errors deliberately contain no URLs, room tokens or game bytes."""
-    def __init__(self, message, close_code=1002):
+    def __init__(self, message, close_code=1002, reason=""):
         super().__init__(message)
         self.close_code = close_code
+        self.reason = reason
+
+
+# Stable worker error codes (server/rooms/worker.mjs) -> fixed player-facing text.
+# Server-supplied bytes are only matched against these keys, never displayed.
+ROOM_ERRORS = {
+    "room_not_found": "No open room has this code. Check it with the host; rooms also end 6 hours after "
+                      "they are created.",
+    "room_gone": "This room has closed: the host left or it expired. Ask the host to create a new room.",
+    "host_not_connected": "The host has not finished opening this room. Try again in a moment.",
+    "room_full": "This room is full (the host plus 3 guests).",
+    "host_already_connected": "This room already has a host. Create a new room.",
+    "host_auth_required": "The room service refused the host credentials. Create a new room.",
+    "connect_rate_limited": "Too many room connections from this network. Wait a minute and try again.",
+    "create_rate_limited": "Too many rooms were created recently. Wait a minute and try again.",
+    "rooms_disabled": "The online room service is currently disabled.",
+    "room_codes_busy": "The online room service is busy. Try again shortly.",
+    "room_create_failed": "The online room service is busy. Try again shortly.",
+    "relay_unavailable": "The online room service is busy. Try again shortly.",
+    "not_found": "The configured online room service does not host SST rooms. Check the launcher setting.",
+}
+_STATUS_ERRORS = {404: "room_not_found", 410: "room_gone", 429: "connect_rate_limited", 503: "relay_unavailable"}
+# Worker close reasons for an established room (worker.mjs revoke/alarm), mapped the same way.
+CLOSE_REASONS = {
+    "Room expired": "The room expired (rooms last 6 hours). Ask the host to create a new room.",
+    "Host disconnected": "The host left the room. Ask the host to create a new room.",
+}
+_ERROR_FIELD = re.compile(rb'"error"\s*:\s*"([a-z_]{1,40})"')
+
+
+def _refusal(status, body, default="Room unavailable, full, expired, or credentials refused"):
+    """Classify a refused HTTP/upgrade response by its stable JSON code, then its status."""
+    match = _ERROR_FIELD.search(body[:1024]) if isinstance(body, (bytes, bytearray)) else None
+    reason = match.group(1).decode("ascii") if match else ""
+    if reason not in ROOM_ERRORS:
+        reason = _STATUS_ERRORS.get(status, "")
+    return TransportError(ROOM_ERRORS.get(reason, default), reason=reason)
 
 
 def _loopback(host):
@@ -97,15 +134,37 @@ def create_room(relay_url, ca=None, timeout=10):
     req = urllib.request.Request(endpoint, data=b"", method="POST",
                                  headers={"Accept": "application/json", "User-Agent": USER_AGENT})
     try:
-        with opener.open(req, timeout=timeout) as response:
-            if response.status != 201 and response.status != 200:
-                raise TransportError("Room creation was refused")
-            raw = response.read(4097)
+        try:
+            with opener.open(req, timeout=timeout) as response:
+                if response.status != 201 and response.status != 200:
+                    raise TransportError("Room creation was refused")
+                raw = response.read(4097)
+        except urllib.error.HTTPError as error:
+            try:
+                body = error.read(1024)
+            except OSError:
+                body = b""
+            finally:
+                error.close()
+            refused = _refusal(error.code, body, "Room creation was refused")
+            # The status-only fallback names guest situations; translate it for the creator.
+            if refused.reason == "connect_rate_limited":
+                refused = TransportError(ROOM_ERRORS["create_rate_limited"], reason="create_rate_limited")
+            elif refused.reason == "room_not_found":
+                refused = TransportError(ROOM_ERRORS["not_found"], reason="not_found")
+            elif refused.reason in ("room_gone", "room_full", "host_not_connected"):
+                refused = TransportError("Room creation was refused")
+            raise refused from None
         if len(raw) > 4096:
             raise ValueError()
         result = json.loads(raw)
+        if not isinstance(result, dict):
+            raise ValueError()
+        if result.get("version") != 1:
+            raise TransportError("The online room service uses a different room version. Update SST to play online.",
+                                 reason="version_mismatch")
         _code(result.get("code"))
-        if result.get("version") != 1 or not isinstance(result.get("host_token"), str) or not _TOKEN.fullmatch(result["host_token"]):
+        if not isinstance(result.get("host_token"), str) or not _TOKEN.fullmatch(result["host_token"]):
             raise ValueError()
         if result.get("max_guests", MAX_GUESTS) != MAX_GUESTS or result.get("max_data_bytes", MAX_DATA) != MAX_DATA:
             raise ValueError()
@@ -117,6 +176,18 @@ def create_room(relay_url, ca=None, timeout=10):
         raise
     except (OSError, ValueError, TypeError, AttributeError, urllib.error.URLError):
         raise TransportError("Could not create a secure relay room") from None
+
+
+def probe_room(relay_url, code, ca=None, timeout=5, cancel=None):
+    """Check a guest code before the game launches: open one /join socket and close it.
+
+    The v1 worker has no status route, so a real join is the only probe it answers.
+    The host sees one OPEN/CLOSE channel pair, as for a guest that leaves at once.
+    Refusals raise TransportError with the worker's stable reason and fixed text.
+    """
+    ws = WebSocket.connect(_endpoint(relay_url, "/r/" + _code(code) + "/join", True), ca=ca, timeout=timeout,
+                           max_message=MAX_DATA, credit_ack=True, _cancel=cancel)
+    ws.close(1000)
 
 
 def _shutdown(sock):
@@ -229,6 +300,7 @@ class WebSocket:
         self._send_mu = threading.Lock()
         self._last_pong = time.monotonic()
         self._ping_nonce = None
+        self.close_reason = ""
         _bound_socket(sock)
         if isinstance(sock, ssl.SSLSocket):
             self.sock = _TLSIO(sock)
@@ -283,7 +355,8 @@ class WebSocket:
             lines = head.decode("iso-8859-1").split("\r\n")
             status = lines.pop(0).split(" ", 2)
             if status[:2] != ["HTTP/1.1", "101"]:
-                raise TransportError("Room unavailable, full, expired, or credentials refused")
+                raise _refusal(int(status[1]) if len(status) > 1 and status[1].isdigit() else 0,
+                               cls._refusal_body(sock, lines, buffered, deadline, _cancel))
             fields = {}
             for line in lines:
                 if ":" not in line or line[0].isspace():
@@ -303,6 +376,27 @@ class WebSocket:
         except (OSError, ValueError, UnicodeError):
             _shutdown(sock)
             raise TransportError("Secure relay connection failed") from None
+
+    @staticmethod
+    def _refusal_body(sock, lines, buffered, deadline, cancel):
+        """Read at most 1KiB of a refused upgrade's body, briefly; failures leave it empty."""
+        want = 1024
+        for line in lines:
+            name, _, value = line.partition(":")
+            if name.strip().lower() == "content-length" and value.strip().isdigit():
+                want = min(want, int(value.strip()))
+        body = bytearray(buffered[:1024])
+        deadline = min(deadline, time.monotonic() + 1)
+        try:
+            while len(body) < want and time.monotonic() < deadline and not (cancel is not None and cancel.is_set()):
+                sock.settimeout(max(.05, deadline - time.monotonic()))
+                chunk = sock.recv(1024 - len(body))
+                if not chunk:
+                    break
+                body.extend(chunk)
+        except (OSError, ValueError):
+            pass
+        return bytes(body)
 
     def _abort(self):
         self._closed.set(); _shutdown(self.sock)
@@ -414,7 +508,7 @@ class WebSocket:
                         code = struct.unpack("!H", data[:2])[0]
                         _close_payload(code)
                         try:
-                            data[2:].decode("utf-8")
+                            self.close_reason = data[2:].decode("utf-8")
                         except UnicodeError:
                             raise TransportError("Invalid relay close reason", 1007) from None
                     self._send(8, data); self._abort(); return None
@@ -648,10 +742,10 @@ class HostTunnel(_Tunnel):
                 if self.acknowledge:
                     self._ws.ack(len(message))
         except (OSError, UnicodeError, TransportError, RuntimeError):
-            self._set("error", "Room relay disconnected")
+            pass
         finally:
             if not self._stop.is_set():
-                self._set("error", "Room relay disconnected")
+                self._set("error", CLOSE_REASONS.get(getattr(self._ws, "close_reason", ""), "Room relay disconnected"))
             self._stop.set(); self._ws.close()
             with self._mu:
                 channels = list(self._channels)
@@ -740,12 +834,13 @@ class GuestTunnel(_Tunnel):
                 self._set("running", "Room relay connected")
                 started += int(self._thread(self._read_local, "sst-room-game", local, ws, local_ended))
                 started += int(self._thread(self._receive, "sst-room-guest", local, ws, local_ended))
-            except (OSError, TransportError, RuntimeError):
+            except (OSError, TransportError, RuntimeError) as error:
+                message = str(error) if isinstance(error, TransportError) and error.reason else "Could not join the room relay"
                 if published:
-                    self._fail("Could not join the room relay")
+                    self._fail(message)
                     _shutdown(self._listener)
                 else:
-                    self._set("error", "Could not join the room relay")
+                    self._set("error", message)
             finally:
                 if not published:
                     _shutdown(local)
@@ -815,7 +910,7 @@ class GuestTunnel(_Tunnel):
             # Remote closure ends this room. Local game EOF alone may reopen the
             # bridge for that game's reconnect without losing the invitation.
             if remote_ended and not local_ended.is_set() and not self._stop.is_set():
-                self._fail("Online room disconnected")
+                self._fail(CLOSE_REASONS.get(getattr(ws, "close_reason", ""), "Online room disconnected"))
                 _shutdown(self._listener)
             self._finish(local, ws)
 

@@ -803,22 +803,22 @@ static SstSocket dial(void) {
     SstSocket fd = SST_INVALID_SOCKET;
     for (struct addrinfo *a = res; a && running; a = a->ai_next) {
         fd = sst_socket_open(a->ai_family, a->ai_socktype, a->ai_protocol);
-        if (fd == SST_INVALID_SOCKET) {set_error(SST_FAIL_SOCKET,"socket: %s",strerror(errno));continue;}
+        if (fd == SST_INVALID_SOCKET) {set_error(SST_FAIL_SOCKET,"socket: %s",sst_socket_strerror(errno));continue;}
         // connect with a timeout so stop() stays responsive
         int connected=sst_socket_connect(fd,a->ai_addr,(SstSocklen)a->ai_addrlen);
         if(!connected)break;
         if(errno==EINPROGRESS) {
             uint64_t deadline=sst_now_ms()+connect_timeout_ms;int ready=0;
             while(running && sst_now_ms()<deadline) {
-                SstPoll pf={fd,POLLOUT,0};uint64_t left=deadline-sst_now_ms();
-                ready=sst_socket_poll(&pf,1,(int)(left<100?left:100));
+                uint64_t left=deadline-sst_now_ms();
+                ready=sst_socket_wait_connect(fd,(int)(left<100?left:100));
                 if(ready<0 && errno==EINTR)continue;
                 if(ready)break;
             }
             int soerr=0;
             if(!running){sst_socket_close(fd);fd=SST_INVALID_SOCKET;break;}
             if(!ready)set_error(SST_FAIL_CONNECT_TIMEOUT,"connect %s:%u: timed out",cfg.host,cfg.port);
-            else if(ready<0 || sst_socket_error(fd,&soerr))set_error(SST_FAIL_SOCKET,"connect: %s",strerror(errno));
+            else if(ready<0 || sst_socket_error(fd,&soerr))set_error(SST_FAIL_SOCKET,"connect: %s",sst_socket_strerror(errno));
             else if(soerr)set_error(connect_failure(soerr),"connect %s:%u: %s",cfg.host,cfg.port,sst_socket_strerror(soerr));
             else break;
         } else {
@@ -836,7 +836,7 @@ static void udp_read(void) {
     for (int attempt=0;attempt<64;attempt++) {
         uint8_t b[SST_UDP_MAX+1];
         ptrdiff_t n=sst_socket_recv(udp_sock,b,sizeof b);
-        if (n<0) break;
+        if (n<0) { if (sst_socket_datagram_skippable(errno)) continue; break; }
         pthread_mutex_lock(&mu);
         if (!udp_offered || n<SST_UDP_HEADER ||
             !sst_udp_valid(b,(size_t)n,udp_token,b[24] ? udp_rx_seq : udp_ack_seq)) { pthread_mutex_unlock(&mu); continue; }
@@ -936,7 +936,7 @@ static void run_connection(SstSocket fd) {
         if (queue_failed) { sst_debug_log(SST_DBG_NET,"ending connection after send queue failure"); break; }
         SstPoll polls[2]={{fd,(pickup_blocked ? 0 : POLLIN) | (want_write ? POLLOUT : 0),0},{udp_sock,POLLIN,0}};
         if (sst_socket_poll(polls, 2, want_write ? 5 : 15) < 0 && errno != EINTR) {
-            set_error(SST_FAIL_SOCKET,"poll: %s",strerror(errno));break;
+            set_error(SST_FAIL_SOCKET,"poll: %s",sst_socket_strerror(errno));break;
         }
         if (polls[1].revents & (POLLIN|POLLERR)) udp_read();
         SstPoll pf=polls[0];
@@ -946,12 +946,12 @@ static void run_connection(SstSocket fd) {
             ptrdiff_t w = sst_socket_send(fd, sendbuf, send_len);
             if (w > 0) { memmove(sendbuf, sendbuf + w, send_len - (size_t)w); send_len -= (size_t)w; }
             pthread_mutex_unlock(&mu);
-            if (w < 0 && errno != EAGAIN && errno != EWOULDBLOCK) { set_error(SST_FAIL_CLOSED,"send: %s", strerror(errno)); break; }
+            if (w < 0 && errno != EAGAIN && errno != EWOULDBLOCK) { set_error(SST_FAIL_CLOSED,"send: %s", sst_socket_strerror(errno)); break; }
         }
         if ((pf.revents & POLLIN) && rlen < sizeof rbuf) {
             ptrdiff_t got = sst_socket_recv(fd, rbuf + rlen, sizeof rbuf - rlen);
             if (got == 0) { if (status != SST_FAILED && !rejected_retry) set_error(SST_FAIL_CLOSED,"relay closed the connection"); break; }
-            if (got < 0) { if (errno == EAGAIN || errno == EINTR) continue; set_error(SST_FAIL_CLOSED,"recv: %s", strerror(errno)); break; }
+            if (got < 0) { if (errno == EAGAIN || errno == EINTR) continue; set_error(SST_FAIL_CLOSED,"recv: %s", sst_socket_strerror(errno)); break; }
             rlen += (size_t)got;
             last_rx = sst_now_ms();
         }
@@ -1027,7 +1027,7 @@ void sst_net_start(const SstConfig *c) {
     if (!c || !c->port || !c->host[0] || !memchr(c->host,0,sizeof c->host)) {
         sst_net_set_offline_error(SST_FAIL_ADDRESS,"Invalid host address or port");return;
     }
-    if (!sst_socket_init()) { set_error(SST_FAIL_SOCKET,"Could not initialize networking: %s",strerror(errno)); status=SST_FAILED; return; }
+    if (!sst_socket_init()) { set_error(SST_FAIL_SOCKET,"Could not initialize networking: %s",sst_socket_strerror(errno)); status=SST_FAILED; return; }
     pthread_mutex_lock(&mu); cfg = *c; pthread_mutex_unlock(&mu);
 #ifdef _WIN32
     bool random = true;

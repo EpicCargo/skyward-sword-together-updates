@@ -79,8 +79,10 @@ export default {
         if (request.method !== "POST") return json(405, "method_not_allowed");
         let body; try { body = (await smallBody(request)).trim(); } catch { return json(413, "body_too_large"); }
         if (body && body !== "{}") return json(400, "empty_body_required");
-        if (!env.CREATE_GLOBAL_LIMITER?.limit || !(await env.CREATE_GLOBAL_LIMITER.limit({ key: "rooms" })).success ||
-            !await limited(env, "CREATE_LIMITER", request, "create:")) return json(429, "create_rate_limited");
+        // Per-network first: a source already over its own budget must not keep
+        // spending the shared per-location creation budget of everyone else.
+        if (!await limited(env, "CREATE_LIMITER", request, "create:") ||
+            !env.CREATE_GLOBAL_LIMITER?.limit || !(await env.CREATE_GLOBAL_LIMITER.limit({ key: "rooms" })).success) return json(429, "create_rate_limited");
         for (let attempt = 0; attempt < 8; attempt++) {
           const code = Array.from(random(6), b => CODE_ALPHABET[b & 31]).join("");
           const token = hex(random(32)), expires = Date.now() + TTL_MS;
@@ -132,6 +134,11 @@ export class RoomRelay extends DurableObject {
   async admit(request) {
     const url = new URL(request.url);
     if (url.pathname === "/_create" && request.method === "POST") {
+      if (this.meta && Date.now() >= this.meta.expires_at_ms) {
+        // Alarm retries are finite. An expired room whose cleanup never completed
+        // must not hold its code and metadata forever: reclaim it before reuse.
+        await this.revoke("Room expired"); await this.ctx.storage.deleteAll(); this.meta = null;
+      }
       if (this.meta) return json(409, "code_exists");
       let meta; try { meta = JSON.parse(await smallBody(request)); } catch { return json(400, "invalid_metadata"); }
       if (!CODE_RE.test(meta.code) || !/^[0-9a-f]{64}$/.test(meta.host_hash) || !Number.isSafeInteger(meta.expires_at_ms) ||
@@ -149,7 +156,14 @@ export class RoomRelay extends DurableObject {
     const route = /^\/r\/([ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6})\/(host|join)$/.exec(url.pathname);
     if (!route || request.method !== "GET") return json(404, "not_found");
     if (!this.meta || this.meta.code !== route[1]) return json(404, "room_not_found");
-    if (this.meta.revoked || Date.now() >= this.meta.expires_at_ms) { await this.revoke("Room expired"); return json(410, "room_gone"); }
+    if (Date.now() >= this.meta.expires_at_ms) {
+      // A visit after expiry means the cleanup alarm has not run (or exhausted its
+      // retries): re-arm it so the stale room's metadata is still deleted.
+      await this.revoke("Room expired");
+      try { await this.ctx.storage.setAlarm(Date.now()); } catch { /* the next visit or creation retries */ }
+      return json(410, "room_gone");
+    }
+    if (this.meta.revoked) { await this.revoke("Room closed"); return json(410, "room_gone"); }
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return json(426, "websocket_required");
     const role = route[2], hosts = this.activeSockets("host");
     if (role === "host") {

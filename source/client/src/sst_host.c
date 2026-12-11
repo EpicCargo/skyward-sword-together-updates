@@ -666,7 +666,7 @@ static void receive_udp(Host *h) {
     for (int attempt=0;attempt<64;attempt++) {
         uint8_t b[SST_UDP_MAX+1]; struct sockaddr_in address={0}; SstSocklen len=sizeof address;
         ptrdiff_t n=sst_socket_recvfrom(h->udp,b,sizeof b,(void *)&address,&len);
-        if (n<0) break;
+        if (n<0) { if (sst_socket_datagram_skippable(errno)) continue; break; }
         if (n<SST_UDP_HEADER || n>SST_UDP_MAX || len!=sizeof address) continue;
         Peer *p=NULL;
         for (int i=0;i<CONNECTIONS;i++) {
@@ -819,7 +819,7 @@ bool sst_host_start(uint16_t port, const char *room, char *why, size_t cap) {
         if(why && cap)snprintf(why,cap,"Invalid SST_HOST_BIND IPv4 address");
         sst_debug_log(SST_DBG_HOST,"invalid explicit host bind address");return false;
     }
-    if (!sst_socket_init()) { if (cap) snprintf(why,cap,"Could not initialize networking: %s",strerror(errno)); return false; }
+    if (!sst_socket_init()) { if (cap) snprintf(why,cap,"Could not initialize networking: %s",sst_socket_strerror(errno)); return false; }
     Host *h = calloc(1, sizeof *h);
     if (!h) {
         if (cap)

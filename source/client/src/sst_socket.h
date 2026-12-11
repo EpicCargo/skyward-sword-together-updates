@@ -37,6 +37,16 @@ static inline int sst_socket_code(int code) {
     case WSAEHOSTUNREACH: return EHOSTUNREACH;
     case WSAENOTSOCK: return EBADF;
     case WSAENOBUFS: return ENOMEM;
+    // Without these, a UDP/receive or setup failure would collapse to "Input/output error".
+    case WSAEMSGSIZE: return EMSGSIZE;    // datagram larger than the buffer (dropped, not truncated)
+    case WSAENETRESET: return ENETRESET;  // ICMP TTL expired on a datagram socket
+    case WSAENETDOWN: return ENETDOWN;
+    case WSAEHOSTDOWN: return EHOSTUNREACH;
+    case WSAEISCONN: return EISCONN;
+    case WSAENOTCONN: return ENOTCONN;
+    case WSAESHUTDOWN: return EPIPE;
+    case WSAEINVAL: return EINVAL;
+    case WSAEAFNOSUPPORT: return EAFNOSUPPORT;
     default: return EIO;
     }
 }
@@ -66,6 +76,15 @@ static inline int sst_socket_poll(SstPoll *p, unsigned count, int ms) {
     if (result < 0) sst_socket_failed();
     return result;
 }
+// Wait for a nonblocking connect. WSAPoll before Windows 10 2004 never reports a refused
+// connect (it just times out), so Windows uses select(): a failure lands in exceptfds.
+static inline int sst_socket_wait_connect(SstSocket s, int ms) {
+    fd_set w, e; FD_ZERO(&w); FD_ZERO(&e); FD_SET(s, &w); FD_SET(s, &e);
+    struct timeval tv = {ms / 1000, (ms % 1000) * 1000};
+    int result = select(0, NULL, &w, &e, &tv);
+    if (result < 0) sst_socket_failed();
+    return result;
+}
 #define SST_SEND_FLAGS 0
 #else
 #include <arpa/inet.h>
@@ -90,6 +109,10 @@ static inline bool sst_socket_nonblock(SstSocket s) {
         !fcntl(s,F_SETFD,fdflags|FD_CLOEXEC);
 }
 static inline int sst_socket_poll(SstPoll *p, unsigned count, int ms) { return poll(p,count,ms); }
+static inline int sst_socket_wait_connect(SstSocket s, int ms) {
+    SstPoll p = {s, POLLOUT, 0};
+    return sst_socket_poll(&p, 1, ms);
+}
 #ifdef MSG_NOSIGNAL
 #define SST_SEND_FLAGS MSG_NOSIGNAL
 #else
@@ -111,8 +134,23 @@ static inline const char *sst_socket_strerror(int code) {
     case EADDRINUSE: return "Address already in use";
     case EADDRNOTAVAIL: return "Cannot assign requested address";
     case EACCES: return "Permission denied";
+    case ENETDOWN: return "Network is down";
+    case ENETRESET: return "Network dropped connection on reset";
+    case EMSGSIZE: return "Message too long";
+    case EISCONN: return "Transport endpoint is already connected";
+    case ENOTCONN: return "Transport endpoint is not connected";
+    case EAFNOSUPPORT: return "Address family not supported by protocol";
+    case EINPROGRESS: return "Operation now in progress";
+    case EAGAIN: return "Resource temporarily unavailable";
     default: return strerror(code);
     }
+}
+// A datagram receive error that concerns one datagram or one earlier send, not the socket:
+// keep draining. Windows reports an oversized datagram as WSAEMSGSIZE (Linux truncates), and
+// ICMP replies as WSAECONNRESET/WSAENETRESET if the ioctls above are unavailable; Linux reports
+// ICMP port unreachable on a connected UDP socket as ECONNREFUSED once.
+static inline bool sst_socket_datagram_skippable(int code) {
+    return code == EMSGSIZE || code == ECONNRESET || code == ENETRESET || code == ECONNREFUSED;
 }
 
 static inline SstSocket sst_socket_open(int family, int type, int protocol) {
@@ -125,8 +163,11 @@ static inline SstSocket sst_socket_open(int family, int type, int protocol) {
 #ifdef _WIN32
     if (type == SOCK_DGRAM) {
         // An unreachable optional UDP port must not poison the reliable TCP session.
+        // SIO_UDP_CONNRESET (12) and SIO_UDP_NETRESET (15): ICMP port unreachable / TTL expired
+        // would otherwise fail the next recv with WSAECONNRESET / WSAENETRESET.
         BOOL report_reset=FALSE; DWORD returned;
         WSAIoctl(s,_WSAIOW(IOC_VENDOR,12),&report_reset,sizeof report_reset,NULL,0,&returned,NULL,NULL);
+        WSAIoctl(s,_WSAIOW(IOC_VENDOR,15),&report_reset,sizeof report_reset,NULL,0,&returned,NULL,NULL);
     }
 #endif
 #ifdef SO_NOSIGPIPE

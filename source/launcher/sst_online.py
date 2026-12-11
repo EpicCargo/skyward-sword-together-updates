@@ -10,9 +10,9 @@ import threading
 SST_PROTO = 47  # must equal SST_PROTO in client/src/sst_net.h (session helper startup check)
 
 if __package__:
-    from .sst_online_transport import HostTunnel, GuestTunnel, create_room, TransportError, _code
+    from .sst_online_transport import HostTunnel, GuestTunnel, create_room, probe_room, TransportError, _code
 else:
-    from sst_online_transport import HostTunnel, GuestTunnel, create_room, TransportError, _code
+    from sst_online_transport import HostTunnel, GuestTunnel, create_room, probe_room, TransportError, _code
 
 
 class OnlineSession:
@@ -52,7 +52,11 @@ class OnlineSession:
                 if self._stop.is_set():
                     return
                 tunnel, process = self.tunnel, self.process
-                failed = tunnel and tunnel.status().get("state") in {"error", "closed", "failed"}
+                status = tunnel.status() if tunnel else {}
+                failed = status.get("state") in {"error", "closed", "failed"}
+                if failed and status.get("state") == "error" and isinstance(status.get("message"), str) and not self._error:
+                    # Transport messages are fixed, secret-free strings; keep the specific cause.
+                    self._error = status["message"][:200]
                 backend_dead = process is not None and process.poll() is not None
                 if not failed and not backend_dead:
                     if self.lease:
@@ -131,13 +135,23 @@ class OnlineSession:
                 raise
 
     def join(self, code):
-        code = _code(code.strip().upper()) if isinstance(code, str) else _code(code)
+        if isinstance(code, str):
+            code = "".join(code.split()).replace("-", "").upper()
+        if not isinstance(code, str) or len(code) != 6:
+            raise TransportError("Enter the 6-character room code from the host")
+        try:
+            code = _code(code)
+        except TransportError:
+            raise TransportError("Room codes use letters and the digits 2-9 (never 0, 1, I or O). "
+                                 "Check the code with the host.") from None
         with self.lock:
             if self._stop.is_set():
                 raise TransportError("Create a new online session")
             if self.tunnel:
                 raise TransportError("Leave the current online room first")
             try:
+                # Refuse a wrong, expired or full room here, before the game starts.
+                probe_room(self.service, code, self.ca, cancel=self._stop)
                 self.tunnel = GuestTunnel(self.service, code, ca=self.ca)
                 self.tunnel.start()
                 self.code, self.role = code, "guest"

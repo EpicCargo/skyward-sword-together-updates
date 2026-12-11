@@ -96,6 +96,26 @@ The full Windows runtime test package now builds and opens its Vulkan multiplaye
 Windows gameplay has been tested under Wine. Separate-PC internet play and an actual Windows PC
 remain unverified. See [Windows setup and internet testing](windows-testing.md) for the ZIP and checker.
 
+## Launcher room codes
+
+**Host & Play** in the launcher creates an online room and shows a six-character code such as `K7QM3X`.
+Friends type it under **Join & Play**. Codes use letters and the digits 2-9, never 0, 1, I or O.
+Case, spaces and a dash are ignored. No router setup is needed. The host PC still runs the game's host.
+A room ends when the host leaves or 6 hours after it was created; then the host creates a new one.
+
+**Join & Play** checks the code with the room service before the game starts, so a bad code
+never launches the game:
+
+| Launcher message | Meaning and fix |
+| --- | --- |
+| `No open room has this code...` | A typo, or a room that expired (rooms last 6 hours). Check the code with the host. |
+| `This room has closed: the host left or it expired...` | The host left or the room expired. The host presses **Host & Play** again and shares the new code. |
+| `This room is full (the host plus 3 guests).` | Four players are already in. Wait for someone to leave. |
+| `The host has not finished opening this room...` | The host's launcher is still connecting. Try again in a moment. |
+| `Too many room connections from this network...` | The service's rate limit. Wait a minute. |
+| `The host left the room...` / `The room expired (rooms last 6 hours)...` | Shown after joining when the room ends. Create a new room. |
+| `The online room service uses a different room version...` | Update SST through the launcher. |
+
 ## Optional standalone relay
 
 The original Node relay remains available for development and compatibility:
