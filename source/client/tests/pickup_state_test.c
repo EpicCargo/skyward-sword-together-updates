@@ -309,11 +309,35 @@ static void outgoing_claims(void) {
         if(first!=1)break;
         sst_pickup_outgoing_sent(&q[1],now);sends++;now+=SST_PICKUP_RETRY_MS;
     }
-    assert(sends==SST_PICKUP_CLAIM_ATTEMPTS && abandoned==1 && !q[1].queued && first==-1); // nothing else here
+    assert(sends==SST_PICKUP_CLAIM_ATTEMPTS && !q[1].queued && first==-1); // nothing else here
+    // Meanwhile the area-2 claim waited away from its area for more than a retry window: retired
+    // too (see below); a fresh one for area 2 is sent when the player is there.
+    assert(abandoned==2 && !q[2].queued && q[2].attempts==SST_PICKUP_CLAIM_ATTEMPTS);
+    q[2].queued=true;q[2].attempts=0;q[2].away_ms=0;
     assert(sst_pickup_outgoing_next(q,4,&q[2].request.scene,9,now,NULL)==2);           // other area unaffected
     // A receipt retires the key it names.
     SstPickupCommit receipt={.pickup=q[2].request,.epoch=4,.from=7,.snapshot=true};
     sst_pickup_outgoing_receipt(q,4,7,9,&receipt);assert(!q[2].queued && q[3].queued);
+    // soak4 host seed 5: a claim whose area the player left before its receipt (unsent behind an
+    // in-flight claim, or in flight) could never be admitted (the host takes same-area claims only)
+    // yet stayed queued until reconnect: it pinned a bridge slot and was sent on a later return,
+    // into what may be a new area incarnation. A quick return still sends it; after a full
+    // retry window away it retires like an unanswered claim (attempts = limit, abandoned).
+    {
+        SstScene away=pickup(2,0,1,4).scene;
+        SstPickupOutgoing r[2]={{.request=pickup(1,400,500,4),.generation=9,.queued=true},
+            {.request=pickup(1,401,501,4),.generation=9,.queued=true}};
+        unsigned gone=0;uint64_t t=20000;
+        assert(sst_pickup_outgoing_next(r,2,&here,9,t,&gone)==0);sst_pickup_outgoing_sent(&r[0],t); // in flight, then leave
+        assert(sst_pickup_outgoing_next(r,2,&away,9,t+10,&gone)==-1 && r[0].queued && r[1].queued && !gone);
+        assert(sst_pickup_outgoing_next(r,2,&here,9,t+SST_PICKUP_RETRY_MS+10,&gone)==0);          // quick return
+        uint64_t left=t+SST_PICKUP_RETRY_MS+20,window=(uint64_t)SST_PICKUP_CLAIM_ATTEMPTS*SST_PICKUP_RETRY_MS;
+        assert(sst_pickup_outgoing_next(r,2,&away,9,left,&gone)==-1);
+        assert(sst_pickup_outgoing_next(r,2,&away,9,left+window-1,&gone)==-1 && r[0].queued && r[1].queued && !gone);
+        assert(sst_pickup_outgoing_next(r,2,&away,9,left+window,&gone)==-1 && gone==2 && !r[0].queued && !r[1].queued);
+        assert(r[0].attempts>=SST_PICKUP_CLAIM_ATTEMPTS && r[1].attempts>=SST_PICKUP_CLAIM_ATTEMPTS); // bridge forgets local proof
+        assert(sst_pickup_outgoing_next(r,2,&here,9,left+window+1,NULL)==-1);                      // never sent on return
+    }
     // Forgetting the uncommitted local proof of a refused claim frees its record; a committed one stays.
     SstPickupState *s=calloc(1,sizeof *s);assert(s && sst_pickup_begin(s,&here,0));
     SstPickup mine=pickup(1,300,257,4);assert(sst_pickup_local(s,7,&mine,100));

@@ -912,7 +912,12 @@ Host receipts are bounded to16 areas/256pickups each; an epoch ends only when
 all players leave its area. Client consumption records are bounded4096. Reliable
 TCP backpressure preserves committed receipts; local claims retry every 250 ms until a host
 receipt, but stop at a direction3 refusal or after 20 unanswered sends, so one claim can never
-block later claims in its area. The collector's native pickup is never held for the claim.
+block later claims in its area. The host admits a claim only from its own area, so a claim whose
+area the player left stops the same way once the player has been away for that long (5 s); a
+quicker return still sends it. A client queues a PING right before each SCENE (including the
+one it re-sends after a handshake) and ignores receipts for the area it entered until that PONG: they were sent before the host saw the entry and
+may name an incarnation that ended meanwhile; the host replays the current receipts as snapshots
+right after the SCENE. The collector's native pickup is never held for the claim.
 Snapshots remove consumed placed pickups without replaying rewards. Matched
 permanent pickups mark the receiver's actual scene receipt and native deletion
 unregisters interaction. Story progression/equipment adapters remain separate.

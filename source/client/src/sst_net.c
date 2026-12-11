@@ -107,6 +107,13 @@ static bool world_request;
 static uint32_t refresh_serial, refresh_active, refresh_done;
 static bool ping_pending, have_rtt;
 static uint32_t ping_token;
+// Area-entry barrier: a PING queued just before each SCENE, including the one re-sent after a
+// handshake. Until its PONG, the host has not processed that SCENE, so PICKUP receipts for the
+// area we entered may name an incarnation that ended meanwhile (a stalled link withheld them, or
+// the host broadcast them to the new connection just before the area emptied); the host replays
+// the current incarnation's receipts as snapshots right after the SCENE.
+static bool scene_barrier;
+static uint32_t scene_barrier_token, scene_barrier_serial;
 static uint64_t ping_sent_at, packet_at;
 static unsigned round_trip_ms;
 static atomic_int phase = SST_PHASE_IDLE;
@@ -608,6 +615,15 @@ static bool prop_event_current(const SstProp *e, uint64_t now, bool arrival) {
     return prop_source_current(e, now);
 }
 
+// SCENE preceded by the area-entry barrier PING (see scene_barrier). Caller holds mu, online.
+static void queue_scene_entry(const SstScene *s) {
+    Buf p = {.n = 0};
+    scene_barrier_token = 0xb0000000u | (++scene_barrier_serial & 0x0fffffffu);
+    put32(&p, scene_barrier_token);
+    scene_barrier = queue_frame(T_PING, &p);
+    Buf b = {.n = 0}; put_scene(&b, s); queue_frame(T_SCENE, &b);
+}
+
 static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
     Rd r = {body, n, 0, false};
     packet_at = sst_now_ms();
@@ -628,6 +644,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
             sst_debug_log(SST_DBG_NET,"invalid co-op welcome rejected");break;
         }
         my_id = get16(&r);
+        scene_barrier = false; // re-armed below with the SCENE this handshake re-sends
         memset(players, 0, sizeof players); sst_rig_remote_reset(); // no LEAVE follows for these players
         forget_props(0); prop_rate_at = 0; prop_carries = prop_places = 0;
         forget_pickups(0);
@@ -650,7 +667,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
         sst_debug_enemies_clear();
         // resend our state after a (re)connect, then flush flags queued while offline and catch up
         Buf b = {.n = 0};
-        if (have_scene) { put_scene(&b, &my_scene); queue_frame(T_SCENE, &b); }
+        if (have_scene) queue_scene_entry(&my_scene);
         udp_scene_request();
         for (int i = 0; i < out_n; i++) {
             b.n = 0;
@@ -666,6 +683,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
     }
     case T_PONG: {
         uint32_t token = get32(&r);
+        if (n == 4 && !r.bad && scene_barrier && token == scene_barrier_token) { scene_barrier = false; break; }
         if (n == 4 && !r.bad && ping_pending && token == ping_token &&
             packet_at >= ping_sent_at && packet_at - ping_sent_at <= 20000) {
             round_trip_ms = (unsigned)(packet_at - ping_sent_at);
@@ -920,6 +938,9 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
             break;
         }
         if (!sst_pickup_commit_decode(body, n, &commit)) break;
+        // Sent before the host processed our latest SCENE (see scene_barrier): for the area we
+        // entered it may name a dead incarnation, and its current receipts follow as snapshots.
+        if (scene_barrier && have_scene && sst_world_same_area(&commit.pickup.scene, &my_scene)) break;
         SstPlayer *source = player(commit.from, false);
         commit.presence_generation = commit.from == my_id ? atomic_load(&generation) :
             source ? source->presence_generation : 0;
@@ -1048,7 +1069,7 @@ static void run_connection(SstSocket fd) {
             }
         }
     }
-    ping_pending = have_rtt = false; packet_at = 0; round_trip_ms = 0;
+    ping_pending = have_rtt = false; packet_at = 0; round_trip_ms = 0; scene_barrier = false;
     rejected_retry = false; send_queue_failed = false;
     recovery_needed = false; recovery_at = 0; queue_recoveries = 0;
     forget_props(0); prop_rate_at = 0; prop_carries = prop_places = 0;
@@ -1334,9 +1355,7 @@ void sst_net_send_scene(const SstScene *s) {
     // Pickup commits and directed no-award ACKs survive ordinary area changes.
     my_scene = *s;
     have_scene = true;
-    if (sock != SST_INVALID_SOCKET && status == SST_ONLINE) {
-        Buf b = {.n = 0}; put_scene(&b, s); queue_frame(T_SCENE, &b); udp_scene_request();
-    }
+    if (sock != SST_INVALID_SOCKET && status == SST_ONLINE) { queue_scene_entry(s); udp_scene_request(); }
     pthread_mutex_unlock(&mu);
 }
 

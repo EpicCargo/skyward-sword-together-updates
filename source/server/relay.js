@@ -22,6 +22,7 @@ const heartPickups = new Set([993, 1028, 1446, 1576, 2343]);
 const knownContainerItem = i => rewardCatalogue.get(i) ?? batreauxRewards.get(i) ??
   (keyPieces.has(i) ? 28 : heartPickups.has(i) ? 94 : crystalReceipts.has(i) ? 48 : undefined);
 const MAX_FRAME = 65536; // the built-in host refuses client frames over 512 bytes; the relay keeps its limit
+const TX_MAX = 128 * 1024; // sst_host.c TX_MAX: per-connection send queue bound
 // sst_host.h SST_COOP_PLAYERS: one co-op team holds at most four players (the room worker's
 // host plus max_guests 3). A room may hold several teams, so the relay counts per room+team.
 const COOP_PLAYERS = 4;
@@ -429,7 +430,62 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
     if (!r.chests.has(p.team)) r.chests.set(p.team, new Map());
     return r.chests.get(p.team);
   }
-  function send(p, buf) { if (p.sock && !p.sock.destroyed && !p.sock.writableEnded) p.sock.write(buf); }
+  // sst_host.c TX_MAX: a player whose send queue would pass this is not reading (frozen game,
+  // stalled link). Like the host, stop reading it and close it once its queue reaches the kernel
+  // (or after the 30 s idle timeout), instead of buffering without bound. LEAVE follows on close.
+  function send(p, buf) {
+    const s = p.sock;
+    if (!s || s.destroyed || s.writableEnded) return;
+    if (s.writableLength + buf.length > TX_MAX) { release(p, s); return; }
+    s.write(buf);
+  }
+  function release(p, s) {
+    log(`release #${p.id} ${p.name}: send queue full (${s.writableLength} bytes), not reading`);
+    p.replay = null;
+    s.pause();
+    s.end(() => s.destroy());
+  }
+  // sst_host.c catchup(): a WORLD_REQUEST replay (cached CHEST by index, fresh teammate poses, this
+  // area's pickup receipts, FLAG by key, then WORLD_DONE) streams while the send queue is below
+  // half of TX_MAX and resumes on 'drain', so a large cache paces to the reader instead of
+  // overflowing. A small replay still completes within the request, in the same order.
+  function requestWorld(p, body) {
+    const w = p.replay || (p.replay = { chests: null, chestAt: 0, snapshot: false, flags: null, flagAt: 0, cookie: null });
+    if (body.length === 4) { w.cookie = Buffer.from(body); w.flags = null; } // a tagged request restarts the FLAG pass
+    if (!w.flags) { w.flags = [...teamCache(p).keys()].sort((a, b) => a - b); w.flagAt = 0; }
+    // A chest pass in progress already covers this request: the cache is write-once per index.
+    if (!w.chests) { w.chests = [...chestCache(p).keys()].sort((a, b) => a - b); w.chestAt = 0; }
+    w.snapshot = true;
+    pump(p);
+  }
+  function pump(p) {
+    const w = p.replay, s = p.sock;
+    if (!w || !s || s.destroyed || s.writableEnded) return;
+    const room = () => s.writableLength < TX_MAX / 2 && !s.writableEnded;
+    const sys = { id: 0 };
+    while (w.chests && w.chestAt < w.chests.length && room()) {
+      const index = w.chests[w.chestAt++], item = chestCache(p).get(index);
+      if (item) send(p, forwarded(T.CHEST, sys, Buffer.concat([u16(index), u16(item)])));
+    }
+    if (w.chests && w.chestAt >= w.chests.length) w.chests = null;
+    if (w.chests || !room()) return;
+    if (w.snapshot) {
+      w.snapshot = false;
+      for (const o of others(p)) if (o.team === p.team && o.pose && nowMs() - o.poseTime < 1000)
+        send(p, forwarded(T.POSE, o, o.pose));
+      for (const snap of pickupHost(p).snapshots(p.scene)) send(p, frame(T.PICKUP, snap));
+    }
+    const cache = teamCache(p);
+    while (w.flags && w.flagAt < w.flags.length && room()) {
+      const key = w.flags[w.flagAt++], value = cache.get(key);
+      if (value) send(p, forwarded(T.FLAG, sys, Buffer.from([key >>> 16, key & 0xff, (key >>> 8) & 0xff, value])));
+    }
+    if (w.flags && w.flagAt >= w.flags.length) {
+      w.flags = null;
+      if (w.cookie) { send(p, frame(T.WORLD_DONE, w.cookie)); w.cookie = null; }
+    }
+    if (p.replay === w && !w.chests && !w.snapshot && !w.flags) p.replay = null;
+  }
   function others(p) { return [...room(p.room).players.values()].filter(o => o !== p && o.sock); }
   function forwarded(type, p, body) { return frame(type, u16(p.id), body); }
   // ---- optional object events, gated like sst_host.c (prop_eligible, prop_rate, prop_relay)
@@ -518,6 +574,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
   function resetConnection(p) {
     p.scene = { stage: '', room: 0, layer: 0, entrance: 0 }; p.sceneBody = Buffer.from([0, 0, 0, 0]);
     p.pose = null; p.poseTime = 0; p.motionAt = 0; p.propRate = null; p.lastRequest = 0; p.pickupLast = null;
+    p.replay = null;
   }
   function onHello(sock, r) {
     // Check the version before parsing the rest so any other build (or a body too short to
@@ -591,6 +648,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
     if (r.players.get(p.id) !== p) return;
     r.players.delete(p.id);
     sessions.delete(p.session);
+    p.replay = null;
     for (const o of r.players.values()) send(o, frame(T.PLAYER_LEAVE, u16(p.id)));
     pickupPrune(r, p.team);
     r.props.release(p.id);
@@ -661,16 +719,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
       case T.WORLD_REQUEST: {
         if (body.length !== 0 && body.length !== 4 || body.length === 4 && !body.readUInt32LE(0))
           throw new Fatal(FATAL[T.WORLD_REQUEST]);
-        // sst_host.c order: cached CHEST by index, fresh teammate poses, this area's pickup
-        // receipts, then the FLAG cache by key, then the tagged WORLD_DONE.
-        const sys = { id: 0 }, ascending = m => [...m].sort((a, b) => a[0] - b[0]);
-        for (const [index, item] of ascending(chestCache(p))) send(p, forwarded(T.CHEST, sys, Buffer.concat([u16(index), u16(item)])));
-        for (const o of others(p)) if (o.team === p.team && o.pose && nowMs() - o.poseTime < 1000)
-          send(p, forwarded(T.POSE, o, o.pose));
-        for (const snap of pickupHost(p).snapshots(p.scene)) send(p, frame(T.PICKUP, snap));
-        for (const [key, value] of ascending(teamCache(p))) if (value)
-          send(p, forwarded(T.FLAG, sys, Buffer.from([key >>> 16, key & 0xff, (key >>> 8) & 0xff, value])));
-        if (body.length === 4) send(p, frame(T.WORLD_DONE, body));
+        requestWorld(p, body); // paced like sst_host.c catchup(); see pump()
         break;
       }
       case T.CHEST: {
@@ -781,8 +830,8 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
     const state = { sock, p: null, buf: Buffer.alloc(0) };
     sock.setTimeout(30000, () => sock.destroy());
     sock.on('data', chunk => {
+      if (state.closing || sock.writableEnded) return; // refused or released: nothing more is read
       state.buf = Buffer.concat([state.buf, chunk]);
-      if (state.closing) return;
       let type = -1;
       try {
         while (state.buf.length >= 4) {
@@ -804,6 +853,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0 } = {}) { // maxId: test h
         sock.end(frame(T.ERROR, strBuf(why)), () => sock.destroy());
       }
     });
+    sock.on('drain', () => { if (state.p && state.p.sock === sock) pump(state.p); });
     sock.on('close', () => { if (state.p && state.p.sock === sock) { state.p.sock = null; leave(state.p); } });
     sock.on('error', () => {});
   });

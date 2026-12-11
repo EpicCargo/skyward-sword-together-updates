@@ -135,9 +135,13 @@ typedef struct {
     uint32_t generation;
     unsigned attempts;
     bool queued;
+    uint64_t away_ms; // first next() call that found the player outside the claim's area; 0 = in it
 } SstPickupOutgoing;
 // Index of the claim to send now, or -1 (none queued here, or the oldest is still in flight).
-// Retires exhausted claims on the way; *abandoned (optional) counts them.
+// Retires exhausted claims on the way; *abandoned (optional) counts them. The host admits a claim
+// only from its own area, so a claim whose area the player has left for a whole retry window
+// (SST_PICKUP_CLAIM_ATTEMPTS * SST_PICKUP_RETRY_MS) retires the same way (attempts = limit); a
+// quicker return, likely to the same area incarnation, still sends it.
 int sst_pickup_outgoing_next(SstPickupOutgoing *queue, size_t count, const SstScene *area,
                              uint32_t generation, uint64_t now, unsigned *abandoned);
 void sst_pickup_outgoing_sent(SstPickupOutgoing *claim, uint64_t now);

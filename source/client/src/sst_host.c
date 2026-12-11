@@ -573,7 +573,10 @@ static void receive_frame(Host *h, Peer *p, unsigned type, const uint8_t *b, siz
         {
             unsigned index = rd16(b + 1);
             if (b[0] == 0 && (sst_chest_quest_reserved(index) || sst_chest_trial_reserved(index))) break;
-            if (b[0] == 1 && (index == 180 || sst_chest_pouch_expansion(index) || sst_chest_pouch_quantity(index) || sst_chest_wallet(index))) break; // receipt/pouch transactions only
+            // Receipt/pouch transactions only, as in server/relay.js: the extra wallet 199 and the pouch
+            // and wallet counters 490/508 too (protocol.md "Ordered shop capacity purchases").
+            if (b[0] == 1 && (index == 180 || index == 199 || index == 490 || index == 508 || sst_chest_pouch_expansion(index) ||
+                              sst_chest_pouch_quantity(index) || sst_chest_wallet(index))) break;
             if (b[0] == 2 && index < SST_SCENE_CHESTS &&
                 (sst_chest_key_piece(SST_TBOX_CHESTS + index) || sst_chest_heart_pickup(SST_TBOX_CHESTS + index) ||
                  sst_chest_crystal_pickup(SST_TBOX_CHESTS + index) ||

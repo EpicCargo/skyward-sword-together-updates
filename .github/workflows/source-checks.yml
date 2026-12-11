@@ -45,7 +45,7 @@ jobs:
             build/enemy_motion_merge_test build/pickup_net_test \
             build/carry_cohort_test build/resource_pose_test build/resource_model_test build/resource_world_test build/rig_test build/motion_reconcile_test build/enemy_anim_test \
             build/prop_lifecycle_test build/prop_contention_test build/prop_event_host_test build/prop_event_net_test \
-            build/net_regress_test build/host_id_wrap_test build/host_slow_reader_test build/skel_host_test build/lifecycle_soak_test \
+            build/net_regress_test build/host_id_wrap_test build/host_slow_reader_test build/skel_host_test build/lifecycle_soak_test build/soak4_agent \
             build/probe_tracks_test build/pose_probe_test build/animation_test \
             build/render_local_test build/geometry_only_test build/phase_admission_test build/notice_test build/notice_net_test \
             build/sst-session-host build/host_fixture \
@@ -83,6 +83,8 @@ jobs:
           node client/tests/relay_selftest_test.js
           node client/tests/relay_parity_test.js client/build/host_fixture
           client/build/lifecycle_soak_test --seconds 30 --quiet
+          # Four real clients + a fifth contending for a slot, through TCP/UDP faults, C host then relay.
+          python3 client/tests/soak4_test.py --seconds 30 --quiet
           # Save backups: atomic staging, crash leftovers, disk full (RLIMIT_FSIZE), clock skew, retention.
           ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
             client/build/backup_safety_test

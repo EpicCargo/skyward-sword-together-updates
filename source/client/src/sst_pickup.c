@@ -271,6 +271,18 @@ bool sst_pickup_forget_local(SstPickupState *s,uint16_t mine,const SstPickup *p)
 int sst_pickup_outgoing_next(SstPickupOutgoing *q,size_t n,const SstScene *area,uint32_t generation,
                              uint64_t now,unsigned *abandoned) {
     if(!q || !area)return -1;
+    // Claims of areas the player is not in: start or reset their away clock, retire them after a
+    // whole retry window (left before the receipt; never admitted elsewhere).
+    if(stage_length(area))
+        for(size_t i=0;i<n;i++) {
+            SstPickupOutgoing *o=&q[i];
+            if(!o->queued || o->generation!=generation)continue;
+            if(same_area(&o->request.scene,area)){o->away_ms=0;continue;}
+            if(!o->away_ms || now<o->away_ms){o->away_ms=now?now:1;continue;}
+            if(now-o->away_ms>=(uint64_t)SST_PICKUP_CLAIM_ATTEMPTS*SST_PICKUP_RETRY_MS) {
+                o->queued=false;o->attempts=SST_PICKUP_CLAIM_ATTEMPTS;if(abandoned)(*abandoned)++;
+            }
+        }
     for(;;) {
         int first=-1;
         for(size_t i=0;i<n;i++) {

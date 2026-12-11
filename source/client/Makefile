@@ -292,6 +292,7 @@ test: $(B)/prop_roster_test $(B)/origin_test $(B)/geometry_only_test $(B)/phase_
 	./$(B)/fuzz_net_test
 	./$(B)/fuzz_host_test
 	./$(B)/lifecycle_soak_test --quiet --seconds 30
+	python3 tests/soak4_test.py --quiet --seconds 30
 	./$(B)/udp_queue_test
 	./$(B)/host_catchup_test
 	./$(B)/flag_spill_test
@@ -498,3 +499,12 @@ $(B)/fuzz_net_test: tests/fuzz_net_test.c tests/fuzz_util.h src/sst_notice.c $(L
 
 $(B)/fuzz_host_test: tests/fuzz_host_test.c tests/fuzz_util.h $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) $(FUZZ_FLAGS) -o $@ tests/fuzz_host_test.c $(filter-out src/sst_host.c,$(LIB)) $(LDLIBS)
+
+# Four-player chaos soak: four real clients (+ a fifth contending for a slot) as separate
+# processes (sst_net is a process singleton) through a TCP/UDP fault proxy, against the built-in
+# host and server/relay.js. Every process runs under ASan/UBSan; `--seconds 30` per backend in CI,
+# `python3 tests/soak4_test.py --backend both --seconds 600 --seed N` to explore.
+test: $(B)/soak4_agent
+
+$(B)/soak4_agent: tests/soak4_agent.c src/sst_notice.c $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ tests/soak4_agent.c src/sst_notice.c $(LIB) $(LDLIBS)

@@ -61,6 +61,37 @@ int main(void) {
     refused_count=0;sst_net_poll_pickup_refusals(refused_seen,NULL);
     assert(refused_count==1 && refused_last.placed_id==300 && refused_last.sequence==257 && !refusal_n);
     on_frame(T_PICKUP,bytes,n);forget_pickups(0);assert(!refusal_n); // a reconnect forgets them
+    // soak4 host seed 11 (and tests/soak4 probe): a receipt the host sent before it processed our
+    // latest SCENE into this area (withheld by a stalled link while we left and came back) named
+    // a dead area incarnation; the bridge adopted its epoch and would delete the respawned pickup
+    // while teammates in the live incarnation keep it. The SCENE is preceded by a barrier PING:
+    // until its PONG, receipts for the area we entered are stale (the host re-sends the current
+    // incarnation's receipts as snapshots after the SCENE); other areas are unaffected.
+    setup();my_scene=area;sock=1;send_len=0;
+    SstScene away=area;away.room=8;sst_net_send_scene(&away);sst_net_send_scene(&area);
+    assert(sendbuf[4]==T_PING && sendbuf[9+4]==T_SCENE); // [PING, SCENE] per entry, PING first
+    uint32_t barrier=0;size_t at=0,last_ping=0;
+    while(at+5<=send_len){uint32_t len;memcpy(&len,sendbuf+at,4);if(sendbuf[at+4]==T_PING)last_ping=at;at+=4+len;}
+    memcpy(&barrier,sendbuf+last_ping+5,4);
+    c=(SstPickupCommit){.pickup=sample(40,1),.from=1,.epoch=1};incoming(c);           // own ACK, dead incarnation
+    c.from=2;c.pickup=sample(41,1);incoming(c);c.snapshot=true;incoming(c);           // teammate's live/snapshot
+    drain(0);
+    c=(SstPickupCommit){.pickup=sample(42,1),.from=2,.epoch=1};c.pickup.scene.room=8;incoming(c);drain(1); // other area
+    b.n=0;put32(&b,barrier^1);on_frame(T_PONG,b.b,b.n);                                 // an unrelated PONG
+    c=(SstPickupCommit){.pickup=sample(43,1),.from=2,.epoch=1,.snapshot=true};incoming(c);drain(0);
+    b.n=0;put32(&b,barrier);on_frame(T_PONG,b.b,b.n);                                   // the host saw our SCENE
+    c=(SstPickupCommit){.pickup=sample(44,1),.from=2,.epoch=5,.snapshot=true};incoming(c);drain(1);
+    assert(delivered.epoch==5 && delivered.pickup.placed_id==44);
+    // soak4 host seed 43: the same after a reconnect. The SCENE re-sent with the handshake gets its
+    // own barrier (receipts broadcast before the host saw it named an incarnation pruned next),
+    // and a PONG of the previous connection's barrier cannot release it.
+    send_len=0;on_frame(T_WELCOME,(uint8_t[]){1,0,0},3);status=SST_ONLINE;
+    assert(sendbuf[4]==T_PING && sendbuf[9+4]==T_SCENE);
+    uint32_t again;memcpy(&again,sendbuf+5,4);assert(again!=barrier);
+    c=(SstPickupCommit){.pickup=sample(45,1),.from=2,.epoch=24};incoming(c);drain(0);
+    b.n=0;put32(&b,barrier);on_frame(T_PONG,b.b,b.n);incoming(c);drain(0);
+    b.n=0;put32(&b,again);on_frame(T_PONG,b.b,b.n);c.epoch=28;c.snapshot=true;incoming(c);drain(1);
+    assert(delivered.epoch==28);
     sock=SST_INVALID_SOCKET;free(sendbuf);sendbuf=NULL;send_len=send_cap=0;
     puts("pickup transport PASS: refusals, direction, cross-area authority, collector ACK, retained commits, snapshot scope, bounded queue, reconnect reset");
     return 0;

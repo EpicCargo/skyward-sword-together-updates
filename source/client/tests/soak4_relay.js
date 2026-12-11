@@ -1,0 +1,24 @@
+// server/relay.js for tests/soak4_test.py: prints its port, then answers "stats" on stdin with the
+// largest send queue (socket writableLength) any player had since the previous answer and the heap.
+'use strict';
+const path = require('path');
+const { createRelay } = require(process.env.SST_RELAY_JS ? path.resolve(process.env.SST_RELAY_JS) : path.join(__dirname, '../../server/relay.js'));
+const { server, rooms } = createRelay();
+let queueMax = 0;
+setInterval(() => {
+  for (const r of rooms.values()) for (const p of r.players.values())
+    if (p.sock && p.sock.writableLength > queueMax) queueMax = p.sock.writableLength;
+}, 2).unref();
+server.listen(0, '127.0.0.1', () => {
+  console.log(server.address().port);
+  let buf = '';
+  process.stdin.on('data', d => {
+    buf += d;
+    for (let i; (i = buf.indexOf('\n')) >= 0; buf = buf.slice(i + 1))
+      if (buf.slice(0, i).trim() === 'stats') {
+        console.log(JSON.stringify({ queue_max: queueMax, heap: process.memoryUsage().heapUsed }));
+        queueMax = 0;
+      }
+  });
+  process.stdin.on('end', () => server.close(() => process.exit(0)));
+});

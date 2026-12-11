@@ -590,6 +590,18 @@ const scenarios = [
     }
     assert.ok(!t.B.some(l => /^23 from=[EFGH]/.test(l)));
   } },
+  // soak4 seed 1 (relay vs host): the C host cached and forwarded generic item FLAGs for the extra
+  // wallet 199 and the pouch/wallet counters 490/508, which protocol.md and the relay keep to their
+  // receipt transactions; two players' different bits then never converged on the relay.
+  { name: 'transaction-only item FLAGs 199/490/508 are neither forwarded nor cached', compare: new Set([FLAG, WORLD_DONE]), async run(s) {
+    await s.join('A', 'B');
+    for (const n of ['A', 'B']) await s.place(n, 'F001r', 1, 1);
+    for (const index of [199, 490, 508, 9]) await s.send('A', FLAG, flag(1, index, 0x11));
+    await s.request('B', 3);
+    await s.sync();
+  }, check(t) {
+    assert.deepStrictEqual(t.B.filter(l => l.startsWith('20 ')), ['20 from=A 01090011', '20 from=host 01090011']);
+  } },
   { name: 'reconnect starts a fresh connection, rejoin keeps the id, fatal ERROR replies', compare: new Set([POSE, PICKUP, ERROR]), async run(s) {
     await s.join('A', 'B');
     for (const n of ['A', 'B']) { await s.place(n, 'F001r', 1, 1); await s.pose(n); }
@@ -751,6 +763,63 @@ async function relayOnly() {
 }
 
 // A HELLO from another build (or one too short to carry a version) gets one readable ERROR, then close.
+// ---- relay-only: a player that stops reading is released at the C host's TX_MAX (128 KiB)
+// instead of being buffered without bound, and a large WORLD_REQUEST replay paces to its reader.
+// soak4 (relay, deaf-reader fault) measured up to 336 KB owed to a non-reading player; directly,
+// the relay queued 15 MB for one and never let it go, holding its seat ("Session full").
+const TX_MAX = 128 * 1024;
+async function relaySlowReader() {
+  const { server, rooms } = createRelay({ log: m => process.env.SST_PARITY_TRACE && console.log(m) });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const port = server.address().port;
+  const queueOf = name => { for (const r of rooms.values()) for (const p of r.players.values()) if (p.name === name && p.sock) return p.sock; return null; };
+  const peers = [];
+  try {
+    const frozen = await connect(port, 'F', 101), b = await connect(port, 'B', 102), c = await connect(port, 'C', 103), d = await connect(port, 'D', 104);
+    peers.push(frozen, b, c, d);
+    for (const x of peers) { x.sock.write(frame(SCENE, scene('F001r', 1, 1))); await ping(x); }
+    frozen.sock.pause();                                          // stops reading, keeps sending
+    const keepAlive = setInterval(() => frozen.sock.write(frame(PING, Buffer.alloc(4, 1))), 50);
+    let maxQueue = 0;
+    const sampler = setInterval(() => { const q = queueOf('F'); if (q) maxQueue = Math.max(maxQueue, q.writableLength); }, 1);
+    // Reliable same-area POSEs (43 bytes forwarded) past what loopback kernel buffers absorb.
+    const poses = Math.ceil(floodFrames() * 505 / 43);
+    let released = false;
+    for (let i = 0; i < poses && !released; i += 2000) {
+      await s_burst(b, Array.from({ length: 2000 }, (_, j) => frame(POSE, pose({ tick: i + j + 1 }))));
+      const q = queueOf('F'); released = !q || q.writableEnded;
+    }
+    clearInterval(keepAlive);
+    assert.ok(released, `relay kept a non-reading player (queue ${queueOf('F')?.writableLength} bytes)`);
+    assert.ok(maxQueue <= TX_MAX + 64, `relay queued ${maxQueue} bytes for a non-reading player (limit ${TX_MAX})`);
+    const left = until(b, f => f.type === LEAVE && f.body.readUInt16LE(0) === frozen.id, 20000);
+    frozen.sock.resume();                                         // a recovered game finds an orderly close
+    await left; await frozen.done;
+    clearInterval(sampler);
+    // The seat is free again, and a large cache replays completely to a normal reader.
+    // More than loopback kernel buffers absorb, and the reader looks away briefly: only pacing
+    // (not one synchronous burst against the 128 KiB bound) delivers it.
+    const flags = Math.min(196, Math.ceil(floodFrames() * 505 / 11 / 4000)) * 4000; // kinds 4..15 hold 196 bursts
+    for (let i = 0; i < flags; i += 4000)
+      await s_burst(b, Array.from({ length: 4000 }, (_, j) => frame(FLAG, flag(4 + ((i + j) >> 16), (i + j) & 0xffff, 1))));
+    const e = await connect(port, 'E', 105); peers.push(e);
+    const req = Buffer.alloc(4); req.writeUInt32LE(77);
+    const done = until(e, f => f.type === WORLD_DONE && f.body.equals(req), 30000);
+    e.sock.pause();
+    e.sock.write(frame(WORLD_REQUEST, req));
+    await new Promise(r => setTimeout(r, 500));
+    e.sock.resume();
+    await done;
+    const replayed = e.frames.filter(f => f.type === FLAG && f.body.readUInt16LE(0) === 0).length;
+    assert.strictEqual(replayed, flags, `replay delivered ${replayed} of ${flags} flags`);
+    assert.ok(!e.closed, 'a reader of a large replay was released');
+  } finally {
+    for (const x of peers) x.sock.destroy();
+    await new Promise(r => server.close(r));
+  }
+}
+async function s_burst(c, frames) { for (const f of frames) c.sock.write(f); await ping(c); }
+
 function rejectedHello(port, body, type = HELLO) {
   return new Promise((resolve, reject) => {
     const sock = net.connect(port, '127.0.0.1', () => sock.write(frame(type, body)));
@@ -832,6 +901,8 @@ async function versionGate(backend) {
   }
   try { await relayOnly(); console.log('relay-only ok: malformed 0x32/0x34 ignored without disconnect, team scoping, per-team four-player cap'); }
   catch (e) { failures++; console.error(`RELAY-ONLY FAIL: ${e.message}`); }
+  try { await relaySlowReader(); console.log('relay slow reader ok: released at 128 KiB, seat freed, large replay paced to WORLD_DONE'); }
+  catch (e) { failures++; console.error(`RELAY SLOW READER FAIL: ${e.message}`); }
   if (failures) { console.error(`relay parity: ${failures} failure(s)`); process.exit(1); }
   console.log('relay parity PASS: C host and Node relay agree on 0x12/0x32/0x33/0x34/0x35/0x36, FLAG/CHEST/world replay, reconnect and ERROR delivery');
 })().catch(e => { console.error(e); process.exit(1); });
