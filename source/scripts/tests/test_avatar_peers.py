@@ -106,8 +106,12 @@ class AvatarPeerTests(unittest.TestCase):
     def test_embedded_host_udp(self):
         self.exercise([str(ROOT / "client/build/host_fixture")],udp=True,udp_expected=True)
 
-    def test_relay_udp_fallback(self):
-        self.exercise(["node", "-e", "const {server}=require('./server/relay').createRelay();server.listen(0,'127.0.0.1',()=>console.log(server.address().port))"],udp=True)
+    def test_relay_udp(self):
+        # relay.js offers the host's UDP movement path once listen() binds the UDP socket.
+        self.exercise(["node", "-e", "const relay=require('./server/relay').createRelay();relay.listen(0,'127.0.0.1').then(r=>console.log(r.port))"],udp=True,udp_expected=True)
+
+    def test_relay_tcp_only_fallback(self):
+        self.exercise(["node", "-e", "const {server}=require('./server/relay').createRelay({udp:false});server.listen(0,'127.0.0.1',()=>console.log(server.address().port))"],udp=True)
 
 
 if __name__ == "__main__":
