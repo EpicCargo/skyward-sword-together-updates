@@ -1,4 +1,9 @@
-CC ?= clang
+# Default to clang. `CC ?= clang` never applied because make predefines CC=cc,
+# so replace CC only while it still has make's built-in value. CC given on the
+# command line or in the environment (CI passes CC=clang) is used as is.
+ifeq ($(origin CC),default)
+CC := $(if $(shell command -v clang 2>/dev/null),clang,cc)
+endif
 CFLAGS ?= -O2 -g -Wall -Wextra -std=c11 -D_GNU_SOURCE
 # Keep the builder's home folder out of binaries (debug info, __FILE__).
 override CFLAGS += $(if $(HOME),-ffile-prefix-map=$(HOME)=~)
@@ -216,119 +221,157 @@ $(B)/backup_safety_test: tests/backup_safety_test.c src/sst_backup.c src/sst_bac
 
 test: $(B)/backup_safety_test
 
-test: $(B)/prop_roster_test $(B)/origin_test $(B)/geometry_only_test $(B)/phase_admission_test $(B)/remote_frame_test $(B)/drawn_context_test $(B)/dev_tools_test $(B)/teleport_test $(B)/destinations_test $(B)/sword_state_test $(B)/carry_reader_test $(B)/carry_context_test $(B)/carry_cohort_test $(B)/carry_transport_test $(B)/carry_playout_test $(B)/render_local_test $(B)/pose_cadence_test $(B)/hand_offset_test $(B)/motion_queue_test $(B)/session_lifecycle_test $(B)/census_test $(B)/pickup_state_test $(B)/pickup_net_test $(B)/pickup_host_test $(B)/prop_state_test $(B)/prop_net_test $(B)/prop_host_test $(B)/prop_capacity_test $(B)/prop_lifecycle_test $(B)/prop_contention_test $(B)/prop_event_net_test $(B)/prop_event_host_test $(B)/scene_history_test $(B)/defeat_test $(B)/stream_test $(B)/spawn_test $(B)/unit $(B)/overlay_test $(B)/net_e2e $(B)/two_player_sim $(B)/host_fixture $(B)/remote_test $(B)/four_player $(B)/avatar_test $(B)/animation_test $(B)/world_test $(B)/motion_test $(B)/chest_test $(B)/diagnostics_test $(B)/rejoin_test $(B)/network_check $(B)/queue_fixture $(B)/udp_fixture $(B)/udp_queue_test
-	./$(B)/presence_frame_test
-	./$(B)/notice_test
-	./$(B)/notice_net_test
-	./$(B)/scene_incarnation_test
-	./$(B)/scene_reload_test
-	./$(B)/prop_defeat_test
-	./$(B)/scene_transport_test
-	./$(B)/drawn_context_test
-	./$(B)/dev_tools_test
-	./$(B)/teleport_test
-	./$(B)/destinations_test
-	./$(B)/sword_state_test
-	./$(B)/carry_reader_test
-	./$(B)/carry_context_test
-	./$(B)/carry_cohort_test
-	./$(B)/resource_pose_test
-	./$(B)/resource_model_test
-	./$(B)/resource_world_test
-	./$(B)/rig_test
-	./$(B)/rig_bench_test 50
-	./$(B)/rig_bench_libm_test 20
-	./$(B)/frame_bench_test 1
-	./$(B)/follow_lookup_test 20
-	./$(B)/anim_lookup_test 20
-	./$(B)/motion_reconcile_test
-	./$(B)/enemy_anim_test
-	./$(B)/anim_net_test
-	./$(B)/anim_host_test
-	node tests/relay_anim_test.js
-	node tests/relay_id_wrap_test.js
-	node tests/relay_selftest_test.js
-	node tests/relay_udp_port0_test.js
-	node tests/relay_parity_test.js $(B)/host_fixture
-	# Seeded wire fuzz of server/relay.js and the room worker (a few seconds each, fixed seed);
-	# `node tests/relay_fuzz_test.js --long` (and worker_fuzz_test.mjs --long) explore for 10 minutes.
-	node tests/relay_fuzz_test.js
-	node --no-warnings --experimental-loader ../server/rooms/test/cloudflare-loader.mjs --test ../server/rooms/test/worker.test.mjs
-	node --no-warnings --experimental-loader ../server/rooms/test/cloudflare-loader.mjs ../server/rooms/test/worker_fuzz_test.mjs
-	SST_TEST_SESSION_HOST=$(abspath $(B)/sst-session-host$(EXEEXT)) python3 ../launcher/tests/test_online_room_codes.py
-	./$(B)/probe_tracks_test
+# ---- Tests ---------------------------------------------------------------
+# `make test` runs every check below; without -j they run one by one in this
+# order, with -jN in parallel. Each check is its own target (run/<name>), so a
+# failing check fails `make test` (and names itself), and output is synchronized
+# per target so each check's output stays in one block under -j.
+# No check needs serializing: sockets bind port 0 (or retry on EADDRINUSE),
+# scratch files come from mkstemp/mkdtemp/tempfile, relay logs and UDP result
+# directories have distinct names, and run_e2e.sh/run_sim.sh draw their relay
+# port from disjoint ranges below the kernel's ephemeral range.
+# Add a check with ONE line, which keeps concurrent edits easy to merge:
+#   test: run/<binary>                                        plain native binary
+#   $(eval $(call check,<name>,<command>[,<prerequisites>]))  anything else
+# In a check command write $(comma) for a comma and $$$$ for a shell $.
+MAKEFLAGS += --output-sync=target
+comma := ,
+.PHONY: test FORCE
+FORCE:
+
+# Binaries the script checks launch.
+FIXTURES := $(B)/net_e2e $(B)/two_player_sim $(B)/rejoin_test $(B)/host_fixture $(B)/four_player $(B)/queue_fixture $(B)/udp_fixture $(B)/network_check $(B)/soak4_agent
+
+run/%: $(B)/% FORCE
+	./$(B)/$*
+
+define check
+test: run/$(1)
+run/$(1): $(3) FORCE
+	$(2)
+endef
+
+run/pose_probe_test: $(B)/pose_probe_test FORCE
 	python3 -c 'import subprocess,tempfile; d=tempfile.TemporaryDirectory(prefix="sst-probe-"); subprocess.run(["./$(B)/pose_probe_test",d.name],check=True); d.cleanup()'
-	./$(B)/carry_transport_test
-	./$(B)/carry_playout_test
-	./$(B)/render_local_test
-	./$(B)/pose_cadence_test
-	./$(B)/hand_offset_test
-	./$(B)/motion_queue_test
-	./$(B)/session_lifecycle_test
-	./$(B)/debug_test
-	./$(B)/net_regress_test
-	./$(B)/protocol_compat_test
-	./$(B)/enemy_motion_merge_test
-	./$(B)/net_queue_alloc_test
-	./$(B)/census_test
-	./$(B)/pickup_state_test
-	./$(B)/pickup_net_test
-	./$(B)/pickup_host_test
-	./$(B)/prop_state_test
-	./$(B)/prop_roster_test
-	./$(B)/prop_net_test
-	./$(B)/prop_host_test
+
+run/prop_capacity_test: $(B)/prop_capacity_test FORCE
 	for m in 1 2 3; do ./$(B)/prop_capacity_test $$m || exit 1; done
-	./$(B)/prop_lifecycle_test
-	./$(B)/prop_contention_test
-	./$(B)/prop_event_net_test
-	./$(B)/prop_event_host_test
-	./$(B)/scene_history_test
-	./$(B)/backup_safety_test
-	./$(B)/unit
-	./$(B)/overlay_test
-	./$(B)/origin_test
-	./$(B)/geometry_only_test
-	./$(B)/phase_admission_test
-	./$(B)/remote_frame_test
-	./$(B)/remote_test
-	./$(B)/avatar_test
-	./$(B)/animation_test
-	./$(B)/world_test
-	./$(B)/spawn_test
-	./$(B)/stream_test
-	./$(B)/defeat_test
-	./$(B)/motion_test
-	./$(B)/chest_test
-	./$(B)/chest_rewards_test
-	./$(B)/diagnostics_test
-	./$(B)/netdiag_test
-	./$(B)/rejoin_test
-	./$(B)/host_id_wrap_test
-	./$(B)/host_slow_reader_test
-	./$(B)/skel_host_test
-	./$(B)/fuzz_net_test
-	./$(B)/fuzz_host_test
-	./$(B)/lifecycle_soak_test --quiet --seconds 30
-	python3 tests/soak4_test.py --quiet --seconds 30
-	./$(B)/udp_queue_test
-	./$(B)/host_catchup_test
-	./$(B)/flag_spill_test
-	python3 tests/queue_e2e.py
-	python3 tests/queue_e2e.py tests/fixtures/queue-backlog.json
-	python3 tests/refresh_e2e.py
-	python3 tests/refresh_host_test.py
-	bash tests/run_e2e.sh
-	bash tests/run_sim.sh
-	python3 tests/host_e2e.py
-	python3 tests/room_alias_test.py
-	python3 tests/udp_wire_test.py
-	python3 tests/udp_client_test.py
-	python3 tests/motion_starve_test.py
-	python3 tests/udp_fallback_test.py
-	python3 tests/udp_checker_test.py
-	python3 tests/udp_e2e.py
+
+run/udp_e2e_relay: $(FIXTURES) FORCE
 	SST_UDP_RESULTS=$(B)/udp-network-relay SST_TEST_HOST_COMMAND='["node","tests/relay_fixture.js"]' python3 tests/udp_e2e.py
+
+test: run/presence_frame_test
+test: run/notice_test
+test: run/notice_net_test
+test: run/scene_incarnation_test
+test: run/scene_reload_test
+test: run/prop_defeat_test
+test: run/scene_transport_test
+test: run/drawn_context_test
+test: run/dev_tools_test
+test: run/teleport_test
+test: run/destinations_test
+test: run/sword_state_test
+test: run/carry_reader_test
+test: run/carry_context_test
+test: run/carry_cohort_test
+test: run/resource_pose_test
+test: run/resource_model_test
+test: run/resource_world_test
+test: run/rig_test
+$(eval $(call check,rig_bench_test,./$(B)/rig_bench_test 50,$(B)/rig_bench_test))
+$(eval $(call check,rig_bench_libm_test,./$(B)/rig_bench_libm_test 20,$(B)/rig_bench_libm_test))
+$(eval $(call check,frame_bench_test,./$(B)/frame_bench_test 1,$(B)/frame_bench_test))
+$(eval $(call check,follow_lookup_test,./$(B)/follow_lookup_test 20,$(B)/follow_lookup_test))
+$(eval $(call check,anim_lookup_test,./$(B)/anim_lookup_test 20,$(B)/anim_lookup_test))
+test: run/motion_reconcile_test
+test: run/enemy_anim_test
+test: run/anim_net_test
+test: run/anim_host_test
+$(eval $(call check,relay_anim_test,node tests/relay_anim_test.js))
+$(eval $(call check,relay_id_wrap_test,node tests/relay_id_wrap_test.js))
+$(eval $(call check,relay_selftest_test,node tests/relay_selftest_test.js))
+$(eval $(call check,relay_udp_port0_test,node tests/relay_udp_port0_test.js))
+$(eval $(call check,relay_parity_test,node tests/relay_parity_test.js $(B)/host_fixture,$(B)/host_fixture))
+# Seeded wire fuzz of server/relay.js and the room worker (a few seconds each, fixed seed);
+# `node tests/relay_fuzz_test.js --long` (and worker_fuzz_test.mjs --long) explore for 10 minutes.
+$(eval $(call check,relay_fuzz_test,node tests/relay_fuzz_test.js))
+$(eval $(call check,worker_test,node --no-warnings --experimental-loader ../server/rooms/test/cloudflare-loader.mjs --test ../server/rooms/test/worker.test.mjs))
+$(eval $(call check,worker_fuzz_test,node --no-warnings --experimental-loader ../server/rooms/test/cloudflare-loader.mjs ../server/rooms/test/worker_fuzz_test.mjs))
+$(eval $(call check,online_room_codes,SST_TEST_SESSION_HOST=$(abspath $(B)/sst-session-host$(EXEEXT)) python3 ../launcher/tests/test_online_room_codes.py,$(B)/sst-session-host$(EXEEXT)))
+test: run/probe_tracks_test
+test: run/pose_probe_test
+test: run/carry_transport_test
+test: run/carry_playout_test
+test: run/render_local_test
+test: run/pose_cadence_test
+test: run/hand_offset_test
+test: run/motion_queue_test
+test: run/session_lifecycle_test
+test: run/debug_test
+test: run/net_regress_test
+test: run/protocol_compat_test
+test: run/enemy_motion_merge_test
+test: run/net_queue_alloc_test
+test: run/census_test
+test: run/pickup_state_test
+test: run/pickup_net_test
+test: run/pickup_host_test
+test: run/prop_state_test
+test: run/prop_roster_test
+test: run/prop_net_test
+test: run/prop_host_test
+test: run/prop_capacity_test
+test: run/prop_lifecycle_test
+test: run/prop_contention_test
+test: run/prop_event_net_test
+test: run/prop_event_host_test
+test: run/scene_history_test
+test: run/backup_safety_test
+test: run/unit
+test: run/overlay_test
+test: run/origin_test
+test: run/geometry_only_test
+test: run/phase_admission_test
+test: run/remote_frame_test
+test: run/remote_test
+test: run/avatar_test
+test: run/animation_test
+test: run/world_test
+test: run/spawn_test
+test: run/stream_test
+test: run/defeat_test
+test: run/motion_test
+test: run/chest_test
+test: run/chest_rewards_test
+test: run/diagnostics_test
+test: run/netdiag_test
+test: run/rejoin_test
+test: run/host_id_wrap_test
+test: run/host_slow_reader_test
+test: run/skel_host_test
+test: run/fuzz_net_test
+test: run/fuzz_host_test
+$(eval $(call check,lifecycle_soak_test,./$(B)/lifecycle_soak_test --quiet --seconds 30,$(B)/lifecycle_soak_test))
+$(eval $(call check,soak4_test,python3 tests/soak4_test.py --quiet --seconds 30,$(FIXTURES)))
+test: run/udp_queue_test
+test: run/host_catchup_test
+test: run/flag_spill_test
+$(eval $(call check,queue_e2e,python3 tests/queue_e2e.py,$(FIXTURES)))
+$(eval $(call check,queue_e2e_backlog,python3 tests/queue_e2e.py tests/fixtures/queue-backlog.json,$(FIXTURES)))
+$(eval $(call check,refresh_e2e,python3 tests/refresh_e2e.py,$(FIXTURES)))
+$(eval $(call check,refresh_host_test,python3 tests/refresh_host_test.py,$(FIXTURES)))
+$(eval $(call check,run_e2e,bash tests/run_e2e.sh,$(FIXTURES)))
+$(eval $(call check,run_sim,bash tests/run_sim.sh,$(FIXTURES)))
+$(eval $(call check,host_e2e,python3 tests/host_e2e.py,$(FIXTURES)))
+$(eval $(call check,room_alias_test,python3 tests/room_alias_test.py,$(FIXTURES)))
+$(eval $(call check,udp_wire_test,python3 tests/udp_wire_test.py,$(FIXTURES)))
+$(eval $(call check,udp_client_test,python3 tests/udp_client_test.py,$(FIXTURES)))
+$(eval $(call check,motion_starve_test,python3 tests/motion_starve_test.py,$(FIXTURES)))
+$(eval $(call check,udp_fallback_test,python3 tests/udp_fallback_test.py,$(FIXTURES)))
+$(eval $(call check,udp_checker_test,python3 tests/udp_checker_test.py,$(FIXTURES)))
+$(eval $(call check,udp_e2e,python3 tests/udp_e2e.py,$(FIXTURES)))
+test: run/udp_e2e_relay
 
 .PHONY: enemy-anim-test test
 
