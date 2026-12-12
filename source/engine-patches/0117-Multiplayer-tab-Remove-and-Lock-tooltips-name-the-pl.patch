@@ -1,0 +1,39 @@
+From 43ad645e808e491f29891b4077ee0af01003327f Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Sat, 12 Dec 2026 16:28:57 -0500
+Subject: [PATCH] Multiplayer tab: Remove and Lock tooltips name the player
+ match and the 3 minute hold
+
+The built-in host now keys Remove and Lock on the player (session, or name and team),
+since a manual Join picks a new session id. Remove refuses the player for 3 minutes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/ui/multiplayer_tab.mm | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/runtime/ui/multiplayer_tab.mm b/runtime/ui/multiplayer_tab.mm
+index 858f29c..0c3d468 100644
+--- a/runtime/ui/multiplayer_tab.mm
++++ b/runtime/ui/multiplayer_tab.mm
+@@ -98,7 +98,7 @@ void tab_multiplayer(float scale) {
+     if (sst_host_port()) {
+         bool locked = sst_host_locked();
+         if (ImGui::Checkbox("Lock session to new players", &locked)) sst_host_lock(locked);
+-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("New players are refused. Players already in the session can still reconnect after a dropped link.");
++        if (ImGui::IsItemHovered()) ImGui::SetTooltip("New players are refused. Players already in the session (same name and team) can still reconnect or join again.");
+         SstHostPlayer hp[8];
+         int hn = (int)sst_host_players(hp, 8);
+         if (ImGui::BeginTable("##sst_host_players", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
+@@ -124,7 +124,7 @@ void tab_multiplayer(float scale) {
+                 ImGui::BeginDisabled(self);
+                 if (ImGui::SmallButton("Remove")) ImGui::OpenPopup("##sst_remove");
+                 ImGui::EndDisabled();
+-                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Disconnect this player. Their game stops reconnecting automatically.");
++                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Disconnect this player. Their game stops reconnecting, and the host refuses them (same name and team) for 3 minutes.");
+                 if (ImGui::BeginPopup("##sst_remove")) {
+                     ImGui::Text("Remove %s from the session?", hp[i].name);
+                     if (ImGui::Button("Remove player")) { sst_host_kick(hp[i].id, NULL); ImGui::CloseCurrentPopup(); }
+-- 
+2.43.0
+

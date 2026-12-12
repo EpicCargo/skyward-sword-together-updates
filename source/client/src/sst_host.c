@@ -60,6 +60,13 @@ typedef struct {
     uint8_t session[16];
     uint16_t id;
 } Identity;
+// Who a host control applies to. The session id is new on every manual Join, so a player is also
+// matched by name + team from HELLO (no account exists; a non-empty name is required to match).
+typedef struct {
+    uint8_t session[16];
+    char name[SST_STR], team[SST_STR];
+} Player;
+#define REMOVED 16
 typedef struct {
     SstSocket listener, udp;
     uint32_t scene_serial;
@@ -75,9 +82,9 @@ typedef struct {
     SstPropArbiter props; // optional object arbitration; never persisted or flag-cached
     // Host controls (worker-owned copies of the requests in `control`).
     bool locked;
-    uint8_t admitted[CONNECTIONS][16]; // sessions joined when the lock was set, minus removed ones
+    Player admitted[CONNECTIONS]; // players joined when the lock was set, minus removed ones
     unsigned admitted_n;
-    struct { uint8_t session[16]; uint64_t at; } removed[CONNECTIONS]; // refused for SST_HOST_KICK_HOLD_MS
+    struct { Player who; uint64_t at; } removed[REMOVED]; // refused for SST_HOST_KICK_HOLD_MS
     unsigned next_removed;
 } Host;
 static Host *host;
@@ -409,6 +416,15 @@ static void drop(Host *h, Peer *p) {
     if (id) sst_prop_arbiter_release(&h->props, id);
     prop_prune(h);
 }
+static void player_of(Player *w, const Peer *p) {
+    memset(w, 0, sizeof *w);
+    memcpy(w->session, p->session, 16);
+    snprintf(w->name, sizeof w->name, "%s", p->name);
+    snprintf(w->team, sizeof w->team, "%s", p->team);
+}
+static bool same_player(const Player *w, const uint8_t *session, const char *name, const char *team) {
+    return !memcmp(w->session, session, 16) || (name[0] && !strcmp(w->name, name) && !strcmp(w->team, team));
+}
 static void hello(Host *h, Peer *p, const uint8_t *b, size_t n) {
     char room[SST_STR];
     size_t off = 2;
@@ -434,14 +450,14 @@ static void hello(Host *h, Peer *p, const uint8_t *b, size_t n) {
     }
     // Host controls come before the same-session replacement below, which drops the old socket.
     uint64_t now = sst_now_ms();
-    for (int i = 0; i < CONNECTIONS; i++)
-        if (h->removed[i].at && now - h->removed[i].at < SST_HOST_KICK_HOLD_MS && !memcmp(h->removed[i].session, b + off, 16)) {
+    for (int i = 0; i < REMOVED; i++)
+        if (h->removed[i].at && now - h->removed[i].at < SST_HOST_KICK_HOLD_MS && same_player(&h->removed[i].who, b + off, p->name, p->team)) {
             fail(p, SST_HOST_KICK_TEXT);
             return;
         }
     if (h->locked) {
         bool admitted = false;
-        for (unsigned i = 0; i < h->admitted_n && !admitted; i++) admitted = !memcmp(h->admitted[i], b + off, 16);
+        for (unsigned i = 0; i < h->admitted_n && !admitted; i++) admitted = same_player(&h->admitted[i], b + off, p->name, p->team);
         if (!admitted) { fail(p, SST_HOST_LOCKED_TEXT); return; }
     }
     memcpy(p->session, b + off, 16);
@@ -813,7 +829,7 @@ static void apply_controls(Host *h) {
         h->locked = locked; h->admitted_n = 0;
         for (int i = 0; locked && i < CONNECTIONS; i++) {
             Peer *p = &h->peer[i];
-            if (p->id && p->fd != SST_INVALID_SOCKET && !p->closing) memcpy(h->admitted[h->admitted_n++], p->session, 16);
+            if (p->id && p->fd != SST_INVALID_SOCKET && !p->closing) player_of(&h->admitted[h->admitted_n++], p);
         }
         sst_debug_log(SST_DBG_HOST,"host %s new joins (%u admitted)",locked?"locked":"unlocked",h->admitted_n);
     }
@@ -827,11 +843,12 @@ static void apply_controls(Host *h) {
         sst_debug_log(SST_DBG_HOST,"host removed player %u",p->id);
         fail(p, why); // str() keeps the prefix whole: the reason is cut first
         p->kicked = true; p->kick_at = now;
-        memcpy(h->removed[h->next_removed].session, p->session, 16);
+        player_of(&h->removed[h->next_removed].who, p);
         h->removed[h->next_removed].at = now ? now : 1;
-        h->next_removed = (h->next_removed + 1) % CONNECTIONS;
-        for (unsigned i = 0; i < h->admitted_n; i++)
-            if (!memcmp(h->admitted[i], p->session, 16)) { memcpy(h->admitted[i], h->admitted[--h->admitted_n], 16); break; }
+        h->next_removed = (h->next_removed + 1) % REMOVED;
+        for (unsigned i = 0; i < h->admitted_n;)
+            if (same_player(&h->admitted[i], p->session, p->name, p->team)) h->admitted[i] = h->admitted[--h->admitted_n];
+            else i++;
     }
 }
 static void publish_roster(Host *h) {

@@ -162,10 +162,56 @@ static void lock_refuses_new_joins_and_unlock_admits(void) {
     CHECK(!sst_host_locked());
 }
 
+// A manual Join picks a new session id, so host controls key on the player (name + team) too.
+static void controls_survive_a_manual_rejoin(void) {
+    char why[160], text[160] = "";
+    CHECK(sst_host_start(0, "room", why, sizeof why));
+    uint16_t port = sst_host_port();
+    RawPeer a, b;
+    uint16_t ida = join(&a, port, "alpha", 1), idb = join(&b, port, "bravo", 2);
+    CHECK(ida && idb);
+    SstHostPlayer r[8];
+    CHECK(WAIT_UNTIL(roster(r) == 2, 2000));
+    // Removed: the same player under a fresh session is still refused (not only its old session).
+    CHECK(sst_host_kick(idb, NULL));
+    CHECK(sees_leave(&a, idb));
+    raw_close(&b);
+    RawPeer b2; uint8_t body[128] = {0}; size_t n = 0;
+    CHECK(raw_connect(&b2, port) && raw_hello(&b2, SST_PROTO, "bravo", "room", "", 0x22));
+    CHECK(raw_read(&b2, body, sizeof body, &n, 2000) == T_ERROR && n >= 1 && body[0] + 1u == n &&
+          !memcmp(body + 1, "Removed by the host", 19));
+    raw_close(&b2);
+    // A real client that is removed and presses Join again (new session) ends final too.
+    SstConfig c = config(port);
+    sst_net_start(&c);
+    CHECK(WAIT_UNTIL(sst_net_status(NULL, 0) == SST_ONLINE, 3000));
+    CHECK(sst_host_kick(sst_net_my_id(), NULL));
+    CHECK(WAIT_UNTIL(sst_net_status(NULL, 0) == SST_FAILED, 3000));
+    sst_net_start(&c);
+    CHECK(WAIT_UNTIL(sst_net_status(text, sizeof text) == SST_FAILED, 3000));
+    CHECK(!strcmp(text, "Removed by the host"));
+    sst_net_stop();
+    // Locked: a player admitted before the lock may come back under a fresh session; others may not.
+    sst_host_lock(true);
+    sleep_ms(300);
+    raw_close(&a);
+    RawPeer a2; CHECK(join(&a2, port, "alpha", 0x11) != 0);
+    CHECK(refused(port, 0x33, text, sizeof text) && !strcmp(text, "Session locked by the host"));
+    // Same name in another team is a different player.
+    RawPeer x; CHECK(raw_connect(&x, port) && raw_hello(&x, SST_PROTO, "alpha", "room", "other", 0x44));
+    n = 0; CHECK(raw_read(&x, body, sizeof body, &n, 2000) == T_ERROR && body[0] + 1u == n &&
+                 !memcmp(body + 1, "Session locked by the host", 26));
+    raw_close(&x);
+    CHECK(pong(&a2));
+    raw_close(&a2);
+    sst_host_stop();
+}
+
 int main(void) {
     setvbuf(stderr, NULL, _IONBF, 0);
     setenv("SST_HOST_BIND", "127.0.0.1", 1);
     RUN(kick_is_final_and_spares_others);
     RUN(lock_refuses_new_joins_and_unlock_admits);
+    RUN(controls_survive_a_manual_rejoin);
     TEST_EXIT();
 }
