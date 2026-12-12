@@ -318,7 +318,11 @@ jobs:
       - name: Run the Windows network tests under Wine (Winsock error mapping, checker refused/timeout)
         timeout-minutes: 30
         run: |
-          python3 scripts/test-windows-network.py --prefix "$RUNNER_TEMP/wine-network-test" \
+          # Bypass the /usr/bin/wine wrapper: its "wine32 is missing" stderr warning fails the
+          # harnesses, which treat any child stderr as an error.
+          loader=/usr/lib/wine/wine64
+          [ -x "$loader" ] || loader=$(command -v wine)
+          python3 scripts/test-windows-network.py --wine "$loader" --prefix "$RUNNER_TEMP/wine-network-test" \
             --timeout 240 --init-timeout 600
           python3 scripts/verify-source.py
       - name: Preserve Wine network test logs on failure

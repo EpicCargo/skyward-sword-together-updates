@@ -142,7 +142,7 @@
     "client/tests/sword_state_test.c": "9ac35d0cbb70325ddcfa7077819f0630f1cf1c8f97e5191817e6fed307702f95",
     "client/tests/teleport_test.c": "fb45d8f138b466527d8535ae4dd9b3656e0ad649eecd1d57a373962c8a8dafcc",
     "client/tests/two_player_sim.c": "629b242094bb55271a25c9532294eac78620dc4eac6573841a7d2d1344204be8",
-    "client/tests/udp_checker_test.py": "a70c10dc2baa388efcc7c32a7cf416082cc9115ee5d2628796bfcb567ee420d9",
+    "client/tests/udp_checker_test.py": "c4af3c12cf6d298137b36fa0a1580313f15d93bf82ec1531803aba92d4f5f77d",
     "client/tests/udp_client_test.py": "6031de0b17ea39fcc9601fc4653b02794216f79aba19c25da3c54d44f8f29f52",
     "client/tests/udp_e2e.py": "7f3b5574eac55e30b866b509b13c4f8bd3c8d2b81bb1572cb9d4603a95c0b2ea",
     "client/tests/udp_fallback_test.py": "8b721da761c6163f7cb2fb1952afdd47f34b65bcbdece01578012bef5b3057ee",

@@ -28,7 +28,10 @@ def parse_args(argv=None):
                         help="directory with the Linux peers built by make -C client")
     parser.add_argument("--prefix", type=Path, default=ROOT / "build/wine-network-test",
                         help="Wine prefix owned by these tests (an ambient WINEPREFIX is deliberately ignored)")
-    parser.add_argument("--wine", default=shutil.which("wine") or shutil.which("wine64") or "wine")
+    # Debian/Ubuntu's /usr/bin/wine wrapper warns on stderr when wine32 is absent, and the harnesses
+    # treat any child stderr as a failure, so prefer the 64-bit loader it would exec anyway.
+    parser.add_argument("--wine", default=next((path for path in ("/usr/lib/wine/wine64",) if os.access(path, os.X_OK)),
+                                               None) or shutil.which("wine") or shutil.which("wine64") or "wine")
     parser.add_argument("--wineserver", default=shutil.which("wineserver") or next(
         (path for path in ("/usr/lib/wine/wineserver64", "/usr/lib/wine/wineserver") if os.access(path, os.X_OK)), None))
     parser.add_argument("--timeout", type=float, default=180, help="seconds allowed for each test")
@@ -117,7 +120,10 @@ def main(argv=None):
         # The first Wine start creates the prefix; do it once, bounded, before any per-test timeout.
         run("wine-init", [wine, "wineboot", "--init"], timeout=args.init_timeout)
         if args.wineserver:
-            subprocess.run([args.wineserver, "-w"], env=env, timeout=args.init_timeout, check=False)
+            try:  # Let prefix-creation services settle; a lingering one must not fail the run.
+                subprocess.run([args.wineserver, "-w"], env=env, timeout=min(args.init_timeout, 120), check=False)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                print("wineserver -w (continuing):", error, file=sys.stderr, flush=True)
         for name in WINDOWS_UNIT_TESTS:
             run("windows-" + name, win(name))
         run("windows-queue-recovery", [sys.executable, str(ROOT / "client/tests/queue_e2e.py")], {
