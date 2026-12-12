@@ -58,6 +58,15 @@ class PublishTests(unittest.TestCase):
    path.unlink();path.write_bytes(data)
   self.assertFalse(self.out.exists())
 
+ def test_linux_ships_network_checker_when_built(self):
+  _,manifest=publish.linux_release(self.root/'engine/build/skyrecomp',self.out,'nochecker',self.root)
+  self.assertNotIn('sst-network-check',manifest['files'])
+  built=self.root/'client/build/network_check';built.write_bytes(b'checker fixture')
+  entry,manifest=publish.linux_release(self.root/'engine/build/skyrecomp',self.out,'checker',self.root)
+  self.assertIn('sst-network-check',manifest['files'])
+  with zipfile.ZipFile(self.out/entry['url']) as archive:self.assertEqual(archive.read('sst-network-check'),b'checker fixture')
+  self.assertEqual(sst_launcher.runtime_file_mode('sst-network-check','skyrecomp'),0o755)
+
  def test_existing_published_zip_and_manifest_are_untouched(self):
   self.out.mkdir();archive=self.out/'SST-runtime-linux-x86_64-test.zip';archive.write_bytes(b'published archive')
   with self.assertRaises(sst_launcher.UpdateError):
