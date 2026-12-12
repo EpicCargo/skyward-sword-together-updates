@@ -401,6 +401,40 @@ def gpu_names():
             names.append(f'{vendors.get(vendor,vendor)} PCI device {device}')
     return list(dict.fromkeys(names))
 
+# ---- Save backup restore --------------------------------------------------------------------------
+# The game (client/src/sst_backup.c) writes <data>/sst-backups/save_0/<YYYYmmdd-HHMMSS[-NN]>/ through a
+# .partial-* staging folder, keeps the newest 20 plus the oldest (the pre-co-op baseline) and stores its
+# in-memory world capture as unsaved-world.bin, which is not a save. A restore never deletes anything.
+BACKUP_NAME = re.compile(r'\d{8}-\d{6}(?:-\d{2})?')
+BACKUP_NOT_SAVE = frozenset({'unsaved-world.bin'})
+
+def _is_link(path):
+    """A symlink or (Windows) junction; such entries are never followed by a restore."""
+    try:
+        if stat.S_ISLNK(os.lstat(path).st_mode):return True
+    except FileNotFoundError:return False
+    return bool(getattr(Path(path),'is_junction',lambda:False)())
+
+def _hash_file(path):
+    """(size, sha256) of a regular file opened without following a final symlink."""
+    flags=os.O_RDONLY|getattr(os,'O_BINARY',0)|getattr(os,'O_NOFOLLOW',0)
+    fd=os.open(path,flags)
+    with os.fdopen(fd,'rb') as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):raise UpdateError(f'{Path(path).name} is not a regular file.')
+        h=hashlib.sha256();size=0
+        while chunk:=f.read(1024*1024):h.update(chunk);size+=len(chunk)
+    return size,h.hexdigest()
+
+def _sync_dir(path):
+    if os.name=='nt':return  # no directory handles through the CRT; NTFS journals the renames
+    with contextlib.suppress(OSError):
+        fd=os.open(path,os.O_RDONLY)
+        try:os.fsync(fd)
+        finally:os.close(fd)
+
+def _backup_time(name):
+    s=name[:15];return f'{s[0:4]}-{s[4:6]}-{s[6:8]} {s[9:11]}:{s[11:13]}:{s[13:15]}'
+
 class Launcher:
     def __init__(self, root: Path, target_platform=None):
         self.root=root.absolute();self.root.mkdir(parents=True,exist_ok=True)
@@ -964,6 +998,193 @@ class Launcher:
         self.report(f'Diagnostics saved to {path} ({len(raw)//1024+1} KB). Send this file with your bug report.')
         return {'path':str(path),'size':len(raw),'files':names}
 
+    # ---- Restore a save backup ----
+    def save_paths(self):
+        """(data folder, save/save_0, sst-backups/save_0). Below the data folder nothing may be a link."""
+        value=self.config.get('data_dir')
+        if not value:raise UpdateError('Choose a save/settings folder first.')
+        data=Path(value).expanduser().absolute()
+        for part in ('save','save/save_0','sst-backups','sst-backups/save_0'):
+            if _is_link(data/part):raise UpdateError(f'{part} in your save folder is a link; restore refuses to follow links.')
+        return data,data/'save'/'save_0',data/'sst-backups'/'save_0'
+
+    @staticmethod
+    def _folder_files(folder, *, skip_not_save=True):
+        """Regular files of a flat save/backup folder: {name: path}. Links or odd entries refuse the folder."""
+        files={}
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                name=entry.name
+                if _is_link(entry.path):raise UpdateError(f'{name} in {Path(folder).name} is a link; restore refuses to follow links.')
+                if name.startswith('.'):continue  # staging and temp files (.partial-*, .sst-restore-*)
+                if entry.is_dir(follow_symlinks=False):continue  # backups are flat; the game ignores subfolders
+                if not entry.is_file(follow_symlinks=False):raise UpdateError(f'{name} in {Path(folder).name} is not a regular file.')
+                if skip_not_save and name in BACKUP_NOT_SAVE:continue
+                files[name]=Path(entry.path)
+        return files
+
+    def list_backups(self):
+        """The finished backups, oldest first, with time, size and which one is the pre-co-op baseline."""
+        _,save,root=self.save_paths();found=[]
+        if root.is_dir():
+            with os.scandir(root) as entries:
+                for entry in entries:
+                    if not BACKUP_NAME.fullmatch(entry.name):continue
+                    item={'name':entry.name,'time':_backup_time(entry.name),'baseline':False}
+                    if _is_link(entry.path) or not entry.is_dir(follow_symlinks=False):
+                        item.update(usable=False,problem='This backup is a link or not a folder; it cannot be restored.',files=[],size=0)
+                    else:
+                        try:
+                            files=self._folder_files(entry.path)
+                            item.update(usable=bool(files),files=sorted(files),size=sum(p.stat().st_size for p in files.values()),
+                                        world_capture=(Path(entry.path)/'unsaved-world.bin').is_file())
+                            if not files:item['problem']='This backup holds no save files.'
+                        except (OSError,UpdateError) as exc:item.update(usable=False,problem=str(exc),files=[],size=0)
+                    found.append(item)
+        found.sort(key=lambda x:x['name'])
+        if found:found[0]['baseline']=True  # the game's prune never removes the oldest backup
+        return {'save_folder':str(save),'backup_folder':str(root),'backups':found}
+
+    def _backup(self, root, name):
+        """The backup folder chosen by name, looked up in a listing; client text never becomes a path."""
+        if not isinstance(name,str) or not BACKUP_NAME.fullmatch(name):raise UpdateError('Choose a backup from the list.')
+        if not root.is_dir():raise UpdateError('No backups were found.')
+        with os.scandir(root) as entries:
+            match=next((e for e in entries if e.name==name),None)
+        if match is None:raise UpdateError('That backup no longer exists.')
+        folder=root/match.name
+        if _is_link(folder) or not folder.is_dir():raise UpdateError('That backup is a link or not a folder; restore refuses to follow links.')
+        if folder.resolve(strict=True).parent!=root.resolve(strict=True):raise UpdateError('That backup is outside the backup folder.')
+        return folder
+
+    def _plan(self, name):
+        data,save,root=self.save_paths();folder=self._backup(root,name)
+        files=self._folder_files(folder)
+        if not files:raise UpdateError('That backup holds no save files.')
+        if save.exists() and not save.is_dir():raise UpdateError('save/save_0 is not a folder.')
+        current=self._folder_files(save,skip_not_save=False) if save.is_dir() else {}
+        plan=[]
+        for fname,src in sorted(files.items()):
+            size,sha=_hash_file(src);entry={'name':fname,'new_size':size,'new_sha256':sha}
+            if fname in current:
+                old_size,old_sha=_hash_file(current[fname]);entry.update(old_size=old_size,old_sha256=old_sha,action='unchanged' if old_sha==sha and old_size==size else 'replace')
+            else:entry['action']='add'
+            plan.append(entry)
+        kept=sorted(n for n in current if n not in files)
+        skipped=sorted(n for n in BACKUP_NOT_SAVE if (folder/n).is_file())
+        return {'backup':name,'time':_backup_time(name),'save_folder':str(save),'files':plan,'kept':kept,'skipped':skipped}
+
+    def restore_preview(self, name):
+        """What restoring this backup would change; writes nothing."""
+        return self._plan(name)
+
+    def _safety_backup(self, save, root):
+        """Copy save/save_0 to a new backup named after every existing one (so it never becomes the
+        baseline the game keeps), through .partial-* staging and a verified rename, like the game does."""
+        files=self._folder_files(save,skip_not_save=False) if save.is_dir() else {}
+        if not files:return None
+        root.mkdir(parents=True,exist_ok=True)
+        if _is_link(root):raise UpdateError('The backup folder is a link; restore refuses to follow links.')
+        names=[e.name for e in os.scandir(root) if BACKUP_NAME.fullmatch(e.name)]
+        stamp=time.strftime('%Y%m%d-%H%M%S')
+        newest=max((n[:15] for n in names),default='')
+        if newest>stamp:stamp=newest  # clock behind the newest backup: stay after it
+        used=[int(n[16:]) if len(n)==18 else 0 for n in names if n[:15]==stamp]
+        nxt=max(used)+1 if used else 0
+        if nxt>=100:raise UpdateError('Too many backups this second; try again.')
+        name=stamp if nxt==0 else f'{stamp}-{nxt:02d}'
+        staging=root/f'.partial-{name}-{os.getpid()}';staging.mkdir()
+        try:
+            for fname,src in files.items():
+                size,sha=self._copy_verified(src,staging/fname,exclusive=True)
+                if _hash_file(src)!=(size,sha):raise UpdateError(f'{fname} changed during the safety backup; close the game and try again.')
+            _sync_dir(staging)
+            final=root/name
+            if final.exists() or _is_link(final):raise UpdateError('A backup with the same name appeared; try again.')
+            os.rename(staging,final);_sync_dir(root)
+        except BaseException:
+            # Only the staging copy this call just made goes; the save and every backup stay.
+            with contextlib.suppress(OSError):
+                for p in staging.iterdir():p.unlink()
+                staging.rmdir()
+            raise
+        return final
+
+    def _copy_verified(self, src, dst, exclusive=False):
+        """Copy src to dst (a new file), fsync, then read dst back and check size and sha256."""
+        h=hashlib.sha256();size=0
+        flags=os.O_RDONLY|getattr(os,'O_BINARY',0)|getattr(os,'O_NOFOLLOW',0)
+        with os.fdopen(os.open(src,flags),'rb') as fin,open(dst,'xb' if exclusive else 'wb') as fout:
+            if not stat.S_ISREG(os.fstat(fin.fileno()).st_mode):raise UpdateError(f'{Path(src).name} is not a regular file.')
+            while chunk:=fin.read(1024*1024):self._write_chunk(fout,chunk);h.update(chunk);size+=len(chunk)
+            fout.flush();os.fsync(fout.fileno())
+        if _hash_file(dst)!=(size,h.hexdigest()):raise UpdateError(f'The copy of {Path(src).name} did not verify.')
+        return size,h.hexdigest()
+
+    @staticmethod
+    def _write_chunk(f, chunk):f.write(chunk)  # separate so tests can fail a copy part-way
+
+    def restore_backup(self, name, confirm=False):
+        """Restore one backup's save files into save/save_0 after a fresh safety backup.
+
+        Every file is staged and verified before any is replaced; unsaved-world.bin is never copied;
+        files the backup does not have are kept; nothing is deleted."""
+        if confirm is not True:raise UpdateError('Confirm the restore first.')
+        if not self.operation.acquire(False):raise UpdateError('Another launcher action is already running.')
+        with self.mutex:self.status.update(busy=True,error=None,progress=0)
+        temps=[]
+        try:
+            if self.running_processes():raise UpdateError('Close Skyward Sword Together before restoring a backup. Nothing was changed.')
+            self.log_event(f'Restore backup {name}')
+            plan=self._plan(name);_,save,root=self.save_paths();folder=self._backup(root,name)
+            changes=[f for f in plan['files'] if f['action']!='unchanged']
+            if not changes:
+                self.report(f'Your save already matches the backup from {plan["time"]}. Nothing was changed.',100)
+                return {**plan,'safety_backup':None,'changed':False}
+            self.report('Making a safety backup of your current save…',10)
+            safety=self._safety_backup(save,root)
+            save.mkdir(parents=True,exist_ok=True)
+            if _is_link(save):raise UpdateError('save/save_0 is a link; restore refuses to follow links.')
+            self.report('Copying and verifying the backup files…',40)
+            staged=[]
+            for f in changes:
+                fd,temp=tempfile.mkstemp(prefix='.sst-restore-',suffix='.tmp',dir=save);os.close(fd);temps.append(temp)
+                size,sha=self._copy_verified(folder/f['name'],temp)
+                if (size,sha)!=(f['new_size'],f['new_sha256']):raise UpdateError(f'{f["name"]} in the backup changed during the restore. Nothing was replaced.')
+                staged.append((temp,save/f['name'],f))
+            # Last check before anything is replaced: the game must still be closed and the
+            # destinations must still be what the plan saw (no links, no new files).
+            if self.running_processes():raise UpdateError('The game was started during the restore. Nothing was replaced.')
+            for _,target,f in staged:
+                if _is_link(target):raise UpdateError(f'{f["name"]} in your save folder is a link. Nothing was replaced.')
+                now=_hash_file(target) if target.exists() else None
+                was=(f['old_size'],f['old_sha256']) if 'old_sha256' in f else None
+                if now!=was:raise UpdateError(f'{f["name"]} changed during the restore. Nothing was replaced.')
+            self.report('Replacing save files…',80);done=[]
+            try:
+                for temp,target,f in staged:os.replace(temp,target);temps.remove(temp);done.append(f['name'])
+            except OSError as exc:
+                raise UpdateError(f'The restore stopped after {", ".join(done) or "no files"} ({exc.strerror or exc}). '
+                                  f'Your previous save is in {safety}.') from exc
+            _sync_dir(save)
+            for _,target,f in staged:
+                if _hash_file(target)!=(f['new_size'],f['new_sha256']):raise UpdateError(f'{f["name"]} did not verify after the restore. Your previous save is in {safety}.')
+            result={**plan,'safety_backup':str(safety) if safety else None,'changed':True}
+            self.report(f'Restored the backup from {plan["time"]}: '+', '.join(f'{f["name"]} {"replaced" if f["action"]=="replace" else "added"}' for f in changes)
+                        +(f'. Your previous save was kept in {safety}.' if safety else '.'),100)
+            self.log_event('Restore done: '+', '.join(f'{f["name"]} {f["action"]}' for f in changes)+f'; safety backup {safety}')
+            return result
+        except Exception as exc:
+            with self.mutex:self.status.update(error=str(exc),message=str(exc))
+            self.log_event(f'Restore {name} failed: {exc}')
+            if isinstance(exc,OSError):raise UpdateError(f'The restore failed ({exc.strerror or exc}). Your save was not replaced.') from exc
+            raise
+        finally:
+            for temp in temps:  # only the temp copies this call created
+                with contextlib.suppress(OSError):os.unlink(temp)
+            with self.mutex:self.status['busy']=False
+            self.operation.release()
+
     def verify_online_helper(self):
         helper=self.active_dir()/('sst-session-host.exe' if self.platform.startswith('windows') else 'sst-session-host')
         manifest=read_json(self.active_dir()/'installed-manifest.json',{})
@@ -1040,6 +1261,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send(200,UI.encode(),'text/html; charset=utf-8');return
         if not self.authorized():self.send(403,{'error':'Open the launcher shortcut to authorize this local window.'});return
         if self.path=='/api/status':self.send(200,self.server.app.snapshot())
+        elif self.path=='/api/backups':
+            try:self.send(200,self.server.app.list_backups())
+            except (OSError,UpdateError) as exc:self.send(400,{'error':str(exc)})
         else:self.send(404,{'error':'Not found'})
     def do_POST(self):
         if not self.authorized():self.send(403,{'error':'Unauthorized'});return
@@ -1054,6 +1278,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 folder=data.get('folder','')
                 if not isinstance(folder,str):raise UpdateError('Invalid diagnostics folder.')
                 self.send(200,self.server.app.save_diagnostics(folder,known_secrets=[self.server.token]))
+            elif self.path in ('/api/restore-preview','/api/restore'):
+                name=data.get('backup')
+                if not isinstance(name,str):raise UpdateError('Choose a backup from the list.')
+                if self.path=='/api/restore-preview':self.send(200,self.server.app.restore_preview(name))
+                else:self.send(200,self.server.app.restore_backup(name,confirm=data.get('confirm') is True))
             elif self.path=='/api/action':
                 action=data.get('action')
                 if action not in {'check','update','update-play','play','setup','rollback'}:raise UpdateError('Unknown action.')
@@ -1078,19 +1307,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send(400,{'error':str(exc)})
 
 UI = r'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Skyward Sword Together · Update & Play</title>
-<style>:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#101b22;color:#ecf3ee}body{max-width:850px;margin:7vh auto;padding:24px}small,.muted{color:#aebfb7}h1{font-size:clamp(28px,5vw,46px);margin:.35em 0}header{border-left:4px solid #c7b272;padding-left:22px}main{margin-top:32px;background:#1a2a30;border:1px solid #3b4e50;border-radius:18px;padding:26px}button{border:1px solid #61766f;background:#243b41;color:#fff;border-radius:10px;padding:13px 20px;cursor:pointer;font-weight:650}button.primary{background:#c6b67f;color:#172328;border:0;font-size:20px;padding:18px 30px}button:disabled{opacity:.5;cursor:wait}.row{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:18px 0}progress{width:100%;height:14px;accent-color:#c6b67f}input,select{width:100%;box-sizing:border-box;background:#101b22;color:#eaf1ed;border:1px solid #4c6263;border-radius:8px;padding:12px;margin:6px 0 14px}label{display:block;color:#cbd8d1}details{margin-top:24px}summary{cursor:pointer}.error{color:#ffb5a7}.pill{border:1px solid #526963;border-radius:18px;padding:5px 11px;font-size:13px}footer{font-size:13px;margin-top:25px;color:#acbbb7}a{color:#dacb97}</style>
+<style>:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#101b22;color:#ecf3ee}body{max-width:850px;margin:7vh auto;padding:24px}small,.muted{color:#aebfb7}h1{font-size:clamp(28px,5vw,46px);margin:.35em 0}header{border-left:4px solid #c7b272;padding-left:22px}main{margin-top:32px;background:#1a2a30;border:1px solid #3b4e50;border-radius:18px;padding:26px}button{border:1px solid #61766f;background:#243b41;color:#fff;border-radius:10px;padding:13px 20px;cursor:pointer;font-weight:650}button.primary{background:#c6b67f;color:#172328;border:0;font-size:20px;padding:18px 30px}button:disabled{opacity:.5;cursor:wait}.row{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:18px 0}progress{width:100%;height:14px;accent-color:#c6b67f}input,select{width:100%;box-sizing:border-box;background:#101b22;color:#eaf1ed;border:1px solid #4c6263;border-radius:8px;padding:12px;margin:6px 0 14px}label{display:block;color:#cbd8d1}details{margin-top:24px}summary{cursor:pointer}.error{color:#ffb5a7}table{width:100%;border-collapse:collapse;margin:10px 0}td,th{text-align:left;padding:6px 8px;border-bottom:1px solid #3b4e50;font-size:14px}.badge{border:1px solid #c7b272;color:#dacb97;border-radius:10px;padding:2px 8px;font-size:12px;margin-left:6px}.pill{border:1px solid #526963;border-radius:18px;padding:5px 11px;font-size:13px}footer{font-size:13px;margin-top:25px;color:#acbbb7}a{color:#dacb97}</style>
 <header><small>SKYWARD SWORD TOGETHER</small><h1>Update once. Play together.</h1><p class="muted">Your game files and saves stay with you. The launcher handles SST updates.</p></header>
 <main><div class="row"><span class="pill" id="version">No runtime installed</span><span class="pill" id="protocol">Testing build</span><span class="pill" id="launcher">Launcher</span></div><p id="message">Connecting to the local launcher…</p><progress id="progress" max="100" value="0"></progress>
 <div class="row"><button class="primary" data-action="update-play">Update & Play</button><button data-action="play">Play installed build</button><button data-action="setup">Open game setup</button></div><p class="muted" id="notes">First time? Choose your prepared SSHD1.0.0 game folder below. Game files are not included.</p>
 <section><h2>Play online</h2><p class="muted">Create a room and share its code, or enter your friend's code. No router setup or VPN. Start an online room before launching the game.</p><div class="row"><button data-online="host">Host &amp; Play</button><input id="room-code" maxlength="9" placeholder="Room code" autocomplete="off"><button data-online="join">Join &amp; Play</button><button data-online="leave">Leave room</button></div><p id="online-status" class="muted">Online service is not configured yet.</p><p class="muted">Closing the launcher ends its online room. You can close the browser tab and leave the launcher running.</p></section>
 <section><h2>Report a problem</h2><p class="muted">Save diagnostics writes one ZIP with the latest game and launcher logs, your SST version and protocol, and basic PC info (OS, RAM, GPU). Home folders, emails, room codes, IP addresses and session tokens are removed. Saves and game files are never included. Nothing is uploaded; send the ZIP yourself.</p><div class="row"><input id="diag-folder" placeholder="Folder (blank: Desktop or Downloads)" autocomplete="off"><button id="browse-diag">Browse</button><button id="diagnostics">Save diagnostics</button></div><p id="diag-result" class="muted"></p></section>
+<section><h2>Restore a backup</h2><p class="muted">SST copies your save before co-op progress is first written into it. Pick a backup to put its save files back. The launcher first makes a fresh backup of your current save, copies only save files (never unsaved-world.bin), checks every copy and deletes nothing. Close the game first.</p><div class="row"><button id="backups-load">Show backups</button></div><table id="backups" hidden><thead><tr><th>Time</th><th>Size</th><th>Files</th><th></th></tr></thead><tbody></tbody></table><p id="restore-result" class="muted"></p></section>
 <details id="settings"><summary>Game folder & settings</summary><p class="muted">Choose these once. To keep an older SST save, select its existing folder containing skyrecomp.ini and save/ as the save/settings folder.</p>
 <label>Prepared game folder<div class="row"><input id="game_dir" placeholder="Folder containing exefs/ and romfs.bin"><button id="browse-game">Browse</button></div></label>
 <label>Save and settings folder<div class="row"><input id="data_dir"><button id="browse-data">Browse</button></div></label>
 <label for="setup_jobs">First-time setup speed</label><select id="setup_jobs"><option value="1">Low memory — 1 compiler (default)</option><option value="2">Faster — 2 compilers</option><option value="4">Faster — 4 compilers</option><option value="8">8 compilers (advanced)</option></select><p class="muted">More compilers use more CPU and RAM. Suggested starting points: 8 GB RAM → 1, 16 GB → 2, 32 GB or more → 4. With 32 GB or more, at least 8 logical CPU processors and plenty of free memory, you can try 8. More jobs help only while several files are compiling; reading and final linking may still limit speed. Lower the setting if memory is tight. Save before opening game setup. Changes apply the next time SST starts; finished libraries are reused on normal launches.</p>
 <label>Update channel<input id="feed"></label><label>Online room service<input id="room_service" placeholder="https://SST-service.workers.dev"></label><div class="row"><button id="save">Save settings</button><button data-action="check">Check for updates</button><button data-action="update">Update only</button><button data-action="rollback">Roll back runtime</button></div><p class="muted">Rollback changes the runtime only. It never restores or deletes your saves. Friends should use the same build and protocol.</p></details></main>
 <footer>This is an experimental co-op build. Boss/miniboss sync stays off. <button id="quit">Close launcher</button></footer>
-<script>const token=new URLSearchParams(location.hash.slice(1)).get('token')||'';let populated=false;const $=x=>document.getElementById(x);async function api(path,body){const r=await fetch('/api/'+path,{method:body?'POST':'GET',headers:{'Authorization':'Bearer '+token,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});const d=await r.json();if(!r.ok)throw Error(d.error||'Request failed');return d}function error(e){$('message').textContent=e.message;$('message').className='error'}async function refresh(){try{const d=await api('status');$('version').textContent=d.active?d.active.id:'No runtime installed';$('protocol').textContent=d.active?'Protocol '+d.active.protocol:'Testing build';$('launcher').textContent='Launcher '+d.launcher_version;$('message').textContent=d.message;$('message').className=d.error?'error':'';$('progress').value=d.progress;document.querySelectorAll('[data-action]').forEach(b=>b.disabled=d.busy||d.running);const online=d.online||{};$('online-status').textContent=online.state==='error'?online.message:online.code?('Room '+online.code+' · '+(online.message||online.state)): (d.config.room_service?'Ready to create or join a room.':'Online service is not configured yet.');document.querySelectorAll('[data-online]').forEach(b=>b.disabled=d.busy||(b.dataset.online!=='leave'&&(d.running||!d.config.room_service)));if(!populated){for(const k of ['game_dir','data_dir','feed','setup_jobs','room_service'])$(k).value=d.config[k]||'';populated=true;if(!d.config.game_dir)$('settings').open=true}}catch(e){error(e)}}document.querySelectorAll('[data-action]').forEach(b=>b.onclick=async()=>{try{await api('config',Object.fromEntries(['game_dir','data_dir','feed','setup_jobs','room_service'].map(k=>[k,$(k).value])));await api('action',{action:b.dataset.action});setTimeout(refresh,100)}catch(e){error(e)}});$('save').onclick=async()=>{try{await api('config',Object.fromEntries(['game_dir','data_dir','feed','setup_jobs','room_service'].map(k=>[k,$(k).value])));$('message').textContent='Settings saved.'}catch(e){error(e)}};for(const [id,key]of[['browse-game','game_dir'],['browse-data','data_dir']])$(id).onclick=async()=>{try{const d=await api('browse',{});if(d.path){$(key).value=d.path;await api('config',{[key]:d.path})}}catch(e){error(e)}};document.querySelectorAll('[data-online]').forEach(b=>b.onclick=async()=>{try{if(b.dataset.online!=='leave')await api('config',Object.fromEntries(['game_dir','data_dir','feed','setup_jobs','room_service'].map(k=>[k,$(k).value])));await api('online',{action:b.dataset.online,code:$('room-code').value.trim().toUpperCase()});setTimeout(refresh,100)}catch(e){error(e)}});const size=n=>n<1048576?(n/1024).toFixed(1)+' KB':(n/1048576).toFixed(2)+' MB';$('diagnostics').onclick=async()=>{const b=$('diagnostics'),out=$('diag-result');b.disabled=true;out.className='muted';out.textContent='Saving diagnostics…';try{const d=await api('diagnostics',{folder:$('diag-folder').value.trim()});out.className='';out.textContent='Saved '+d.path+' ('+size(d.size)+'). Attach this file to your bug report.'}catch(e){out.className='error';out.textContent=e.message}finally{b.disabled=false}};$('browse-diag').onclick=async()=>{try{const d=await api('browse',{});if(d.path)$('diag-folder').value=d.path}catch(e){error(e)}};$('quit').onclick=async()=>{await api('quit',{});document.body.innerHTML='<h1>Launcher closed.</h1><p>You can close this tab.</p>'};refresh();setInterval(refresh,1200);</script></html>'''
+<script>const token=new URLSearchParams(location.hash.slice(1)).get('token')||'';let populated=false;const $=x=>document.getElementById(x);async function api(path,body){const r=await fetch('/api/'+path,{method:body?'POST':'GET',headers:{'Authorization':'Bearer '+token,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});const d=await r.json();if(!r.ok)throw Error(d.error||'Request failed');return d}function error(e){$('message').textContent=e.message;$('message').className='error'}async function refresh(){try{const d=await api('status');$('version').textContent=d.active?d.active.id:'No runtime installed';$('protocol').textContent=d.active?'Protocol '+d.active.protocol:'Testing build';$('launcher').textContent='Launcher '+d.launcher_version;$('message').textContent=d.message;$('message').className=d.error?'error':'';$('progress').value=d.progress;document.querySelectorAll('[data-action]').forEach(b=>b.disabled=d.busy||d.running);const online=d.online||{};$('online-status').textContent=online.state==='error'?online.message:online.code?('Room '+online.code+' · '+(online.message||online.state)): (d.config.room_service?'Ready to create or join a room.':'Online service is not configured yet.');document.querySelectorAll('[data-online]').forEach(b=>b.disabled=d.busy||(b.dataset.online!=='leave'&&(d.running||!d.config.room_service)));if(!populated){for(const k of ['game_dir','data_dir','feed','setup_jobs','room_service'])$(k).value=d.config[k]||'';populated=true;if(!d.config.game_dir)$('settings').open=true}}catch(e){error(e)}}document.querySelectorAll('[data-action]').forEach(b=>b.onclick=async()=>{try{await api('config',Object.fromEntries(['game_dir','data_dir','feed','setup_jobs','room_service'].map(k=>[k,$(k).value])));await api('action',{action:b.dataset.action});setTimeout(refresh,100)}catch(e){error(e)}});$('save').onclick=async()=>{try{await api('config',Object.fromEntries(['game_dir','data_dir','feed','setup_jobs','room_service'].map(k=>[k,$(k).value])));$('message').textContent='Settings saved.'}catch(e){error(e)}};for(const [id,key]of[['browse-game','game_dir'],['browse-data','data_dir']])$(id).onclick=async()=>{try{const d=await api('browse',{});if(d.path){$(key).value=d.path;await api('config',{[key]:d.path})}}catch(e){error(e)}};document.querySelectorAll('[data-online]').forEach(b=>b.onclick=async()=>{try{if(b.dataset.online!=='leave')await api('config',Object.fromEntries(['game_dir','data_dir','feed','setup_jobs','room_service'].map(k=>[k,$(k).value])));await api('online',{action:b.dataset.online,code:$('room-code').value.trim().toUpperCase()});setTimeout(refresh,100)}catch(e){error(e)}});const size=n=>n<1048576?(n/1024).toFixed(1)+' KB':(n/1048576).toFixed(2)+' MB';$('diagnostics').onclick=async()=>{const b=$('diagnostics'),out=$('diag-result');b.disabled=true;out.className='muted';out.textContent='Saving diagnostics…';try{const d=await api('diagnostics',{folder:$('diag-folder').value.trim()});out.className='';out.textContent='Saved '+d.path+' ('+size(d.size)+'). Attach this file to your bug report.'}catch(e){out.className='error';out.textContent=e.message}finally{b.disabled=false}};$('browse-diag').onclick=async()=>{try{const d=await api('browse',{});if(d.path)$('diag-folder').value=d.path}catch(e){error(e)}};const restoreOut=$('restore-result');async function loadBackups(){const body=$('backups').tBodies[0];try{const d=await api('backups');body.replaceChildren();$('backups').hidden=!d.backups.length;restoreOut.className='muted';restoreOut.textContent=d.backups.length?'Backups in '+d.backup_folder+'. Restoring writes into '+d.save_folder+'.':'No backups yet in '+d.backup_folder+'.';for(const b of d.backups.slice().reverse()){const tr=document.createElement('tr'),t=document.createElement('td');t.textContent=b.time;if(b.baseline){const s=document.createElement('span');s.className='badge';s.textContent='pre-co-op baseline';t.append(s)}const z=document.createElement('td');z.textContent=size(b.size);const f=document.createElement('td');f.textContent=b.problem||b.files.join(', ');const c=document.createElement('td'),btn=document.createElement('button');btn.textContent='Restore';btn.disabled=!b.usable;btn.onclick=()=>restore(b.name);c.append(btn);tr.append(t,z,f,c);body.append(tr)}}catch(e){restoreOut.className='error';restoreOut.textContent=e.message}}async function restore(name){try{const p=await api('restore-preview',{backup:name});const words={replace:'replace',add:'add',unchanged:'keep (identical)'};const lines=p.files.map(f=>'  '+f.name+': '+words[f.action]+(f.action==='replace'?' ('+size(f.old_size)+' -> '+size(f.new_size)+')':''));if(!p.files.some(f=>f.action!=='unchanged')){restoreOut.className='muted';restoreOut.textContent='Your save already matches the backup from '+p.time+'.';return}const text='Restore the backup from '+p.time+' into\n'+p.save_folder+'?\n\n'+lines.join('\n')+(p.kept.length?'\n\nKept as they are (not in the backup): '+p.kept.join(', '):'')+(p.skipped.length?'\nNot copied (not a save): '+p.skipped.join(', '):'')+'\n\nYour current save is backed up first. Rejoining a co-op session shares the team progress into the restored save again.';if(!confirm(text))return;restoreOut.className='muted';restoreOut.textContent='Restoring…';const r=await api('restore',{backup:name,confirm:true});const done=r.files.filter(f=>f.action!=='unchanged').map(f=>f.name+(f.action==='replace'?' replaced ('+size(f.old_size)+', sha256 '+f.old_sha256.slice(0,12)+'… -> '+size(f.new_size)+', sha256 '+f.new_sha256.slice(0,12)+'…)':' added ('+size(f.new_size)+')'));restoreOut.className='';restoreOut.textContent='Restored the backup from '+r.time+'. '+done.join('; ')+'.'+(r.kept.length?' Kept: '+r.kept.join(', ')+'.':'')+(r.safety_backup?' Your previous save is in '+r.safety_backup+'.':'');loadBackups()}catch(e){restoreOut.className='error';restoreOut.textContent=e.message}}$('backups-load').onclick=loadBackups;$('quit').onclick=async()=>{await api('quit',{});document.body.innerHTML='<h1>Launcher closed.</h1><p>You can close this tab.</p>'};refresh();setInterval(refresh,1200);</script></html>'''
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('--app-dir',type=Path,default=Path(__file__).resolve().parent);p.add_argument('--no-browser',action='store_true');p.add_argument('--port',type=int,default=0);p.add_argument('--cli',choices=['status','check','update','update-play','play','setup','rollback']);p.add_argument('--choose-folder',action='store_true');p.add_argument('--wait-game',action='store_true');p.add_argument('--save-diagnostics',nargs='?',const='',metavar='FOLDER',help='write a redacted bug-report ZIP (default: Desktop or Downloads)');args=p.parse_args()

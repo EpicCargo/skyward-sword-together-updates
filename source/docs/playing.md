@@ -169,26 +169,40 @@ docs/hosting.md failure table (Room/Team and protocol mismatch are final); COOP-
   is your save from before your first co-op session.
 - **Launcher rollback never changes saves.**
 
-To restore by hand:
+To restore a backup, use the launcher:
 
-1. Close the game.
-2. Copy your current `<Save and settings folder>/save/save_0/` folder somewhere safe first, so you
-   can undo the restore.
-3. Copy the save files from the backup folder you want into `save/save_0/`. Skip
-   `unsaved-world.bin`; it is a diagnostic memory capture, not a save.
-4. Note that rejoining a session will share the team's progress into the restored save again.
-   Progress also carries into a different save file loaded while connected.
+1. Close the game. The launcher refuses to restore while SST is running.
+2. Open **Restore a backup** and click **Show backups**. Each backup shows its time, size and save
+   files. The oldest one is marked **pre-co-op baseline**.
+3. Click **Restore** on the backup you want. The launcher lists every save file it will replace or
+   add, then asks you to confirm.
+4. The launcher first copies your current `save/save_0/` into a new backup in the same folder, so
+   you can undo the restore by restoring that one. It then copies the backup's save files. Each copy
+   goes to a temporary file and is checked by size and SHA-256 before any file is replaced. If a copy
+   fails, nothing is replaced.
+5. The result names each replaced or added file with its old and new size and hash, and the folder
+   holding your previous save.
+
+The launcher never copies `unsaved-world.bin`, a diagnostic memory capture rather than a save. It
+deletes nothing: files in your save folder that the backup does not have are kept, and no backup is
+removed. It refuses backups and save folders that are links (symlinks or junctions).
+
+Rejoining a session shares the team's progress into the restored save again. Progress also carries
+into a different save file loaded while connected.
 
 <!-- Sources: docs/world-sync.md "Recovery controls" (backup path, atomic .partial-* staging, newest
-twenty plus oldest, failed backup blocks and retries, restore by copying regular save files into
-save/save_0/, unsaved-world.bin is a memory capture); client/src/sst_backup.h (retention, baseline
-never pruned); engine/runtime/hle/sst_world.c:190-209 (relative "sst-backups/save_0", keep 20,
-"Sync waiting: save backup failed"); engine/runtime/paths.c:88-118 (chdir to data root, honours
-LARECOMP_DATA_ROOT); launcher/sst_launcher.py:484 (sets LARECOMP_DATA_ROOT to the Save and settings
-folder); engine/runtime/services/fs.c:21 (save dir "save"); launcher/sst_launcher.py:689 (rollback text);
-docs/world-sync.md "Late join/recovery" (host replays admitted progress); COOP-REMAINING.md 7a ("team
-progress still carries into a different save file loaded while connected"). Step 2 is a precaution,
-not repo behaviour. -->
+twenty plus oldest, failed backup blocks and retries, unsaved-world.bin is a memory capture);
+client/src/sst_backup.c (YYYYmmdd-HHMMSS[-NN] names, oldest backup kept as baseline, suffix after the
+highest used); client/src/sst_backup.h (retention, baseline never pruned);
+engine/runtime/hle/sst_world.c:190-209 (relative "sst-backups/save_0", keep 20, "Sync waiting: save
+backup failed"); engine/runtime/paths.c:88-118 (chdir to data root, honours LARECOMP_DATA_ROOT);
+launcher/sst_launcher.py:778 (sets LARECOMP_DATA_ROOT to the Save and settings folder);
+engine/runtime/services/fs.c:21 (save dir "save"); launcher/sst_launcher.py:1321 (rollback text);
+launcher/sst_launcher.py list_backups, restore_preview, restore_backup and _safety_backup (running
+check, confirmation, safety backup named after the newest, staged and verified copies, links refused,
+nothing deleted); launcher/tests/test_save_restore.py; docs/world-sync.md "Late join/recovery" (host
+replays admitted progress); COOP-REMAINING.md 7a ("team progress still carries into a different save
+file loaded while connected"). -->
 
 ## Known limits and untested areas
 
