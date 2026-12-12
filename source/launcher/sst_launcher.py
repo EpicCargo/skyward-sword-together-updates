@@ -1441,15 +1441,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     try:self.server.app.online_action(action,code)
                     except Exception:pass
                 threading.Thread(target=online_work,daemon=True).start();self.send(202,{'ok':True})
-            elif self.path=='/api/network-check':
-                fields=[data.get(k,'') for k in ('address','room','team')]
-                if not all(isinstance(v,str) for v in fields):raise UpdateError('Invalid connection test.')
-                self.send(200,self.server.app.network_check(*fields))
-            elif self.path=='/api/recent':
-                action=data.get('action')
-                if action=='forget' and isinstance(data.get('id'),str):self.send(200,{'recent':self.server.app.forget_session(data['id'])})
-                elif action=='clear':self.send(200,{'recent':self.server.app.forget_session(None)})
-                else:raise UpdateError('Invalid recent sessions action.')
+            elif self.path in ('/api/network-check','/api/recent'):
+                # Answered in place: a refused test must not overwrite the launcher's own status line.
+                try:
+                    if self.path=='/api/network-check':
+                        fields=[data.get(k,'') for k in ('address','room','team')]
+                        if not all(isinstance(v,str) for v in fields):raise UpdateError('Invalid connection test.')
+                        self.send(200,self.server.app.network_check(*fields))
+                    elif data.get('action')=='forget' and isinstance(data.get('id'),str):self.send(200,{'recent':self.server.app.forget_session(data['id'])})
+                    elif data.get('action')=='clear':self.send(200,{'recent':self.server.app.forget_session(None)})
+                    else:raise UpdateError('Invalid recent sessions action.')
+                except (ValueError,UpdateError,OSError) as exc:self.send(400,{'error':str(exc)})
             elif self.path=='/api/quit':
                 self.server.app.begin_shutdown()
                 try:self.send(200,{'ok':True})

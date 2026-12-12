@@ -163,8 +163,21 @@ class Recent(unittest.TestCase):
         self.assertEqual([e['id'] for e in self.app.recent_sessions()],['room:ABC234'])
 
     def test_diagnostics_never_include_recent_sessions(self):
-        self.app.remember_session('direct','friend-home.example:7623')
-        raw,_=self.app.build_diagnostics();self.assertNotIn(b'friend-home',raw)
+        self.app.remember_session('direct','friend-home.example:7623');self.app.remember_session('room','K7QM3X')
+        raw,_=self.app.build_diagnostics()
+        with zipfile.ZipFile(__import__('io').BytesIO(raw)) as z:
+            for name in z.namelist():
+                with self.subTest(member=name):
+                    data=z.read(name);self.assertNotIn(b'friend-home',data);self.assertNotIn(b'K7QM3X',data)
+
+    def test_refused_test_does_not_overwrite_launcher_status(self):
+        server=m.Server(('127.0.0.1',0),self.app);threading.Thread(target=server.serve_forever,daemon=True).start()
+        self.addCleanup(server.server_close);self.addCleanup(server.shutdown)
+        self.app.status.update(message='Updating…',error=None)
+        port=server.server_port;c=http.client.HTTPConnection('127.0.0.1',port,timeout=10)
+        c.request('POST','/api/network-check',json.dumps({'address':'bad address'}),{'Authorization':'Bearer '+server.token,'Content-Type':'application/json'})
+        r=c.getresponse();self.assertEqual(r.status,400);r.read();c.close()
+        self.assertEqual((self.app.status['message'],self.app.status['error']),('Updating…',None))
 
 class Http(unittest.TestCase):
     def setUp(self):
