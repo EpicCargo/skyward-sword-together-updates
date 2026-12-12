@@ -1,4 +1,4 @@
-// Deterministic wire-fuzz helpers shared by fuzz_net_test.c and fuzz_host_test.c.
+// Deterministic fuzz helpers shared by fuzz_net_test.c, fuzz_host_test.c, fuzz_state_test.c and fuzz_file_test.c.
 // A fixed seed gives the same cases on every machine: no rand(), no clock in the input stream.
 #pragma once
 #include <stdint.h>
