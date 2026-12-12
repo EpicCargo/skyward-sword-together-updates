@@ -273,6 +273,24 @@ static void backup_case(FuzzRng *r, unsigned index) {
         if (!ours && strncmp(name, ".partial-", 9) && foreign_n < 8) snprintf(foreign[foreign_n++], sizeof foreign[0], "%s", name);
     }
     int keep = (int)fuzz_below(r, 4) - 1;
+    if (fuzz_chance(r, 15)) { // failing shapes: missing save folder, a root that is a file, no root
+        static unsigned failing;
+        char root_file[420], missing[420];
+        snprintf(root_file, sizeof root_file, "%s/root-file", root);
+        snprintf(missing, sizeof missing, "%s/no-saves", root);
+        put_file(root_file, (const uint8_t *)"FILE", 4);
+        why[0] = 0;
+        unsigned shape = failing++ % 3;
+        bool ok = shape == 0 ? sst_backup_saves(missing, backups, keep, out, sizeof out, why, sizeof why) :
+                  shape == 1 ? sst_backup_saves(saves, root_file, keep, out, sizeof out, why, sizeof why) :
+                               sst_backup_saves(saves, "", keep, out, sizeof out, why, sizeof why);
+        targets[T_BACKUP].tried++;
+        if (ok || !why[0]) FUZZ_FAIL("backup: failing shape %u succeeded or gave no reason", shape);
+        uint8_t back[8];
+        if (get_file(root_file, back, sizeof back) != 4 || memcmp(back, "FILE", 4)) FUZZ_FAIL("backup: changed a root that is a file");
+        wipe(backups);
+        return;
+    }
     targets[T_BACKUP].tried++;
     if (sst_backup_saves(saves, backups, keep, out, sizeof out, why, sizeof why)) {
         targets[T_BACKUP].accepted++;
@@ -328,7 +346,7 @@ int main(int argc, char **argv) {
     fprintf(stderr, "fuzz_file seed=0x%llx cases=%u\n", (unsigned long long)seed_value, cases);
     for (int t = 0; t < T_COUNT; t++) {
         fprintf(stderr, "  %-10s tried %7u accepted %7u\n", targets[t].name, targets[t].tried, targets[t].accepted);
-        if (!targets[t].accepted || (t != T_NETDIAG && t != T_BACKUP && targets[t].accepted >= targets[t].tried)) bad = 1;
+        if (!targets[t].accepted || (t != T_NETDIAG && targets[t].accepted >= targets[t].tried)) bad = 1;
     }
     fprintf(stderr, "  netdiag recorded %u written %u rotations %u\n", ns.recorded, ns.written, ns.rotations);
     if (bad) FUZZ_FAIL("a target never accepted or never rejected input (vacuous fuzz)");

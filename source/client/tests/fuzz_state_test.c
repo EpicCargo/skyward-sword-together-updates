@@ -21,12 +21,15 @@
 
 static const SstScene area = {.stage = "D100", .room = 2, .layer = 0, .entrance = 1};
 static volatile float sink;
+// Deep paths every default run must reach (the vacuity guard checks each is nonzero).
+static struct { unsigned steer_active, frame_write, rate_write, motion_accepted, motion_sampled, inbox_pushed,
+                enemy_sent, drops, outgoing_refused; } reach;
 static uint64_t clock_ms = 100000;
 typedef struct { const char *name; unsigned tried, accepted; } Target;
-enum { T_FLAGS, T_WORLD, T_CHEST, T_ENEMY, T_ANIM, T_ANIM_SEND, T_MOTION, T_PROPS, T_POSE, T_TELEPORT, T_COUNT };
+enum { T_FLAGS, T_WORLD, T_CHEST, T_ENEMY, T_ANIM, T_ANIM_SEND, T_MOTION, T_PROPS, T_POSE, T_TELEPORT, T_ROSTER, T_COUNT };
 static Target targets[T_COUNT] = {
     {"flags", 0, 0}, {"world", 0, 0}, {"chest", 0, 0}, {"enemy", 0, 0}, {"anim", 0, 0}, {"anim_send", 0, 0},
-    {"motion", 0, 0}, {"props", 0, 0}, {"pose", 0, 0}, {"teleport", 0, 0},
+    {"motion", 0, 0}, {"props", 0, 0}, {"pose", 0, 0}, {"teleport", 0, 0}, {"roster", 0, 0},
 };
 
 // ---- hostile values
@@ -286,7 +289,7 @@ static SstEnemyInbox inbox;
 static uint64_t enemy_keys[8];
 static uint16_t enemy_profiles[8];
 static void enemy_send(const SstEnemyEvent *e, void *u) {
-    (void)u;
+    (void)u; reach.enemy_sent++;
     if (e->health > 1000 || e->damage > 1000 || (e->snapshot && e->damage)) FUZZ_FAIL("enemy: sent bad event");
 }
 static void held_enemy(const SstEnemyEvent *e, uint32_t instance, void *u) {
@@ -309,6 +312,13 @@ static void enemy_setup(void) {
 }
 static void enemy_case(FuzzRng *r) {
     if (fuzz_chance(r, 2) || !enemy_keys[0]) enemy_setup();
+    if (fuzz_chance(r, 30)) { // the per-frame pass: begin clears `seen`, then live actors are observed again
+        sst_enemies_begin(&enemies, &area, 1);
+        for (unsigned i = 0; i < 8; i++)
+            if (fuzz_chance(r, 50))
+                sst_enemies_observe(&enemies, enemy_keys[i], 100 + i, enemy_profiles[i],
+                                    (uint16_t)fuzz_below(r, 30), enemy_send, NULL);
+    }
     unsigned ops = 1 + fuzz_below(r, 16);
     for (unsigned n = 0; n < ops; n++) {
         unsigned which = fuzz_below(r, 8);
@@ -340,7 +350,7 @@ static void enemy_case(FuzzRng *r) {
                 if (enemies.actors[i].health > before[i]) FUZZ_FAIL("enemy: remote event healed actor %d", i);
             break;
         }
-        case 3: (void)sst_enemy_inbox_push(&inbox, &e, fuzz_chance(r, 90) ? 100 + which : r32(r)); break;
+        case 3: if (sst_enemy_inbox_push(&inbox, &e, fuzz_chance(r, 90) ? 100 + which : r32(r))) reach.inbox_pushed++; break;
         case 4: (void)sst_enemy_inbox_flush(&inbox, held_enemy, NULL); break;
         default: {
             size_t size = fuzz_chance(r, 80) ? 8192 : fuzz_below(r, 9000);
@@ -406,13 +416,16 @@ static void anim_case(FuzzRng *r) {
         uint32_t instance = fuzz_chance(r, 90) ? 77 : r32(r);
         now = tick_clock(r);
         SstAnimCommand c = sst_anim_steer(&anim_rx, key, instance, &native, now);
+        if (c.action != SST_ANIM_NONE && c.action != SST_ANIM_KEEP) reach.steer_active++;
         if (c.action != SST_ANIM_NONE && (!isfinite(c.frame) || !isfinite(c.blend)))
             FUZZ_FAIL("anim: steer command with non-finite frame/blend");
         float out;
-        if (sst_anim_frame_to_write(&c, &native, &out) && (!isfinite(out) || out < 0 || out > native.length))
-            FUZZ_FAIL("anim: frame_to_write %f outside clip", out);
+        if (sst_anim_frame_to_write(&c, &native, &out)) {
+            reach.frame_write++;
+            if (!isfinite(out) || out < 0 || out > native.length) FUZZ_FAIL("anim: frame_to_write %f outside clip", out);
+        }
         if (sst_anim_rate_to_write(&anim_rx, key, instance, &c, &native, fuzz_chance(r, 70) ? 1.f : rfloat(r, 2), now, &out) &&
-            (!isfinite(out) || out <= 0)) FUZZ_FAIL("anim: rate_to_write %f", out);
+            (reach.rate_write++, !isfinite(out) || out <= 0)) FUZZ_FAIL("anim: rate_to_write %f", out);
         if (fuzz_chance(r, 5)) sst_anim_rate_unapply(&anim_rx, key, instance, now);
         sink += sst_anim_frame_error(rfloat(r, 60), rfloat(r, 60), rfloat(r, 60), fuzz_chance(r, 50));
     }
@@ -455,10 +468,12 @@ static void motion_case(FuzzRng *r) {
     if (fuzz_chance(r, 10)) m.from = r16(r);
     if (fuzz_chance(r, 5)) random_scene(r, &m.scene);
     bool sane = sst_motion_valid(&m);
-    (void)sst_motion_receive(&motion_rx, &m, now);
+    if (sst_motion_receive(&motion_rx, &m, now)) reach.motion_accepted++;
     float pos[3], vel[3]; int16_t rot[3];
     uint64_t at = fuzz_chance(r, 80) ? now + fuzz_below(r, 200) : now - fuzz_below(r, 2000);
-    if (sst_motion_sample(&motion_rx, key, fuzz_chance(r, 90) ? 77 : r32(r), at, pos, rot, vel) && sane)
+    bool sampled = sst_motion_sample(&motion_rx, key, fuzz_chance(r, 90) ? 77 : r32(r), at, pos, rot, vel);
+    if (sampled) reach.motion_sampled++;
+    if (sampled && sane)
         for (int i = 0; i < 3; i++)
             if (!isfinite(pos[i]) || !isfinite(vel[i])) FUZZ_FAIL("motion: non-finite sample from valid input");
     float native[3], target[3], out[3];
@@ -491,7 +506,28 @@ static void props_case(FuzzRng *r) {
         case 0: case 1: {
             static const SstPropPhase phases[] = {SST_PROP_CARRY, SST_PROP_PLACE, SST_PROP_THROW, SST_PROP_BREAK, SST_PROP_DROP};
             SstProp p = prop_sample(r, phases[fuzz_below(r, 5)], sequence++);
-            (void)sst_prop_local_outgoing(&ledger, &p);
+            if (fuzz_chance(r, 25)) { // native reads: garbage transforms, ids and phases
+                for (int k = 0; k < 12; k++) if (fuzz_chance(r, 20)) p.matrix[k] = rfloat(r, 1e5f);
+                for (int k = 0; k < 3; k++) {
+                    if (fuzz_chance(r, 20)) p.pos[k] = rfloat(r, 1e5f);
+                    if (fuzz_chance(r, 20)) p.origin[k] = rfloat(r, 1e5f);
+                    if (fuzz_chance(r, 20)) p.velocity[k] = rfloat(r, 1e4f);
+                }
+                if (fuzz_chance(r, 20)) p.key.profile = r16(r);
+                if (fuzz_chance(r, 20)) p.key.params = r32(r);
+                if (fuzz_chance(r, 20)) p.key.placed_id = r16(r);
+                if (fuzz_chance(r, 10)) p.phase = (SstPropPhase)fuzz_below(r, 9);
+                if (fuzz_chance(r, 10)) random_scene(r, &p.scene);
+            }
+            if (!sst_prop_local_outgoing(&ledger, &p)) reach.outgoing_refused++;
+            SstPropAdapter adapter; uint32_t params = r32(r); uint16_t profile = fuzz_chance(r, 50) ? p.key.profile : r16(r);
+            if (sst_prop_adapter(profile, params, &adapter) && !sst_prop_profile_allowed(profile, params))
+                FUZZ_FAIL("props: adapter for a disallowed profile 0x%x", profile);
+            static SstPropDefeat defeat;
+            uint16_t max_health = (uint16_t)(fuzz_below(r, 3) * 12);
+            (void)sst_prop_defeat_step(&defeat, fuzz_chance(r, 90), (uint16_t)fuzz_below(r, max_health + 2u), max_health);
+            if (defeat.defeated && (sst_prop_defeat_allows(&defeat, SST_PROP_CARRY) || sst_prop_defeat_allows(&defeat, SST_PROP_THROW)))
+                FUZZ_FAIL("props: CARRY/THROW allowed while defeated");
             break;
         }
         case 2: case 3: {
@@ -515,6 +551,7 @@ static void props_case(FuzzRng *r) {
             if (fuzz_chance(r, 50)) { SstScene next; random_scene(r, &next); got = sst_prop_local_leave(&ledger, &next, drops, cap); }
             else got = sst_prop_local_release(&ledger, drops, cap);
             if (got > cap) FUZZ_FAIL("props: %zu drops into capacity %zu", got, cap);
+            reach.drops += (unsigned)got;
             for (size_t k = 0; k < got; k++)
                 if (drops[k].phase != SST_PROP_DROP || !sst_prop_event_valid(&drops[k]))
                     FUZZ_FAIL("props: emitted an invalid DROP");
@@ -621,6 +658,50 @@ static void teleport_case(FuzzRng *r) {
     for (int k = 0; k < 3; k++) if (!texts[k]) FUZZ_FAIL("name table returned NULL");
 }
 
+// ---- roster-derived decisions: motion owner election and catch-up status from hostile peer records.
+static void roster_case(FuzzRng *r) {
+    uint64_t now = tick_clock(r);
+    SstPlayer players[SST_MAX_PLAYERS]; memset(players, 0, sizeof players);
+    int count = (int)fuzz_below(r, SST_MAX_PLAYERS + 1);
+    for (int i = 0; i < count; i++) {
+        SstPlayer *p = &players[i];
+        p->active = fuzz_chance(r, 90); p->id = fuzz_chance(r, 80) ? (uint16_t)(2 + fuzz_below(r, 6)) : r16(r);
+        p->presence_generation = r32(r); p->scene = area; if (fuzz_chance(r, 20)) random_scene(r, &p->scene);
+        snprintf(p->team, sizeof p->team, "%s", fuzz_chance(r, 85) ? "team" : "other");
+        p->has_pose = fuzz_chance(r, 90);
+        p->pose_time_ms = now - (fuzz_chance(r, 80) ? fuzz_below(r, 1000) : fuzz_below(r, 100000));
+        p->pose = (SstPose){.tick = r32(r), .pos = {1, 2, 3}, .health = (uint16_t)fuzz_below(r, 30), .max_health = 24,
+                            .equip_flags = fuzz_chance(r, 70) ? 0x20 : (uint8_t)r32(r)};
+        if (fuzz_chance(r, 10)) { p->pose.pos[fuzz_below(r, 3)] = rfloat(r, 1e6f); p->pose.anim_frame = rfloat(r, 100); }
+        if (fuzz_chance(r, 10)) { p->pose.health = r16(r); p->pose.max_health = r16(r); }
+    }
+    uint16_t mine = fuzz_chance(r, 90) ? 1 : r16(r);
+    SstScene here = area; if (fuzz_chance(r, 10)) random_scene(r, &here);
+    uint16_t owner = fuzz_chance(r, 50) ? sst_motion_owner(mine, fuzz_chance(r, 80), &here, "team", players, count, now)
+                                        : sst_motion_owner_sticky(mine, fuzz_chance(r, 80), &here, "team", players, count, now,
+                                                                  fuzz_chance(r, 50) ? players[0].id : r16(r));
+    targets[T_ROSTER].tried++;
+    if (owner && owner != mine) {
+        bool found = false;
+        for (int i = 0; i < count; i++)
+            if (players[i].active && players[i].id == owner && !strcmp(players[i].team, "team") &&
+                sst_world_same_area(&players[i].scene, &here)) found = true;
+        if (!found) FUZZ_FAIL("roster: motion owner %u is not an active same-team, same-area player", owner);
+        targets[T_ROSTER].accepted++;
+    }
+    for (int i = 0; i < count; i++) {
+        SstCatchupStatus st = sst_world_catchup_status(&players[i], "team", now);
+        if (sst_world_catchup_allowed(&players[i], "team", now) != (st == SST_CATCHUP_READY)) FUZZ_FAIL("roster: catch-up verdicts disagree");
+        if (st == SST_CATCHUP_READY && strcmp(players[i].team, "team")) FUZZ_FAIL("roster: catch-up from another team");
+        sink += (float)sst_world_catchup_request_allowed(&players[i], "team") + (float)strlen(sst_world_catchup_text(st));
+    }
+    SstRecovery pending = (SstRecovery)fuzz_below(r, 4); uint16_t target = r16(r);
+    (void)sst_world_merge_request(&pending, &target, (SstRecovery)fuzz_below(r, 5), r16(r));
+    SstScene other; random_scene(r, &other);
+    sink += (float)(sst_world_scene_reprime(&here, r32(r), &other, r32(r)) + sst_world_title_scene(&other) +
+                    sst_world_boss_actor(r16(r), (uint8_t)r32(r), (uint8_t)r32(r)));
+}
+
 int main(int argc, char **argv) {
     uint64_t seed_value = argc > 1 ? strtoull(argv[1], NULL, 0) : 0x5375737432303237ull;
     unsigned cases = argc > 2 ? (unsigned)strtoul(argv[2], NULL, 0) : 120000;
@@ -639,7 +720,8 @@ int main(int argc, char **argv) {
         case T_MOTION: motion_case(&r); break;
         case T_PROPS: props_case(&r); break;
         case T_POSE: pose_case(&r); break;
-        default: teleport_case(&r); break;
+        case T_TELEPORT: teleport_case(&r); break;
+        default: roster_case(&r); break;
         }
     }
     for (int k = 0; k < 3; k++) { free(flag_live[k]); free(flag_mask[k]); }
@@ -649,7 +731,12 @@ int main(int argc, char **argv) {
         fprintf(stderr, "  %-10s tried %7u accepted %7u\n", targets[t].name, targets[t].tried, targets[t].accepted);
         if (!targets[t].accepted || targets[t].accepted == targets[t].tried) bad = 1;
     }
-    if (bad) FUZZ_FAIL("a target never accepted or never rejected input (vacuous fuzz)");
+    fprintf(stderr, "  reach: steer %u frame %u rate %u motion %u/%u inbox %u enemy sends %u drops %u refused %u\n",
+            reach.steer_active, reach.frame_write, reach.rate_write, reach.motion_accepted, reach.motion_sampled,
+            reach.inbox_pushed, reach.enemy_sent, reach.drops, reach.outgoing_refused);
+    if (!reach.steer_active || !reach.frame_write || !reach.rate_write || !reach.motion_accepted || !reach.motion_sampled ||
+        !reach.inbox_pushed || !reach.enemy_sent || !reach.drops || !reach.outgoing_refused) bad = 1;
+    if (bad) FUZZ_FAIL("a target never accepted or never rejected input, or a deep path was never reached (vacuous fuzz)");
     fprintf(stderr, "fuzz_state OK\n");
     return 0;
 }
