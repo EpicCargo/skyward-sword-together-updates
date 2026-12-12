@@ -325,7 +325,7 @@ lag. Not yet tested live:
 
 Also:
 
-- Story flags 292, 294 and 581 stay unshared until they are checked live. 293, 296 and 399 stay
+- Story flags 292, 293, 294 and 581 stay unshared until they are checked live. 296 and 399 stay
   per-player for good.
 - Each Windows client used about 3.9 GB of memory in testing. PCs with less than 20 GiB RAM use a
   lighter mode; in one live test it cut a client to about 1.1 GB at the same frame rate.

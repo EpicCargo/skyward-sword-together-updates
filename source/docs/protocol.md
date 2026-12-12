@@ -547,8 +547,9 @@ scene bits 70–75 are reserved in both hosts and the bridge.
 
 Native capacity can lag an ownership write. Wallet receipts wait until the actual capacity
 matches the live wallet/extra-wallet flags. All incoming currency, including mixed NPC
-crystal/rupee bundles, also waits for that capacity so a late-join burst cannot clip money
-against an older smaller wallet. Extra wallets, NPC dialogue presentation and other unsupported rewards remain personal.
+crystal/rupee bundles, also waited for that capacity so a late-join burst could not clip money
+against an older smaller wallet. Since engine 0005 teammates' rupees are not granted at all, so
+only wallet receipts still wait. Extra wallets, NPC dialogue presentation and other unsupported rewards remain personal.
 
 
 ### Medals and spare ammo pouches (protocol 29)
