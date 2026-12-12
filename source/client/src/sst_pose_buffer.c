@@ -43,9 +43,31 @@ static void observe_cadence(SstPoseBuffer *b,int64_t tick,double now) {
     b->cadence[b->cadence_head]=(SstPoseArrival){tick,now};
     if(b->cadence_count<SST_CADENCE_RING)b->cadence_count++;
 }
-static int compare_period(const void *left,const void *right) {
-    double a=*(const double *)left,c=*(const double *)right;
-    return (a>c)-(a<c);
+// Median of v[0..n), n>=1, reordering v. Quickselect finds the same order statistics a full sort
+// would (values are finite), so the result is bit-identical to sorting first, without the
+// O(n log n) qsort and its indirect compares on every new pose tick.
+static double select_kth(double *v,unsigned n,unsigned k) {
+    unsigned lo=0,hi=n-1;
+    while(lo<hi) {
+        unsigned mid=lo+(hi-lo)/2;
+        double a=v[lo],b=v[mid],c=v[hi];
+        double pivot=a<b ? (b<c ? b : a<c ? c : a) : (a<c ? a : b<c ? c : b);
+        unsigned i=lo,j=hi;
+        while(i<=j) {
+            while(v[i]<pivot)i++;
+            while(v[j]>pivot)j--;
+            if(i<=j) {double t=v[i];v[i]=v[j];v[j]=t;i++;if(!j)break;j--;}
+        }
+        if(k<=j)hi=j; else if(k>=i)lo=i; else return v[k];
+    }
+    return v[k];
+}
+static double median_period(double *v,unsigned n) {
+    double upper=select_kth(v,n,n/2);
+    if(n%2)return upper;
+    double lower=v[0]; // after selection v[0..n/2) holds the smaller half: its maximum is the lower middle
+    for(unsigned i=1;i<n/2;i++)if(v[i]>lower)lower=v[i];
+    return (lower+upper)*.5;
 }
 static void update_cadence(SstPoseBuffer *b) {
     if(!b->cadence_count)return;
@@ -67,8 +89,7 @@ static void update_cadence(SstPoseBuffer *b) {
         }
     }
     if(count>=3) {
-        qsort(periods,count,sizeof periods[0],compare_period);
-        double median=count%2?periods[count/2]:(periods[count/2-1]+periods[count/2])*.5;
+        double median=median_period(periods,count);
         b->source_period_ms+=(median-b->source_period_ms)*.2;
     }
     // Process each distinct, forward arrival once. Late packets never steer the

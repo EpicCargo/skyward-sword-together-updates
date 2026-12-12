@@ -94,7 +94,8 @@ static void enemies_frames(double *per_frame, uint64_t *hash) {
 }
 
 // ---- remote players (sst_remote.c): interpolation of 3 peers per frame
-static void remote_frames(double *per_frame, uint64_t *hash) {
+// jitter: poses arrive 0..40 ms late, sometimes two in one frame, so the cadence median sees spread periods.
+static void remote_frames_at(bool jitter, double *per_frame, uint64_t *hash) {
     SstScene area = {.stage = "F100", .room = 1, .layer = 0};
     SstPlayer ps[PEERS];
     memset(ps, 0, sizeof ps);
@@ -109,9 +110,16 @@ static void remote_frames(double *per_frame, uint64_t *hash) {
     for (unsigned f = 0; f < FRAMES; f++) {
         double now = 200000 + f * 16.0;
         for (unsigned p = 0; p < PEERS; p++)
-            if (f % 2 == 0) { // 30 Hz poses
+            if (!jitter && f % 2 == 0) { // 30 Hz poses
                 ps[p].pose.tick = 10 + f / 2; ps[p].pose_time_ms = (uint64_t)now;
                 ps[p].pose.pos[0] = 3.0f * f + p; ps[p].pose.rot[1] = (int16_t)(f * 50);
+            } else if (jitter && (f + p) % 7 != 3) { // newest tick whose late arrival time has passed
+                uint32_t tick = (uint32_t)(f / 2);
+                while (tick && (tick * 2 + (tick * 2654435761u >> 27) % 3) > f) tick--;
+                if (10 + tick != ps[p].pose.tick) {
+                    ps[p].pose.tick = 10 + tick; ps[p].pose_time_ms = (uint64_t)now;
+                    ps[p].pose.pos[0] = 3.0f * tick + p; ps[p].pose.rot[1] = (int16_t)(tick * 100);
+                }
             }
         SstRemote out[SST_MAX_PLAYERS];
         double t0 = now_s();
@@ -121,6 +129,9 @@ static void remote_frames(double *per_frame, uint64_t *hash) {
     }
     *per_frame = total / FRAMES; *hash = h;
 }
+
+static void remote_frames(double *per_frame, uint64_t *hash) { remote_frames_at(false, per_frame, hash); }
+static void remote_jitter_frames(double *per_frame, uint64_t *hash) { remote_frames_at(true, per_frame, hash); }
 
 // ---- prop playout (sst_props.c): 32 tracked keys looked up per frame
 static SstPropState props;
@@ -379,33 +390,113 @@ static void equivalence(void) {
     printf("frame_bench: hinted lookups equal the full scans: motion %u/%u, enemy health %u/%u, udp queue %u/%u operations\n",
            motion_same, motion_ops, enemy_same, enemy_ops, live_same, live_ops);
 }
+
+// ---- pending MOTION/ANIM coalescing (on_frame_locked): the index must pick the slot and make the
+// accept decision of the original first-match scan. The reference is that scan run on a snapshot.
+static SstEnemyMotion motion_snap[512];
+static SstEnemyAnim anim_snap[512];
+static bool pending_newer(uint32_t gen, uint32_t old_gen, uint32_t seq, uint32_t old_seq) {
+    return gen == old_gen ? (int32_t)(seq - old_seq) > 0 : (int32_t)(gen - old_gen) > 0;
+}
+static void pending_equivalence(void) {
+    static const SstScene areas[3] = {{.stage = "F100", .room = 1}, {.stage = "F100", .room = 2}, {.stage = "D100", .room = 2}};
+    memset(players, 0, sizeof players);
+    players[0] = (SstPlayer){.active = true, .id = 2, .presence_generation = 1};
+    players[1] = (SstPlayer){.active = true, .id = 3, .presence_generation = 1};
+    motion_n = anim_n = 0;
+    unsigned ops = 0, same = 0, accepted = 0, replaced = 0, refused = 0, full = 0, drains = 0;
+    for (unsigned step = 0; step < 60000; step++) {
+        unsigned op = rnd() % 1000;
+        if (op < 2) { motion_n = 0; drains++; continue; } // the game drained the queue
+        if (op < 4) { anim_n = 0; drains++; continue; }
+        if (op < 10) { players[rnd() % 2].presence_generation++; continue; } // a peer rejoined
+        bool anim = op >= 600;
+        unsigned i = rnd() % 300;
+        uint16_t from = (uint16_t)(rnd() % 50 ? 2 + rnd() % 2 : 9); // 9: not a known player
+        const SstScene *area = &areas[rnd() % 3];
+        uint32_t seq = rnd() % 64;
+        SstPlayer *source = player(from, false);
+        uint32_t gen = source ? source->presence_generation : 0;
+        uint64_t key = actor_key(i);
+        int n0 = anim ? anim_n : motion_n, slot = n0;
+        if (anim) memcpy(anim_snap, in_anim, (size_t)n0 * sizeof *in_anim);
+        else memcpy(motion_snap, in_motion, (size_t)n0 * sizeof *in_motion);
+        for (int k = 0; k < n0; k++) {
+            const SstScene *sc = anim ? &anim_snap[k].scene : &motion_snap[k].scene;
+            uint16_t f = anim ? anim_snap[k].from : motion_snap[k].from;
+            uint64_t ky = anim ? anim_snap[k].key : motion_snap[k].key;
+            if (f == from && ky == key && sst_world_same_area(sc, area)) { slot = k; break; }
+        }
+        bool accept = slot < 512 && (slot == n0 || (anim ?
+            pending_newer(gen, anim_snap[slot].presence_generation, seq, anim_snap[slot].sequence) :
+            pending_newer(gen, motion_snap[slot].presence_generation, seq, motion_snap[slot].sequence)));
+        Buf b = {0}; put16(&b, from);
+        if (anim) {
+            SstEnemyAnim a = {.scene = *area, .key = key, .sequence = seq, .profile = actor_profile(i), .state = 0x51,
+                              .clip = 0x1000, .state_serial = 1, .clip_serial = 2, .frame = (float)(rnd() % 60), .length = 60, .speed = 30};
+            b.n += sst_anim_encode(&a, b.b + b.n, sizeof b.b - b.n);
+            on_frame_locked(T_ANIM, b.b, b.n);
+        } else {
+            putstr(&b, area->stage); put8(&b, area->room); put8(&b, area->layer);
+            put32(&b, (uint32_t)key); put32(&b, (uint32_t)(key >> 32)); put32(&b, seq); put16(&b, actor_profile(i));
+            for (int k = 0; k < 3; k++) putf(&b, (float)(rnd() % 1000));
+            for (int k = 0; k < 3; k++) put16(&b, (uint16_t)rnd());
+            for (int k = 0; k < 3; k++) putf(&b, 0.5f);
+            on_frame_locked(T_MOTION, b.b, b.n);
+        }
+        int n1 = anim ? anim_n : motion_n;
+        bool ok = n1 == n0 + (accept && slot == n0);
+        for (int k = 0; k < n0 && ok; k++)
+            if (!(accept && k == slot))
+                ok = anim ? !memcmp(&in_anim[k], &anim_snap[k], sizeof *in_anim) : !memcmp(&in_motion[k], &motion_snap[k], sizeof *in_motion);
+        if (ok && accept) {
+            const SstScene *sc = anim ? &in_anim[slot].scene : &in_motion[slot].scene;
+            ok = (anim ? in_anim[slot].sequence == seq && in_anim[slot].from == from && in_anim[slot].key == key &&
+                         in_anim[slot].presence_generation == gen
+                       : in_motion[slot].sequence == seq && in_motion[slot].from == from && in_motion[slot].key == key &&
+                         in_motion[slot].presence_generation == gen) && sst_world_same_area(sc, area);
+        }
+        ops++; same += ok;
+        accepted += accept && slot == n0; replaced += accept && slot < n0; refused += !accept && slot < 512; full += slot == 512;
+    }
+    motion_n = anim_n = 0;
+    memset(players, 0, sizeof players);
+    CHECK(same == ops);
+    CHECK(accepted > 1000 && replaced > 1000 && refused > 1000 && full > 100 && drains > 50);
+    printf("frame_bench: pending MOTION/ANIM index equals the scan: %u/%u frames (%u new, %u replaced, %u stale, %u queue full)\n",
+           same, ops, accepted, replaced, refused, full);
+}
 #endif
 
 int main(int argc, char **argv) {
     unsigned repeat = argc > 1 ? (unsigned)atoi(argv[1]) : 1;
     if (!repeat) repeat = 1;
-    double best[9];
-    uint64_t hashes[7] = {0};
-    for (unsigned i = 0; i < 9; i++) best[i] = 1e30;
+    double best[10];
+    uint64_t hashes[8] = {0};
+    for (unsigned i = 0; i < 10; i++) best[i] = 1e30;
 #ifdef SST_FRAME_BENCH_EQUIVALENCE
     equivalence();
+    pending_equivalence();
 #endif
     for (unsigned r = 0; r < repeat; r++) {
-        double v[9]; uint64_t hs[7];
+        double v[10]; uint64_t hs[8];
         motion_frames(&v[0], &hs[0]);
         enemies_frames(&v[1], &hs[1]);
         remote_frames(&v[2], &hs[2]);
         prop_frames(&v[3], &hs[3]);
         notice_frames(&v[4], &hs[4]);
         net_lock(&v[5], &v[6], &v[7], &v[8], &hs[5]);
+        remote_jitter_frames(&v[9], &hs[6]);
         for (unsigned i = 0; i < 5; i++) v[i] *= 1e6;
-        for (unsigned i = 0; i < 9; i++) if (v[i] < best[i]) best[i] = v[i];
-        for (unsigned i = 0; i < 6; i++) { if (r && hashes[i] != hs[i]) { failures++; fprintf(stderr, "FAIL hash %u differs between repeats\n", i); } checks++; hashes[i] = hs[i]; }
+        v[9] *= 1e6;
+        for (unsigned i = 0; i < 10; i++) if (v[i] < best[i]) best[i] = v[i];
+        for (unsigned i = 0; i < 7; i++) { if (r && hashes[i] != hs[i]) { failures++; fprintf(stderr, "FAIL hash %u differs between repeats\n", i); } checks++; hashes[i] = hs[i]; }
     }
     printf("frame_bench: per game frame, %u actors, %u peers (best of %u):\n", ACTORS, PEERS, repeat);
     printf("frame_bench:   enemy motion follower (observe+receive+sample+reconcile) %8.2f us  hash %016llx\n", best[0], (unsigned long long)hashes[0]);
     printf("frame_bench:   enemy health observe_live                               %8.2f us  hash %016llx\n", best[1], (unsigned long long)hashes[1]);
     printf("frame_bench:   remote player sample                                    %8.2f us  hash %016llx\n", best[2], (unsigned long long)hashes[2]);
+    printf("frame_bench:   remote player sample, jittered arrivals                 %8.2f us  hash %016llx\n", best[9], (unsigned long long)hashes[6]);
     printf("frame_bench:   prop playout lookups (%u keys)                           %8.2f us  hash %016llx\n", SST_PROPS, best[3], (unsigned long long)hashes[3]);
     printf("frame_bench:   notice state machine                                    %8.2f us  hash %016llx\n", best[4], (unsigned long long)hashes[4]);
     printf("frame_bench: network lock, hash %016llx:\n", (unsigned long long)hashes[5]);

@@ -14,6 +14,7 @@
 #include <errno.h>
 #include <stdatomic.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -84,6 +85,53 @@ static SstEnemyMotion in_motion[512];
 static int motion_n;
 static SstEnemyAnim in_anim[512];
 static int anim_n;
+// Pending MOTION/ANIM coalescing index: (from, key) bucket -> queue index + 1, area checked on use.
+// A queue only grows by appending an identity no entry matches, and every reset sets its count to 0,
+// so the index re-syncs itself whenever its count differs. Entries are unique per (from, key, area),
+// which makes a lookup the same slot the old first-match scan found, and a miss authoritative.
+#define PENDING_INDEX 1024u // two buckets per queue entry: never full
+typedef struct { uint16_t at[PENDING_INDEX]; int n; } PendingIndex;
+static PendingIndex motion_index, anim_index;
+_Static_assert(sizeof(((SstEnemyMotion *)0)->from) == 2 && sizeof(((SstEnemyMotion *)0)->key) == 8, "MOTION identity");
+_Static_assert(sizeof(((SstEnemyAnim *)0)->from) == 2 && sizeof(((SstEnemyAnim *)0)->key) == 8, "ANIM identity");
+typedef struct { const void *items; size_t size, from, key, scene; } PendingQueue;
+#define PENDING_QUEUE(arr, T) ((PendingQueue){arr, sizeof(T), offsetof(T, from), offsetof(T, key), offsetof(T, scene)})
+static unsigned pending_bucket(uint16_t from, uint64_t key) {
+    return (unsigned)(((key ^ (uint64_t)from << 48) * 0x9e3779b97f4a7c15ull) >> 54) & (PENDING_INDEX - 1);
+}
+static bool pending_is(const PendingQueue *q, int i, uint16_t from, uint64_t key, const SstScene *scene) {
+    const uint8_t *e = (const uint8_t *)q->items + (size_t)i * q->size;
+    uint16_t f; uint64_t k;
+    memcpy(&f, e + q->from, sizeof f); memcpy(&k, e + q->key, sizeof k);
+    return f == from && k == key && sst_world_same_area((const SstScene *)(const void *)(e + q->scene), scene);
+}
+static int pending_probe(const PendingIndex *ix, const PendingQueue *q, uint16_t from, uint64_t key,
+                         const SstScene *scene, unsigned *empty) {
+    for (unsigned b = pending_bucket(from, key);; b = (b + 1) & (PENDING_INDEX - 1)) {
+        unsigned h = ix->at[b];
+        if (!h) { if (empty) *empty = b; return -1; }
+        if (pending_is(q, (int)h - 1, from, key, scene)) return (int)h - 1;
+    }
+}
+static void pending_add(PendingIndex *ix, const PendingQueue *q, int i) {
+    const uint8_t *e = (const uint8_t *)q->items + (size_t)i * q->size;
+    uint16_t f; uint64_t k; unsigned empty = 0;
+    memcpy(&f, e + q->from, sizeof f); memcpy(&k, e + q->key, sizeof k);
+    // Keep the first of any duplicates (only a test can write those), as the scan did.
+    if (pending_probe(ix, q, f, k, (const SstScene *)(const void *)(e + q->scene), &empty) < 0)
+        ix->at[empty] = (uint16_t)(i + 1);
+}
+// Queue index of the entry for (from, key, area), or count when there is none.
+static int pending_find(PendingIndex *ix, const PendingQueue *q, int count, uint16_t from, uint64_t key,
+                        const SstScene *scene) {
+    if (ix->n > count) { memset(ix->at, 0, sizeof ix->at); ix->n = 0; }
+    for (; ix->n < count; ix->n++) pending_add(ix, q, ix->n);
+    int i = pending_probe(ix, q, from, key, scene, NULL);
+    return i < 0 ? count : i;
+}
+static void pending_appended(PendingIndex *ix, const PendingQueue *q, int count) {
+    for (; ix->n < count; ix->n++) pending_add(ix, q, ix->n);
+}
 #define PROP_QUEUE 128
 #define PROP_POSE_TICKS 45 // 1.5 s of the 30 Hz pose source; tolerate TCP/UDP reordering
 static SstProp in_props[PROP_QUEUE];
@@ -930,17 +978,15 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
         if (r.bad || r.o != n || !sst_motion_valid(&m)) break;
         motion_rx_n++;motion_rx_at=m.received_ms;sst_debug_enemy_motion(&m);
         note_motion_incumbent(m.from, &m.scene, m.received_ms);
-        int slot = motion_n;
-        for (int i = 0; i < motion_n; i++)
-            if (in_motion[i].from == m.from && in_motion[i].key == m.key &&
-                sst_world_same_area(&in_motion[i].scene, &m.scene)) { slot = i; break; }
+        PendingQueue q = PENDING_QUEUE(in_motion, SstEnemyMotion);
+        int slot = pending_find(&motion_index, &q, motion_n, m.from, m.key, &m.scene);
         // JOIN can retain the sender ID while restarting its sequence. A fresh
         // incarnation replaces its pending old stream even with a lower sequence.
         if (slot < 512 && (slot == motion_n ||
             (m.presence_generation == in_motion[slot].presence_generation ?
                 (int32_t)(m.sequence - in_motion[slot].sequence) > 0 :
                 (int32_t)(m.presence_generation - in_motion[slot].presence_generation) > 0))) {
-            in_motion[slot] = m; if (slot == motion_n) motion_n++;
+            in_motion[slot] = m; if (slot == motion_n) pending_appended(&motion_index, &q, ++motion_n);
         }
         break;
     }
@@ -952,17 +998,15 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
         SstPlayer *source = player(a.from, false);
         a.presence_generation = source ? source->presence_generation : 0;
         a.received_ms = sst_now_ms();
-        int slot = anim_n;
-        for (int i = 0; i < anim_n; i++)
-            if (in_anim[i].from == a.from && in_anim[i].key == a.key &&
-                sst_world_same_area(&in_anim[i].scene, &a.scene)) { slot = i; break; }
+        PendingQueue q = PENDING_QUEUE(in_anim, SstEnemyAnim);
+        int slot = pending_find(&anim_index, &q, anim_n, a.from, a.key, &a.scene);
         // Coalesce like MOTION. Only the newest pending sample matters: it carries the newest
         // state/clip and their serials, so a superseded change is never replayed late.
         if (slot < 512 && (slot == anim_n ||
             (a.presence_generation == in_anim[slot].presence_generation ?
                 (int32_t)(a.sequence - in_anim[slot].sequence) > 0 :
                 (int32_t)(a.presence_generation - in_anim[slot].presence_generation) > 0))) {
-            in_anim[slot] = a; if (slot == anim_n) anim_n++;
+            in_anim[slot] = a; if (slot == anim_n) pending_appended(&anim_index, &q, ++anim_n);
         }
         break;
     }
