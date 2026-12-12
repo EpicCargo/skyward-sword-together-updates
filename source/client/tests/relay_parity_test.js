@@ -621,6 +621,29 @@ const scenarios = [
     assert.deepStrictEqual(names.map(b => b.length), [63, 60, 60]);
     assert.ok(names[0].toString('utf8').endsWith('\u00e9') && !names.some(b => b.toString('utf8').includes('\ufffd')));
   } },
+  { name: 'PICKUP live commit races a joiner\'s barrier PING: the same receipt follows its PONG as a snapshot', compare: new Set([PICKUP]), async run(s) {
+    // A commit queued to J before the backend processed J's [PING, SCENE] is ignored by J's client
+    // (sst_net.c scene_barrier). The backend handles PING then SCENE in stream order, so the SCENE's
+    // area replay re-sends that receipt (same epoch, key, collector) after the PONG: J loses nothing.
+    await s.join('A', 'J');
+    await s.place('A', 'F001r', 1, 1, 5); await s.place('J', 'F001r', 2, 1);
+    for (const n of ['A', 'J']) await s.pose(n);
+    await s.send('A', PICKUP, pickup());                                   // live to J, still in room 2
+    const j = s.peer('J'), barrier = Buffer.from([1, 0, 0, 0xb0]);
+    const pong = until(j, f => f.type === PONG && f.body.equals(barrier));
+    j.sock.write(Buffer.concat([frame(PING, barrier), frame(SCENE, scene('F001r', 1, 1))]));
+    await pong; await s.sync();
+    const at = j.frames.findIndex(f => f.type === PONG && f.body.equals(barrier));
+    const receipts = j.frames.map((f, i) => ({ f, i })).filter(x => x.f.type === PICKUP);
+    assert.strictEqual(receipts.length, 2, 'J: one live commit, one replayed snapshot');
+    const [live, snap] = receipts;
+    assert.ok(live.f.body[0] === 1 && live.i < at, 'live commit precedes the barrier PONG');
+    assert.ok(snap.f.body[0] === 2 && snap.i > at, 'snapshot follows the barrier PONG');
+    assert.ok(live.f.body.subarray(1).equals(snap.f.body.subarray(1)), 'same receipt: epoch, key, collector');
+  }, check(t) {
+    const lines = (l, kind) => l.filter(x => x.startsWith(`33 0${kind}`));
+    assert.strictEqual(lines(t.J, 1).length, 1); assert.strictEqual(lines(t.J, 2).length, 1);
+  } },
   { name: 'PICKUP prune ignores a teammate whose stage is valid for SCENE but not for pickups', compare: new Set([PICKUP]), async run(s) {
     // B's "F-00" is a legal SCENE stage but occupies no pickup area. Counting it made every prune a
     // no-op, so A's 17th area found all 16 area slots taken and its claim was refused.

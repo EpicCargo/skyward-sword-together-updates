@@ -974,7 +974,9 @@ area the player left stops the same way once the player has been away for that l
 quicker return still sends it. A client queues a PING right before each SCENE (including the
 one it re-sends after a handshake) and ignores receipts for the area it entered until that PONG: they were sent before the host saw the entry and
 may name an incarnation that ended meanwhile; the host replays the current receipts as snapshots
-right after the SCENE. The collector's native pickup is never held for the claim.
+right after the SCENE. A live commit ignored this way loses nothing: receipts never grant a
+receiver inventory, and the host handles PING before SCENE, so a receipt of a still-live
+incarnation always returns as a snapshot after the PONG (relay_parity_test, pickup_net_test). The collector's native pickup is never held for the claim.
 Snapshots remove consumed placed pickups without replaying rewards. Matched
 permanent pickups mark the receiver's actual scene receipt and native deletion
 unregisters interaction. Story progression/equipment adapters remain separate.
