@@ -1,0 +1,170 @@
+// Host controls on the embedded host: list, remove (kick) and lock. Removal and lock are plain
+// ERROR frames (protocol unchanged); the client must treat both as final, unlike "Session full".
+// Loopback only.
+#include "sst_test.h"
+#include "../src/sst_host.h"
+
+enum { T_WELCOME = 0x02, T_LEAVE = 0x04, T_ERROR = 0x05, T_PING = 0x06, T_PONG = 0x07, T_SCENE = 0x10 };
+
+static SstConfig config(uint16_t port) {
+    SstConfig c = {.port = port, .auto_reconnect = true, .use_udp = false};
+    snprintf(c.host, sizeof c.host, "127.0.0.1");
+    snprintf(c.name, sizeof c.name, "victim");
+    snprintf(c.room, sizeof c.room, "room");
+    return c;
+}
+static uint16_t join(RawPeer *p, uint16_t port, const char *name, uint8_t session) {
+    if (!raw_connect(p, port) || !raw_hello(p, SST_PROTO, name, "room", "", session)) return 0;
+    uint8_t body[64]; size_t n = 0;
+    if (raw_expect(p, T_WELCOME, body, sizeof body, &n, 2000) != T_WELCOME || n < 2) return 0;
+    return (uint16_t)(body[0] | body[1] << 8);
+}
+// Joins and expects ERROR as the first answer; copies its text.
+static bool refused(uint16_t port, uint8_t session, char *text, size_t cap) {
+    RawPeer p; uint8_t body[128] = {0}; size_t n = 0;
+    bool ok = raw_connect(&p, port) && raw_hello(&p, SST_PROTO, "late", "room", "", session) &&
+              raw_read(&p, body, sizeof body, &n, 2000) == T_ERROR && n >= 1 && body[0] + 1u == n;
+    if (ok) snprintf(text, cap, "%.*s", body[0], (const char *)body + 1);
+    raw_close(&p);
+    return ok;
+}
+static size_t roster(SstHostPlayer *out) { return sst_host_players(out, 8); }
+static const SstHostPlayer *listed(const SstHostPlayer *r, size_t n, uint16_t id) {
+    for (size_t i = 0; i < n; i++) if (r[i].id == id) return &r[i];
+    return NULL;
+}
+static bool sees_leave(RawPeer *p, uint16_t id) {
+    uint8_t body[64]; size_t n = 0;
+    for (;;) {
+        if (raw_expect(p, T_LEAVE, body, sizeof body, &n, 2000) != T_LEAVE) return false;
+        if (n == 2 && (body[0] | body[1] << 8) == id) return true;
+    }
+}
+static bool pong(RawPeer *p) {
+    uint8_t b[4] = {1, 2, 3, 4}, body[8]; size_t n = 0;
+    return raw_send(p, T_PING, b, 4) && raw_expect(p, T_PONG, body, sizeof body, &n, 2000) == T_PONG &&
+           n == 4 && !memcmp(body, b, 4);
+}
+static void scene(RawPeer *p, const char *stage, uint8_t room) {
+    uint8_t b[32]; size_t n = put_str(b, stage);
+    b[n++] = room; b[n++] = 0; b[n++] = 0;
+    raw_send(p, T_SCENE, b, n);
+}
+
+static void kick_is_final_and_spares_others(void) {
+    char why[160];
+    CHECK(sst_host_start(0, "room", why, sizeof why));
+    uint16_t port = sst_host_port();
+    SstHostPlayer r[8]; size_t n;
+    CHECK(sst_host_players(r, 8) == 0);
+    SstConfig c = config(port);
+    sst_net_start(&c);
+    CHECK(WAIT_UNTIL(sst_net_status(NULL, 0) == SST_ONLINE, 3000));
+    uint16_t victim = sst_net_my_id();
+    RawPeer a, b;
+    uint16_t ida = join(&a, port, "alpha", 1), idb = join(&b, port, "bravo", 2);
+    CHECK(ida && idb && victim);
+    scene(&a, "F000", 3);
+    CHECK(WAIT_UNTIL((n = roster(r)) == 3 && listed(r, n, ida) && listed(r, n, ida)->stage[0], 2000));
+    const SstHostPlayer *pa = listed(r, n, ida);
+    CHECK(pa && !strcmp(pa->name, "alpha") && !strcmp(pa->stage, "F000") && pa->room == 3);
+    CHECK(listed(r, n, victim) && !strcmp(listed(r, n, victim)->name, "victim"));
+    sleep_ms(30);
+    n = roster(r);
+    CHECK(listed(r, n, victim) && listed(r, n, victim)->connected_ms >= 30 && listed(r, n, victim)->connected_ms < 10000);
+    CHECK(!sst_host_kick(0, NULL) && !sst_host_kick(4242, NULL));
+
+    SstNetDiag before = sst_net_diag();
+    CHECK(sst_host_kick(victim, "afk"));
+    char text[160] = "";
+    CHECK(WAIT_UNTIL(sst_net_status(text, sizeof text) == SST_FAILED, 3000));
+    CHECK(!strcmp(text, "Removed by the host: afk"));
+    SstNetDiag d = sst_net_diag();
+    CHECK(d.failure == SST_FAIL_REJECTED && !d.session_full);
+    CHECK(strstr(sst_net_diag_hint(&d), "removed you") != NULL);
+    CHECK(sees_leave(&a, victim) && sees_leave(&b, victim));
+    sleep_ms(2600); // past the 1 s first retry: a retryable rejection would have reconnected
+    d = sst_net_diag();
+    fprintf(stderr, "  attempts %u -> %u, handshakes %u -> %u\n", before.attempts, d.attempts, before.handshakes, d.handshakes);
+    CHECK(d.status == SST_FAILED && d.attempts == before.attempts && d.handshakes == before.handshakes);
+    n = roster(r);
+    CHECK(n == 2 && !listed(r, n, victim) && listed(r, n, ida) && listed(r, n, idb));
+    CHECK(pong(&a) && pong(&b));
+    sst_net_stop();
+
+    // A removed session is refused for a while with the same final text, even if it rejoins.
+    CHECK(sst_host_kick(idb, NULL));
+    CHECK(sees_leave(&a, idb));
+    raw_close(&b);
+    CHECK(refused(port, 2, text, sizeof text) && !strcmp(text, "Removed by the host"));
+    CHECK(pong(&a));
+    n = roster(r);
+    CHECK(n == 1 && listed(r, n, ida));
+    raw_close(&a);
+    sst_host_stop();
+    CHECK(sst_host_players(r, 8) == 0 && !sst_host_kick(ida, NULL));
+}
+
+static void lock_refuses_new_joins_and_unlock_admits(void) {
+    char why[160], text[160] = "";
+    CHECK(sst_host_start(0, "room", why, sizeof why));
+    uint16_t port = sst_host_port();
+    RawPeer a, b;
+    uint16_t ida = join(&a, port, "alpha", 1), idb = join(&b, port, "bravo", 2);
+    CHECK(ida && idb);
+    SstHostPlayer r[8]; size_t n;
+    CHECK(WAIT_UNTIL(roster(r) == 2, 2000));
+    CHECK(!sst_host_locked());
+    sst_host_lock(true);
+    CHECK(sst_host_locked());
+    sleep_ms(50); // applied by the host thread within one poll
+    CHECK(refused(port, 3, text, sizeof text) && !strcmp(text, "Session locked by the host"));
+    CHECK(pong(&a) && pong(&b));
+
+    // A player who was in the session may reconnect (a dropped link keeps its slot and ID).
+    raw_close(&a);
+    CHECK(sees_leave(&b, ida));
+    RawPeer a2; CHECK(join(&a2, port, "alpha", 1) == ida);
+
+    // A real client against a locked host: final, no reconnect loop.
+    SstConfig c = config(port);
+    sst_net_start(&c);
+    CHECK(WAIT_UNTIL(sst_net_status(text, sizeof text) == SST_FAILED, 3000));
+    CHECK(!strcmp(text, "Session locked by the host"));
+    SstNetDiag d = sst_net_diag();
+    CHECK(d.failure == SST_FAIL_REJECTED && !d.session_full);
+    CHECK(strstr(sst_net_diag_hint(&d), "locked") != NULL);
+    unsigned attempts = d.attempts;
+    sleep_ms(2600);
+    d = sst_net_diag();
+    CHECK(d.status == SST_FAILED && d.attempts == attempts && !d.handshakes);
+    sst_net_stop();
+
+    // Removing a player while locked also withdraws its right to return.
+    CHECK(sst_host_kick(idb, NULL));
+    CHECK(sees_leave(&a2, idb));
+    raw_close(&b);
+
+    sst_host_lock(false);
+    CHECK(!sst_host_locked());
+    sleep_ms(50);
+    RawPeer e; uint16_t ide = join(&e, port, "echo", 5);
+    CHECK(ide && ide != ida);
+    CHECK(refused(port, 2, text, sizeof text) && !strcmp(text, "Removed by the host")); // hold outlives the lock
+    sst_net_start(&c);
+    CHECK(WAIT_UNTIL(sst_net_status(NULL, 0) == SST_ONLINE, 3000));
+    CHECK(WAIT_UNTIL((n = roster(r)) == 3 && listed(r, n, ida) && listed(r, n, ide) && listed(r, n, sst_net_my_id()), 2000));
+    CHECK(pong(&a2) && pong(&e));
+    sst_net_stop();
+    raw_close(&a2); raw_close(&e);
+    sst_host_stop();
+    CHECK(!sst_host_locked());
+}
+
+int main(void) {
+    setvbuf(stderr, NULL, _IONBF, 0);
+    setenv("SST_HOST_BIND", "127.0.0.1", 1);
+    RUN(kick_is_final_and_spares_others);
+    RUN(lock_refuses_new_joins_and_unlock_admits);
+    TEST_EXIT();
+}

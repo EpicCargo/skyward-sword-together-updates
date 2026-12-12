@@ -307,6 +307,7 @@ test: $(B)/prop_roster_test $(B)/origin_test $(B)/geometry_only_test $(B)/phase_
 	./$(B)/netdiag_test
 	./$(B)/rejoin_test
 	./$(B)/host_id_wrap_test
+	./$(B)/host_controls_test
 	./$(B)/host_slow_reader_test
 	./$(B)/skel_host_test
 	./$(B)/fuzz_net_test
@@ -467,6 +468,12 @@ test: $(B)/host_id_wrap_test
 
 $(B)/host_id_wrap_test: tests/host_id_wrap_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -DSST_HOST_TEST_HOOKS -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ tests/host_id_wrap_test.c $(LIB) $(LDLIBS)
+
+# Host controls: list, remove (final for the client) and lock new joins.
+test: $(B)/host_controls_test
+
+$(B)/host_controls_test: tests/host_controls_test.c $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ tests/host_controls_test.c $(LIB) $(LDLIBS)
 
 # A maximal WORLD_REQUEST replay is paced by the host send queue; starved POSE spills are rate limited.
 test: $(B)/host_catchup_test
