@@ -153,8 +153,8 @@ $(B)/drawn_context_test: tests/drawn_context_test.c $(LIB) $(HDR) | $(B)
 $(B)/dev_tools_test: tests/dev_tools_test.c src/sst_dev_tools.c src/sst_destinations.c $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/dev_tools_test.c src/sst_dev_tools.c src/sst_destinations.c $(LDLIBS)
 
-$(B)/teleport_test: tests/teleport_test.c src/sst_teleport.c $(HDR) | $(B)
-	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/teleport_test.c src/sst_teleport.c $(LDLIBS)
+$(B)/teleport_test: tests/teleport_test.c src/sst_teleport.c src/sst_destinations.c $(HDR) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/teleport_test.c src/sst_teleport.c src/sst_destinations.c $(LDLIBS)
 
 $(B)/destinations_test: tests/destinations_test.c src/sst_destinations.c $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/destinations_test.c src/sst_destinations.c $(LDLIBS)

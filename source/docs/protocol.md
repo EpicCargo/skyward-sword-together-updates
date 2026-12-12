@@ -1107,6 +1107,19 @@ backs up/applies a host save or grants rewards. Normal background story sharing
 still follows the user's multiplayer settings. Peer departure/rejoin, changed
 areas/connections, invalid/dead/stale poses and timeouts cancel the request.
 
+Unsafe teleports refuse with a notice instead of loading (engine patch 0117):
+- Boss rooms are per player. A teammate in a catalogue boss room is never
+  loaded toward. A teammate in a miniboss fight (published boss bit) is refused.
+- A teammate in a cutscene, menu, flight or other busy action is waited for
+  before any load. If they stay busy, the request ends with "Player stayed busy".
+- The local player cannot teleport while defeated, carrying an object, or in
+  their own boss fight.
+- If the game loads a different layer or area (story progress, area not open in
+  this save), the request ends after 0.5 s instead of the 45 s load timeout.
+  The client cannot tell in advance whether a dungeon is open in the local save;
+  the game decides, and this check catches the result.
+- A teammate who moved after the click reads "Player changed areas".
+
 Moon jump (holdL+A) and noclip (left stick, Aup/Bdown, Rboost/right-stick camera)
 are temporary local controls, off by default and absent from saved settings.
 They reset on teleport/loading/death or unavailable control. Native writes run
