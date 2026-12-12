@@ -95,6 +95,8 @@ void sst_net_stop(void);
 SstStatus sst_net_status(char *why, int why_size);  // why: last error text (may be empty)
 uint16_t sst_net_my_id(void);
 uint32_t sst_net_generation(void); // changes after every successful handshake, including reconnects
+// Identity of the configured session (host, port, room, team): stable across reconnects to it.
+void sst_net_session_key(char *out, size_t cap);
 typedef struct {
     bool online, has_rtt;
     unsigned rtt_ms;

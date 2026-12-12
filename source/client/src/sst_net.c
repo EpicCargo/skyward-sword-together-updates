@@ -1372,6 +1372,12 @@ uint16_t sst_net_my_id(void) {
     return id;
 }
 uint32_t sst_net_generation(void) { return atomic_load(&generation); }
+void sst_net_session_key(char *out, size_t cap) {
+    if (!out || !cap) return;
+    pthread_mutex_lock(&mu);
+    snprintf(out, cap, "%s:%u/%s/%s", cfg.host, (unsigned)cfg.port, cfg.room, cfg.team);
+    pthread_mutex_unlock(&mu);
+}
 SstConnectionStats sst_net_stats(void) {
     pthread_mutex_lock(&mu);
     SstConnectionStats s = {0};

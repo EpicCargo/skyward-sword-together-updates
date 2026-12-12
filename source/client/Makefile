@@ -184,6 +184,11 @@ $(B)/chest_test: tests/chest_test.c $(LIB) $(HDR) | $(B)
 $(B)/chest_rewards_test: tests/chest_rewards_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/chest_rewards_test.c $(LIB) $(LDLIBS)
 test: $(B)/chest_rewards_test
+# Engine world-bridge audit replicas (runtime/hle/sst_world.c): session-switch cache reset and
+# stale enemy actor / defeat FlagSpace writes, old and proposed logic side by side.
+$(B)/bridge_audit_test: tests/bridge_audit_test.c $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/bridge_audit_test.c $(LIB) $(LDLIBS)
+test: $(B)/bridge_audit_test
 
 $(B)/diagnostics_test: tests/diagnostics_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/diagnostics_test.c $(LIB) $(LDLIBS)
@@ -303,6 +308,7 @@ test: $(B)/prop_roster_test $(B)/origin_test $(B)/geometry_only_test $(B)/phase_
 	./$(B)/motion_test
 	./$(B)/chest_test
 	./$(B)/chest_rewards_test
+	./$(B)/bridge_audit_test
 	./$(B)/diagnostics_test
 	./$(B)/netdiag_test
 	./$(B)/rejoin_test
