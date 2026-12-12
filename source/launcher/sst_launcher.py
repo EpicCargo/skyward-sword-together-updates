@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """SST Update & Play. Standard library only; game/save data never enters managed updates."""
 from __future__ import annotations
-import argparse, ast, contextlib, ctypes, errno, hashlib, hmac, http.client, http.server, io, json, os, platform, re, secrets, shutil
+import argparse, ast, contextlib, ctypes, errno, hashlib, hmac, http.client, http.server, io, ipaddress, json, os, platform, re, secrets, shutil
 import socket, ssl, stat, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, webbrowser, zipfile
 from pathlib import Path, PurePosixPath
 
@@ -46,6 +46,28 @@ def direct_address(value):
     if not host or not DIRECT_HOST.fullmatch(host):raise UpdateError('Enter the host address, such as 203.0.113.5:7623.')
     if port and not (port.isascii() and port.isdigit() and 1<=int(port)<=65535):raise UpdateError('The port must be a number from 1 to 65535.')
     return f'{host}:{int(port) if port else 7623}'
+
+def direct_address_note(address):
+    """A plain warning when a normalized HOST:PORT cannot work across the internet as typed, or ''.
+    Pure: no lookups. Hostnames and public IPv4 addresses get no note. Mirrors relay.js addressScope."""
+    host=address.rpartition(':')[0].strip('[]').partition('%')[0]
+    try:ip=ipaddress.ip_address(host)
+    except ValueError:return ''
+    if ip.version==6 and ip.ipv4_mapped:ip=ip.ipv4_mapped
+    if ip.version==6:
+        return ('The in-game host listens on IPv4 only, so an IPv6 address cannot reach it. Use the host\'s public IPv4 '
+                'address, a VPN IPv4 address, or a launcher room code.')
+    if ip.is_loopback:return 'This address is this PC itself. Friends cannot use it; give them your public or VPN address.'
+    if ip.is_link_local:return 'A 169.254 address means that PC got no address from its router. It cannot be reached from the internet.'
+    if ip in ipaddress.ip_network('100.64.0.0/10'):
+        return ('100.64-100.127 addresses are VPN addresses (such as Tailscale) or carrier-grade NAT. A VPN address works '
+                'only while both PCs are on the same VPN. A router WAN address in this range cannot be reached from the '
+                'internet: use a launcher room code.')
+    # Only the RFC 1918 home ranges: ipaddress.is_private also covers documentation ranges such as 203.0.113.0/24.
+    if any(ip in ipaddress.ip_network(n) for n in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16')):
+        return ('This is a home network (LAN) address. It works only from the same home network or VPN. Over the '
+                'internet, use the host\'s public address or a launcher room code.')
+    return ''
 
 def direct_field(value, label):
     if not isinstance(value,str) or len(value.encode('utf-8'))>63 or any(ord(c)<32 or ord(c)==127 for c in value):
@@ -676,7 +698,7 @@ class Launcher:
             udp=next((line for line in lines if line.startswith('UDP ')),'')
             self.log_event('Connection test '+('passed' if ok else 'failed'))
             if ok:self.remember_session('direct',address)
-            return {'ok':ok,'address':address,'lines':lines,'hint':hint,'udp':udp,'timed_out':timed_out}
+            return {'ok':ok,'address':address,'lines':lines,'hint':hint,'udp':udp,'timed_out':timed_out,'note':direct_address_note(address)}
         finally:self._check_lock.release()
 
     def _channel(self, source):
@@ -1635,7 +1657,7 @@ else{go.textContent='Use again';go.addEventListener('click',()=>{$('direct-box')
 const f=document.createElement('button');f.textContent='Forget';f.setAttribute('aria-label','Forget '+e.label);f.addEventListener('click',async()=>{say('recent-error','');try{await api('recent',{action:'forget',id:e.id});recentShown='';refresh()}catch(x){say('recent-error',x.message)}});c.append(go,' ',f);tr.append(l,a,c);body.append(tr)}}
 $('recent-clear').addEventListener('click',async()=>{if(!confirm('Forget all recent sessions?'))return;say('recent-error','');try{await api('recent',{action:'clear'});recentShown='';refresh()}catch(e){say('recent-error',e.message)}});
 $('net-check').addEventListener('click',async()=>{const b=$('net-check'),out=$('net-check-result');b.disabled=true;out.className='muted';out.textContent='Testing the connection (up to 25 seconds)…';try{const r=await api('network-check',{address:$('direct-address').value.trim(),room:$('direct-room').value,team:$('direct-team').value});out.replaceChildren();out.className=r.ok?'':'error';const head=document.createElement('p');head.textContent=(r.ok?'Connection OK: ':'Could not connect: ')+r.address+'.';out.append(head);
-if(r.hint){const h=document.createElement('p');h.textContent='Tip: '+r.hint;out.append(h)}const more=document.createElement('details'),sum=document.createElement('summary'),pre=document.createElement('pre');sum.textContent='Test details';pre.className='check';pre.textContent=r.lines.join('\n');more.append(sum,pre);more.open=!r.ok;out.append(more);recentShown='';refresh()}catch(e){out.className='error';out.textContent=e.message}finally{b.disabled=false}});
+if(r.hint){const h=document.createElement('p');h.textContent='Tip: '+r.hint;out.append(h)}if(r.note){const n=document.createElement('p');n.textContent='Note: '+r.note;out.append(n)}const more=document.createElement('details'),sum=document.createElement('summary'),pre=document.createElement('pre');sum.textContent='Test details';pre.className='check';pre.textContent=r.lines.join('\n');more.append(sum,pre);more.open=!r.ok;out.append(more);recentShown='';refresh()}catch(e){out.className='error';out.textContent=e.message}finally{b.disabled=false}});
 const size=n=>n<1048576?(n/1024).toFixed(1)+' KB':(n/1048576).toFixed(2)+' MB';
 $('diagnostics').addEventListener('click',async()=>{const b=$('diagnostics'),out=$('diag-result');b.disabled=true;out.className='muted';out.textContent='Saving diagnostics…';try{const d=await api('diagnostics',{folder:$('diag-folder').value.trim()});out.className='';out.textContent='Saved '+d.path+' ('+size(d.size)+'). Attach this file to your bug report.'}catch(e){out.className='error';out.textContent=e.message}finally{b.disabled=false}});
 $('browse-diag').addEventListener('click',async()=>{const out=$('diag-result');try{const d=await api('browse',{});if(d.path)$('diag-folder').value=d.path}catch(e){out.className='error';out.textContent=e.message}});

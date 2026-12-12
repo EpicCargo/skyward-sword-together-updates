@@ -10,7 +10,7 @@ const dgram = require('dgram');
 const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
 const RELAY = path.join(__dirname, '../../server/relay.js');
-const { createRelay, selftest, PROTO, T, frame, strBuf } = require(RELAY);
+const { createRelay, selftest, PROTO, T, UDP, frame, strBuf, udpPack, addressScope, natVerdict, lanAddresses, addressAdvice } = require(RELAY);
 
 function join(port, name, room, team, session) {
   return new Promise((resolve, reject) => {
@@ -101,6 +101,70 @@ const quiet = () => { const lines = []; return { lines, out: l => lines.push(l) 
   assert.ok(log.some(l => l.includes('team "blue" differs from "red"')), log.join('\n'));
   for (const x of [h, g, t]) x.sock.destroy();
   relay.server.close();
+
+  // 7. Address scope: home router cases (LAN, CGNAT/VPN, public, IPv6) are told apart without lookups.
+  const scopes = { '8.8.8.8': 'public', '203.0.113.5': 'public', '192.168.1.50': 'private', '10.0.0.2': 'private',
+    '172.16.0.1': 'private', '172.32.0.1': 'public', '100.64.0.1': 'shared', '100.127.255.254': 'shared',
+    '100.128.0.1': 'public', '169.254.10.1': 'link-local', '127.0.0.1': 'loopback', '0.0.0.0': 'reserved',
+    '224.0.0.1': 'reserved', '2001:db8::1': 'ipv6-global', '[2a00:1450::1]': 'ipv6-global', 'fd12::1': 'ipv6-ula',
+    'fe80::1%eth0': 'ipv6-link-local', '::1': 'ipv6-loopback', '::ffff:192.168.0.9': 'private',
+    'example.com': 'invalid', '': 'invalid', '300.1.1.1': 'invalid' };
+  for (const [ip, want] of Object.entries(scopes)) assert.strictEqual(addressScope(ip), want, ip);
+
+  // 8. Router verdicts from the WAN address (router status page) and the public address (any IP site).
+  const verdict = (w, p) => natVerdict(w, p, 7623);
+  assert.strictEqual(verdict('100.72.3.4').verdict, 'cgnat');
+  assert.ok(verdict('100.72.3.4').text.includes('room code'));
+  assert.strictEqual(verdict('192.168.0.2').verdict, 'double-nat');
+  assert.strictEqual(verdict('203.0.113.5', '198.51.100.7').verdict, 'cgnat');
+  assert.strictEqual(verdict('203.0.113.5', ' 203.0.113.5 ').verdict, 'public');
+  assert.ok(verdict('203.0.113.5', '203.0.113.5').text.includes('Guests join 203.0.113.5:7623'));
+  assert.ok(verdict('203.0.113.5').text.includes('what is my IP'));
+  assert.strictEqual(verdict('2001:db8::1').verdict, 'ipv6');
+  assert.ok(verdict('2001:db8::1').text.includes('IPv4 only'));
+  assert.strictEqual(verdict('nope').verdict, 'invalid');
+  assert.strictEqual(verdict('127.0.0.1').verdict, 'invalid');
+  assert.strictEqual(verdict('203.0.113.5', '10.1.1.1').verdict, 'invalid');
+
+  // 9. This PC's own addresses: VPN range, several LANs, a directly public PC, IPv6-only public.
+  const ifs = (...list) => lanAddresses({ nic: list.map(([address, family]) => ({ address, family, internal: false })),
+    lo: [{ address: '127.0.0.1', family: 'IPv4', internal: true }] });
+  let adv = addressAdvice(ifs(['192.168.1.50', 'IPv4']), 7623);
+  assert.strictEqual(adv.length, 1, adv.join('\n'));
+  assert.ok(adv[0].includes('192.168.1.50 (nic, home network (LAN) address)'), adv[0]);
+  adv = addressAdvice(ifs(['192.168.1.50', 'IPv4'], ['172.20.0.1', 'IPv4'], ['100.101.2.3', 'IPv4']), 7623).join('\n');
+  assert.ok(adv.includes('several home network addresses') && adv.includes('Tailscale'), adv);
+  adv = addressAdvice(ifs(['203.0.113.9', 'IPv4']), 7623).join('\n');
+  assert.ok(adv.includes('no router to forward') && adv.includes('203.0.113.9:7623'), adv);
+  adv = addressAdvice(ifs(['192.168.1.50', 'IPv4'], ['2001:db8::5', 'IPv6'], ['fe80::5', 'IPv6']), 7623).join('\n');
+  assert.ok(adv.includes('listens on IPv4 only'), adv);
+  adv = addressAdvice(ifs(['169.254.1.1', 'IPv4']), 7623).join('\n');
+  assert.ok(adv.includes('DHCP failed') && adv.includes('no home network IPv4 address'), adv);
+
+  // 10. Selftest with --wan/--public prints a ROUTER verdict; nothing is fetched. CLI validates the IPs.
+  o = quiet();
+  r = await selftest({ port: 0, host: '127.0.0.1', out: o.out, wan: '100.80.0.1', interfaces: {} });
+  assert.strictEqual(r.nat, 'cgnat');
+  assert.ok(o.lines.some(l => l.startsWith('FAIL ROUTER: ') && l.includes('carrier-grade NAT')), o.lines.join('\n'));
+  assert.ok(o.lines.some(l => l === "This PC's IPv4 addresses: none found"), o.lines.join('\n'));
+  assert.ok(o.lines.at(-1).startsWith('RESULT: PASS'), o.lines.join('\n'));
+  o = quiet();
+  r = await selftest({ port: 0, host: '127.0.0.1', out: o.out, wan: '203.0.113.5', publicIp: '203.0.113.5' });
+  assert.ok(o.lines.some(l => l === `PASS ROUTER: The router's WAN address 203.0.113.5 is public and matches your public ` +
+    `address, so port forwarding can work. Guests join 203.0.113.5:${r.port}.`), o.lines.join('\n'));
+  const cliWan = spawnSync(process.execPath, [RELAY, '--selftest', '--wan', '192.168.0.2', '--public=203.0.113.5', '0'],
+    { env: { ...process.env, HOST: '127.0.0.1' }, encoding: 'utf8', timeout: 15000 });
+  assert.strictEqual(cliWan.status, 0, cliWan.stdout + cliWan.stderr);
+  assert.ok(cliWan.stdout.includes('FAIL ROUTER: ') && cliWan.stdout.includes('double NAT'), cliWan.stdout);
+  const badWan = spawnSync(process.execPath, [RELAY, '--selftest', '--wan', 'router.local'], { encoding: 'utf8', timeout: 5000 });
+  assert.strictEqual(badWan.status, 2);
+  assert.ok(badWan.stderr.includes('--wan needs an IP address'), badWan.stderr);
+
+  // 11. MTU safety: the largest movement datagram plus IPv6 (40) and UDP (8) headers fits the IPv4
+  // minimum reassembly size (576), so it never fragments, even inside a VPN tunnel; pack refuses more.
+  assert.ok(UDP.MAX + 40 + 8 <= 576, `UDP.MAX ${UDP.MAX}`);
+  assert.strictEqual(udpPack(Buffer.alloc(16), 1, 0, Buffer.alloc(UDP.MAX - UDP.HEADER)).length, UDP.MAX);
+  assert.strictEqual(udpPack(Buffer.alloc(16), 1, 0, Buffer.alloc(UDP.MAX - UDP.HEADER + 1)), null);
 
   console.log('relay_selftest_test: ok');
   process.exit(0);
