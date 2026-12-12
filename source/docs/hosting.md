@@ -44,8 +44,9 @@ Host, before inviting anyone:
    through the PC firewall. Or use a VPN such as Tailscale and give its address instead.
 4. Press **Host game**. A line about UDP being unavailable means another program holds UDP 7623;
    co-op still works over TCP.
-5. Your friend runs `sst-network-check.exe PUBLIC-IP:7623 "Room" "Team" --udp` (omit blank Room/Team)
-   while you host. `PASS` plus `UDP PASS` is ideal; `PASS` with `UDP unavailable` can still play.
+5. While you host, your friend enters `PUBLIC-IP:7623`, Room and Team under **Direct host** in the
+   launcher and clicks **Test connection** (or runs `sst-network-check.exe PUBLIC-IP:7623 "Room" "Team" --udp`,
+   omitting blank Room/Team). The button shows the checker's lines and hint and gives up after 25 s. `PASS` plus `UDP PASS` is ideal; `PASS` with `UDP unavailable` can still play.
    The self-check cannot see your router, public IP or carrier-grade NAT; this check can.
 
 What the guest sees (Multiplayer tab status, the hint under it, and in gameplay a short notice
@@ -114,6 +115,8 @@ remain unverified. See [Windows setup and internet testing](windows-testing.md) 
 Friends type it under **Join & Play**. Codes use letters and the digits 2-9, never 0, 1, I or O.
 Case, spaces and a dash are ignored. No router setup is needed. The host PC still runs the game's host.
 A room ends when the host leaves or 6 hours after it was created; then the host creates a new one.
+Joined codes appear under **Recent sessions** with their age for one-click **Join again**; the
+launcher keeps only the code and join time in its own settings (`launcher-config.json`).
 
 **Join & Play** checks the code with the room service before the game starts, so a bad code
 never launches the game:
