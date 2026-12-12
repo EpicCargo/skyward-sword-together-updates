@@ -2,11 +2,39 @@
   "date": "2026-12-12",
   "build": "bd32904 (staged runtime, one PC, two hidden clients, seed test-fixtures/sword-postintro)",
   "harness": "live-queue.py --story (build dir, not in git)",
-  "runs": ["20261212T145505", "20261212T151841"],
+  "runs": [
+    "20261212T145505",
+    "20261212T151841",
+    "20261212T152734"
+  ],
   "results": {
-    "story_transport": {"result": "pass", "detail": "all 30 shared live-check story IDs applied on the guest within ~5 s of the host storyflag"},
-    "story_local_never": {"result": "pass", "detail": "local IDs 292/294/296/368/688/511/399/581 and reserved-reward IDs 35/360/383/477/558/575 never applied on the guest; 840/846/1087 refused by the host (no boolean definition); canary 289 applied"},
-    "story_gate_22": {"result": "pass", "detail": "storyflag 22 on a host without the Stone of Trials did not reach the guest for 10 s; storyflag 209 then completed the trial (guest: '[sst-trial] granted flag=209 item=180'), after which 22 applied on the guest; canary 289 applied",
-      "note": "the first run (20261212T145505) set 209 before 22 and failed only because the harness expected 22 never to arrive; the trial reward legitimately gives every player item 180 + 209. Receiver-side hold is code-read only."}
+    "story_transport": {
+      "result": "pass",
+      "detail": "all 30 shared live-check story IDs applied on the guest within ~5 s of the host storyflag"
+    },
+    "story_local_never": {
+      "result": "pass",
+      "detail": "local IDs 292/294/296/368/688/511/399/581 and reserved-reward IDs 35/360/383/477/558/575 never applied on the guest; 840/846/1087 refused by the host (no boolean definition); canary 289 applied"
+    },
+    "story_gate_22": {
+      "result": "pass",
+      "detail": "storyflag 22 on a host without the Stone of Trials did not reach the guest for 10 s; storyflag 209 then completed the trial (guest: '[sst-trial] granted flag=209 item=180'), after which 22 applied on the guest; canary 289 applied",
+      "note": "the first run (20261212T145505) set 209 before 22 and failed only because the harness expected 22 never to arrive; the trial reward legitimately gives every player item 180 + 209. Receiver-side hold is code-read only."
+    }
+  },
+  "build_4bc078f": {
+    "build": "4bc078f (CI windows-runtime, swarm wave 3: engine 0109-0115), staged with ARTIFACT-SHA256 verified",
+    "results": {
+      "notices": "pass",
+      "carry": "pass",
+      "death_carry": "pass",
+      "memory-ab": "pass",
+      "udp-blocked": "pass",
+      "carry_warp": "pass",
+      "story_skykeep": "pass",
+      "story_local_never": "pass",
+      "story_gate_22": "pass",
+      "story_transport": "29 of 30 pass; 293 no longer applies on the guest, confirming the new 'local' policy for 293 (Pumm chain fix); harness list updated"
+    }
   }
 }
