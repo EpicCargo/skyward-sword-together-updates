@@ -29,7 +29,7 @@ When the relay forwards a frame from a client it inserts the sender's `u16 playe
 | Type | Name | Direction | Body (client to relay) | Routing |
 | --- | --- | --- | --- | --- |
 | 0x01 | HELLO | c→s | `u16 proto`, `str name`, `str room`, `str team`, `u8[16] session` | handshake |
-| 0x02 | WELCOME | s→c | `u16 your_id`, `u8 count`, then per player `u16 id, str name, str team, str scene, u8 room` | reply |
+| 0x02 | WELCOME | s→c | `u16 your_id`, `u8 count`, then per player `u16 id, str name, str team, str scene, u8 room`; the host and relay send count 0, then a PLAYER_JOIN and SCENE per player present (clients reject a list over 16) | reply |
 | 0x03 | PLAYER_JOIN | s→c | `u16 id, str name, str team` | room |
 | 0x04 | PLAYER_LEAVE | s→c | `u16 id` | room |
 | 0x05 | ERROR | s→c | `str message` (then the relay closes) | reply |

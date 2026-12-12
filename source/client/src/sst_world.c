@@ -270,7 +270,7 @@ static void observe_enemy(SstEnemies *s, uint64_t key, uint32_t instance, uint16
     }
     unsigned damage = hp < a->health ? a->health - hp : 0;
     a->health = hp;
-    if (damage) enemy_send(s, a, damage, false, send, user);
+    if (damage && send) enemy_send(s, a, damage, false, send, user);
 }
 void sst_enemies_observe(SstEnemies *s, uint64_t key, uint32_t instance, uint16_t profile,
                          uint16_t hp, SstEnemySend send, void *user) {

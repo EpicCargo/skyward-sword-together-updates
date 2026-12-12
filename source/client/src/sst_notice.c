@@ -116,9 +116,12 @@ void sst_notice_observe(SstNoticeState *s, const SstNoticeSample *in, uint64_t n
     s->drawable = in->drawable;
     s->in_game = in->in_game;
     if (!s->started) {
-        // Whatever is already true at startup is not news.
-        s->started = true; s->status = in->status; s->generation = in->generation;
-        if (in->roster_valid) baseline(s, in);
+        // Whatever is already true at startup is not news. An online sample with a torn roster
+        // is no baseline: wait for a consistent one, or its peers would all be "joined" next.
+        if (in->status != SST_ONLINE || in->roster_valid) {
+            s->started = true; s->status = in->status; s->generation = in->generation;
+            if (in->roster_valid) baseline(s, in);
+        }
     } else if (in->status == SST_ONLINE) {
         if (in->roster_valid) {
             if (s->status != SST_ONLINE || in->generation != s->generation) {

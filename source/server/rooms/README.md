@@ -35,7 +35,7 @@ Host → Worker supports only DATA and CLOSE. Guest → Worker binary messages c
 
 The Worker tracks exact outstanding nonces, not caller-supplied byte totals. Unpredictable credits prevent a peer from freeing a guessed future queue entry without draining its incoming TCP stream. No payload is retained for retransmission. Unknown, repeated, malformed or numeric ACKs close that connection with1008. Other application text is also rejected. Allow at most256KiB and512 outstanding frames per socket; exceeding credit closes a guest with1013 or revokes the room if the host is congested. Credits are packed as nonce+length metadata in socket attachments, remaining below Cloudflare's16KiB attachment limit. No undocumented `bufferedAmount` property is assumed.
 
-Each socket also allows at most512 application messages and1MiB received per one-second window. These limits include ACKs. Payload-size violations close with1009, invalid host operations with1002, transport faults with1011 and peer/room shutdown with1000/1001. Unknown old channel IDs are ignored rather than routed to a replacement guest.
+Each socket also allows at most512 application messages and1MiB received per one-second window. These limits include ACKs, except that host ACKs do not count toward the host's message limit (each answers a frame the guests' own limits already admitted; their bytes still count). Payload-size violations close with1009, invalid host operations with1002, transport faults with1011 and peer/room shutdown with1000/1001. Unknown old channel IDs are ignored rather than routed to a replacement guest.
 
 ## Lifecycle, storage and abuse boundaries
 

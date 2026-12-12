@@ -52,6 +52,12 @@ int main(void) {
     setup(h);request(h,0,sample(1,1));epoch=result(&h->peer[0]).epoch;
     for(unsigned i=0;i<4;i++)h->peer[i].scene.room=8;
     pickup_prune(h);assert(sst_pickup_host_begin(&h->pickups,&area)!=epoch);
+    // One peer's malformed SCENE stage (rdstr admits any 1..63 bytes) must not stop pruning for
+    // everyone: before, sst_pickup_host_prune returned early and areas filled up for good.
+    setup(h);request(h,0,sample(1,1));epoch=result(&h->peer[0]).epoch;
+    for(unsigned i=0;i<4;i++)h->peer[i].scene.room=8;
+    snprintf(h->peer[1].scene.stage,sizeof h->peer[1].scene.stage,"F-00");
+    pickup_prune(h);assert(sst_pickup_host_begin(&h->pickups,&area)!=epoch);
     // A full area refuses explicitly, to the claimer only, so it stops resending (before: silence,
     // and the claimer retried the oldest claim every 250 ms forever, blocking later ones).
     setup(h);for(unsigned i=0;i<SST_PICKUPS_PER_AREA;i++)request(h,0,sample(10+i,i+1));

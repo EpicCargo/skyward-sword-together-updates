@@ -221,7 +221,10 @@ bool sst_anim_receive(SstAnimState *s, const SstEnemyAnim *m, uint64_t now) {
             if ((int32_t)(m->presence_generation - a->presence_generation) < 0) return reject(s);
             same = false; // reconnect: a new serial namespace
         }
-        if (same && (int32_t)(m->sequence - a->target.sequence) <= 0) return reject(s);
+        // Sequences restart when the owner alone reloads or its actor respawns; a follower that
+        // stayed keeps its track. Order only within a live stream (TCP never replays old frames).
+        if (same && live(a->target.received_ms, now) && (int32_t)(m->sequence - a->target.sequence) <= 0)
+            return reject(s);
         bool state_new = !a->has_target || a->target.state != m->state ||
                          (same && a->target.state_serial != m->state_serial);
         if (state_new) a->state_since_ms = now;

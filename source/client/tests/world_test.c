@@ -203,7 +203,17 @@ static void check_scene_catchup(void) {
     assert(!sst_scene_catchup_observe(&c, base, true, (const uint16_t (*)[8])now, false));
     assert(!sst_scene_catchup_flush(&c, &w, (const uint16_t (*)[8])now, catchup_send, NULL));
 }
+// The send callback is optional (rejoin_test passes NULL); a damage observation must not call it.
+static void check_observe_without_sender(void) {
+    SstScene scene = {.stage="F100", .room=0, .layer=0};
+    uint64_t key = sst_world_enemy_key(0x16d, 13, 0x1234);
+    sst_enemies_begin(&held_actors, &scene, 11);
+    sst_enemies_observe(&held_actors, key, 100, 0x16d, 20, NULL, NULL);
+    sst_enemies_observe(&held_actors, key, 100, 0x16d, 18, NULL, NULL); // 2 damage: used to call NULL
+    assert(held_health(key) == 18);
+}
 int main(void) {
+    check_observe_without_sender();
     check_scene_catchup();
     check_file_epoch();
     check_story_policy_truthful();

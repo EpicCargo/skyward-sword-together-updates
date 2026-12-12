@@ -28,6 +28,7 @@ const TX_MAX = 128 * 1024; // sst_host.c TX_MAX: per-connection send queue bound
 // sst_host.h SST_COOP_PLAYERS: one co-op team holds at most four players (the room worker's
 // host plus max_guests 3). A room may hold several teams, so the relay counts per room+team.
 const COOP_PLAYERS = 4;
+const IDLE_TEAMS = 64; // team states kept after their last player leaves (see createRelay teamIdle)
 // Monotonic milliseconds (like sst_now_ms in the C host): a wall-clock step on the relay machine
 // must not keep an old pose fresh or a stale enemy-motion incumbent elected.
 const wallStart = Date.now(), monoStart = performance.now();
@@ -466,6 +467,31 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
   let nextId = 1, nextHistory = 0;
   const udpTokens = new Map(); // token hex -> Player holding that UDP offer (one per TCP connection)
   let udpSock = null, udpError = null, sceneSerial = 0; // sceneSerial: sst_host.c scene_serial (UDP epochs)
+  // Team progress (flags, chests, pickup receipts) outlives its players so a team that drops out
+  // together can rejoin, like the C host's caches; but any name opens a room, so only the most
+  // recently emptied IDLE_TEAMS team states are kept, and a room with no players and no kept team
+  // state is deleted. Without this bound every unique room/team name stayed in memory forever.
+  const idle = new Map(); // room + NUL + team (names never hold NUL) -> [room, team], oldest first
+  function teamActive(roomName, team) { idle.delete(roomName + '\0' + team); }
+  function teamIdle(roomName, team) {
+    const r = rooms.get(roomName);
+    if (!r || [...r.players.values()].some(o => o.team === team)) return;
+    if (r.teams.has(team) || r.chests.has(team) || r.pickups.has(team)) {
+      const key = roomName + '\0' + team;
+      idle.delete(key); idle.set(key, [roomName, team]);
+    }
+    while (idle.size > IDLE_TEAMS) {
+      const [key, [oldRoom, oldTeam]] = idle.entries().next().value;
+      idle.delete(key);
+      const o = rooms.get(oldRoom);
+      if (o) { o.teams.delete(oldTeam); o.chests.delete(oldTeam); o.pickups.delete(oldTeam); roomSweep(oldRoom); }
+    }
+    roomSweep(roomName);
+  }
+  function roomSweep(roomName) {
+    const r = rooms.get(roomName);
+    if (r && !r.players.size && !r.teams.size && !r.chests.size && !r.pickups.size) rooms.delete(roomName);
+  }
 
   function room(name) {
     let r = rooms.get(name);
@@ -510,11 +536,17 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
   function requestWorld(p, body) {
     const w = p.replay || (p.replay = { chests: null, chestAt: 0, snapshot: false, flags: null, flagAt: 0, cookie: null });
     if (body.length === 4) { w.cookie = Buffer.from(body); w.flags = null; } // a tagged request restarts the FLAG pass
-    if (!w.flags) { w.flags = [...teamCache(p).keys()].sort((a, b) => a - b); w.flagAt = 0; }
+    // The key order is cached per team until a new key arrives: a flood of tagged requests must not
+    // sort a large cache once per request (it blocked the relay for seconds). pump() skips deleted keys.
+    if (!w.flags) { w.flags = sortedKeys(teamCache(p)); w.flagAt = 0; }
     // A chest pass in progress already covers this request: the cache is write-once per index.
-    if (!w.chests) { w.chests = [...chestCache(p).keys()].sort((a, b) => a - b); w.chestAt = 0; }
+    if (!w.chests) { w.chests = sortedKeys(chestCache(p)); w.chestAt = 0; }
     w.snapshot = true;
     pump(p);
+  }
+  function sortedKeys(cache) {
+    if (!cache.sorted || cache.sorted.length !== cache.size) cache.sorted = [...cache.keys()].sort((a, b) => a - b);
+    return cache.sorted;
   }
   function pump(p) {
     const w = p.replay, s = p.sock;
@@ -550,10 +582,13 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
   function propPrune(r) {
     r.props.prune([...r.players.values()].filter(o => o.sock && o.scene.stage).map(o => ({ team: o.team, scene: o.scene })));
   }
-  // sst_host.c pickup_prune: an area's receipts end only when no teammate remains in it.
+  // sst_host.c pickup_prune: an area's receipts end only when no teammate remains in it. Only
+  // stages valid for pickups (sst_pickup_scene_valid) occupy an area: one teammate whose SCENE stage
+  // is valid there but not here (e.g. "F-00") made every prune a no-op, and 16 areas later every
+  // claim was refused. The library keeps "invalid input clears nothing".
   function pickupPrune(r, team) {
     if (!r.pickups.has(team)) return;
-    r.pickups.get(team).prune([...r.players.values()].filter(o => o.sock && o.team === team && o.scene.stage).map(o => o.scene));
+    r.pickups.get(team).prune([...r.players.values()].filter(o => o.sock && o.team === team && propStageLength(o.scene.stage)).map(o => o.scene));
   }
   function poseValid(pose) {
     for (const off of [4, 8, 12, 24]) { const v = pose.readFloatLE(off); if (!Number.isFinite(v) || Math.abs(v) > 1000000) return false; }
@@ -672,10 +707,12 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
       propPrune(here);
       log(`reconnect #${p.id} ${name}`);
     } else {
-      if (p) leave(p);
+      // sst_host.c hello(): the same session elsewhere is dropped, connection included. Leaving
+      // only the player kept its socket open: a ghost that still relayed into its old room.
+      if (p) { const old = p.sock; p.sock = null; leave(p); if (old && old !== sock) old.destroy(); }
       // sst_host.c hello(): refuse a fifth teammate before an id or rejoin record is spent.
       // A reconnect (same session, room and team) took the branch above and is never refused.
-      const teammates = [...room(roomName).players.values()].filter(o => o.sock && o.team === team).length;
+      const teammates = [...(rooms.get(roomName)?.players.values() || [])].filter(o => o.sock && o.team === team).length;
       if (teammates >= COOP_PLAYERS) { sock.end(frame(T.ERROR, strBuf(`Session full (${COOP_PLAYERS} players)`))); return null; }
       const kept = history.find(h => h.session === session && ![...sessions.values()].some(s => s.id === h.id));
       const id = kept ? kept.id : allocId();
@@ -683,6 +720,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
       if (!id) { sock.end(frame(T.ERROR, strBuf('Session full (relay has no free player slots)'))); return null; }
       if (!kept) history[nextHistory++ % 32] = { session, id };
       p = { id, name, nameBytes, room: roomName, team, session, sock };
+      teamActive(roomName, team);
       resetConnection(p);
       sessions.set(session, p);
       const here = room(roomName);
@@ -698,8 +736,9 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
         log(`note: #${p.id} team "${team}" differs from ${teams.map(t => `"${t}"`).join(', ')} in this room; players see only their own team`);
     }
     const list = others(p);
-    send(p, frame(T.WELCOME, u16(p.id), Buffer.from([list.length]),
-      ...list.flatMap(o => [u16(o.id), strBuf(o.nameBytes, 63), strBuf(o.team, 63), o.sceneBody.subarray(0, o.sceneBody.length - 2)])));
+    // Like sst_host.c hello(): an empty legacy list, then a JOIN per peer. A room holds any number of
+    // teams, and the client rejects (finally) a WELCOME listing more than 16 players.
+    send(p, frame(T.WELCOME, u16(p.id), Buffer.from([0])));
     // sst_host.c hello(): a fresh random UDP token right after WELCOME, private to this connection.
     if (udpSock) {
       let token = null;
@@ -713,6 +752,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
     // Like sst_host.c hello(): each peer's scene (and UDP epoch), then its pose if fresh (any area),
     // so the joiner has presence before the first streamed sample or WORLD_REQUEST snapshot.
     for (const o of list) {
+      send(p, frame(T.PLAYER_JOIN, u16(o.id), strBuf(o.nameBytes, 63), strBuf(o.team, 63)));
       send(p, forwarded(T.SCENE, o, o.sceneBody));
       if (o.udpSceneReady) send(p, udpContext(o));
       if (o.team === p.team && o.pose && nowMs() - o.poseTime < 1000) send(p, forwarded(T.POSE, o, o.pose));
@@ -722,8 +762,8 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
   }
 
   function leave(p) {
-    const r = room(p.room);
-    if (r.players.get(p.id) !== p) return;
+    const r = rooms.get(p.room);
+    if (!r || r.players.get(p.id) !== p) return;
     r.players.delete(p.id);
     sessions.delete(p.session);
     p.replay = null;
@@ -732,6 +772,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
     pickupPrune(r, p.team);
     r.props.release(p.id);
     propPrune(r);
+    teamIdle(p.room, p.team);
     log(`leave #${p.id} ${p.name}`);
   }
 
@@ -955,7 +996,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
         if (!cache.has(index)) {
           cache.set(index, item);
           // sst_chest_quest_flag depends on the location only, not on the item.
-          if (index >= 4160 && questFlags.has(index - 4160)) teamCache(p).delete(index - 4160);
+          if (index >= 4160 && questFlags.has(index - 4160) && teamCache(p).delete(index - 4160)) teamCache(p).sorted = null;
           for (const o of others(p)) if (o.team === p.team) send(o, forwarded(T.CHEST, p, body));
         }
         break;
@@ -1056,6 +1097,9 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
   // it cannot bind, no UDP_OFFER goes out and every player moves over TCP.
   let udpSettled = Promise.resolve(false);
   server.on('listening', () => {
+    // listen() only handles bind errors. A later server error (accept EMFILE under a connection
+    // flood) with no listener would be thrown and end every room; log it and keep serving.
+    server.on('error', e => log(`server error: ${e.code || e.message}`));
     if (!udp) return;
     const { port, address, family } = server.address();
     udpSettled = new Promise(resolve => {
@@ -1082,6 +1126,16 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
   });
   return {
     server, rooms,
+    // Read-only sizes of the relay's retained state (tests bound them after disconnect storms).
+    stats() {
+      let players = 0, teams = 0, flags = 0;
+      for (const r of rooms.values()) {
+        players += r.players.size;
+        teams += new Set([...r.teams.keys(), ...r.chests.keys(), ...r.pickups.keys()]).size;
+        for (const t of r.teams.values()) flags += t.size;
+      }
+      return { rooms: rooms.size, players, teams, flags, sessions: sessions.size, udpTokens: udpTokens.size, history: history.length };
+    },
     // Resolves once the UDP socket bound (true) or failed (false); clients connecting earlier get no offer.
     get udpReady() { return udpSettled; },
     get udpError() { return udpError; },

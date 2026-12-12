@@ -315,7 +315,9 @@ static void pickup_prune(Host *h) {
     SstScene occupied[CONNECTIONS]; size_t count = 0;
     for (unsigned i = 0; i < CONNECTIONS; i++) {
         Peer *p = &h->peer[i];
-        if (p->id && p->fd != SST_INVALID_SOCKET && !p->closing && p->scene.stage[0])
+        // A peer's malformed SCENE stage occupies no pickup area; passing it would make the
+        // prune a no-op for everyone until that peer left, and full areas refuse every claim.
+        if (p->id && p->fd != SST_INVALID_SOCKET && !p->closing && sst_pickup_scene_valid(&p->scene))
             occupied[count++] = p->scene;
     }
     sst_pickup_host_prune(&h->pickups, occupied, count);

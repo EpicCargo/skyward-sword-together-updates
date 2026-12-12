@@ -159,13 +159,19 @@ static const uint8_t *u8_find(const uint8_t *d, size_t n, const char *path, size
         size_t len = strnlen(name, n - start < 128 ? n - start : 127);
         char full[512] = {0};
         size_t at = 0;
-        for (unsigned k = 0; k < depth; k++) at += (size_t)snprintf(full + at, sizeof full - at, "%s/", stack[k].name);
-        snprintf(full + at, sizeof full - at, "%.*s", (int)len, name);
+        // snprintf returns the untruncated length: stop at the buffer end (deep or long
+        // directory names) instead of letting `at` run past `full`. A cut path never matches.
+        for (unsigned k = 0; k < depth && at < sizeof full; k++) {
+            int w = snprintf(full + at, sizeof full - at, "%s/", stack[k].name);
+            at = w < 0 ? sizeof full : at + (size_t)w;
+        }
+        bool cut = at >= sizeof full;
+        if (!cut) cut = snprintf(full + at, sizeof full - at, "%.*s", (int)len, name) >= (int)(sizeof full - at);
         if (tag >> 24) {
             if (depth == 16) return NULL;
             snprintf(stack[depth].name, sizeof stack[depth].name, "%.*s", (int)len, name);
             stack[depth++].end = sz;
-        } else if (!strcmp(full, path)) {
+        } else if (!cut && !strcmp(full, path)) {
             if (off > n || sz > n - off) return NULL;
             *size = sz;
             return d + off;

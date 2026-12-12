@@ -250,7 +250,11 @@ test: $(B)/prop_roster_test $(B)/origin_test $(B)/geometry_only_test $(B)/phase_
 	node tests/relay_selftest_test.js
 	node tests/relay_udp_port0_test.js
 	node tests/relay_parity_test.js $(B)/host_fixture
+	# Seeded wire fuzz of server/relay.js and the room worker (a few seconds each, fixed seed);
+	# `node tests/relay_fuzz_test.js --long` (and worker_fuzz_test.mjs --long) explore for 10 minutes.
+	node tests/relay_fuzz_test.js
 	node --no-warnings --experimental-loader ../server/rooms/test/cloudflare-loader.mjs --test ../server/rooms/test/worker.test.mjs
+	node --no-warnings --experimental-loader ../server/rooms/test/cloudflare-loader.mjs ../server/rooms/test/worker_fuzz_test.mjs
 	SST_TEST_SESSION_HOST=$(abspath $(B)/sst-session-host$(EXEEXT)) python3 ../launcher/tests/test_online_room_codes.py
 	./$(B)/probe_tracks_test
 	python3 -c 'import subprocess,tempfile; d=tempfile.TemporaryDirectory(prefix="sst-probe-"); subprocess.run(["./$(B)/pose_probe_test",d.name],check=True); d.cleanup()'

@@ -418,8 +418,25 @@ static void test_udp_state_verdict(void) {
     for (int k = SST_UDP_STATE_OFF; k <= SST_UDP_STATE_LOST; k++) CHECK(sst_udp_state_text((SstUdpState)k)[0]);
 }
 
+// A torn first sample (the generation moved while sampling) is no baseline: the next, consistent
+// sample of the same session must stay silent instead of announcing everyone as joined.
+static void test_startup_torn_roster_is_silent(void) {
+    SstNoticeState st; sst_notice_init(&st);
+    SstNoticeSample s = online(5, 0); add_peer(&s, 2, "Ann"); add_peer(&s, 3, "Bob");
+    s.roster_valid = false; sst_notice_observe(&st, &s, 1000);
+    s.roster_valid = true; sst_notice_observe(&st, &s, 1016);
+    CHECK(!has(&st, 1016, SST_NOTICE_PEER_JOINED, NULL));
+    CHECK(!sst_notice_pending(&st));
+    // The session it then baselined is still watched: a later departure is news.
+    SstNoticeSample later = online(5, 0); add_peer(&later, 2, "Ann");
+    sst_notice_observe(&st, &later, 2000);
+    sst_notice_observe(&st, &later, 2000 + SST_NOTICE_LEAVE_SETTLE_MS + 100);
+    CHECK(has(&st, 2000 + SST_NOTICE_LEAVE_SETTLE_MS + 100, SST_NOTICE_PEER_LEFT, "Bob"));
+}
+
 int main(void) {
     RUN(test_startup_is_silent);
+    RUN(test_startup_torn_roster_is_silent);
     RUN(test_welcome_roster_is_baseline);
     RUN(test_join_and_leave);
     RUN(test_host_join_replay_is_baseline);

@@ -633,6 +633,12 @@ static void test_sender_pause(void) {
     // A full reset (begin on a new load) restarts sequences; followers reset on the same load change.
     sst_anim_sender_begin(&tx, &area, 2);
     CHECK(sst_anim_sender_observe(&tx, KEY, INSTANCE, PROFILE, &n, t + 33, &m) && m.sequence == 1);
+    // ...but a follower that stayed (only the owner reloaded) still holds the old, now stale
+    // stream: the restarted sequence must be accepted, not rejected until it passes the old one.
+    t += 5000; m.from = 2; m.presence_generation = 1; m.received_ms = t;
+    CHECK(sst_anim_receive(&follower, &m, t));
+    // A live stream still refuses a stale or duplicate sequence.
+    CHECK(!sst_anim_receive(&follower, &m, t + 10));
     sst_anim_sender_pause(NULL);
 }
 

@@ -127,6 +127,7 @@ static int host_area(const SstPickupHost *h,const SstScene *scene) {
     for(unsigned i=0;i<SST_PICKUP_AREAS;i++)if(h->areas[i].used && same_area(&h->areas[i].scene,scene))return (int)i;
     return -1;
 }
+bool sst_pickup_scene_valid(const SstScene *scene) { return stage_length(scene)!=0; }
 uint32_t sst_pickup_host_begin(SstPickupHost *h,const SstScene *scene) {
     if(!h || !stage_length(scene))return 0;
     int old=host_area(h,scene);if(old>=0)return h->areas[old].epoch;

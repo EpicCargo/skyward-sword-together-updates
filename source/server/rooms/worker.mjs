@@ -42,12 +42,31 @@ function closePayload(code, reason) {
   new DataView(body.buffer).setUint16(0, code, true); body.set(text, 2); return body;
 }
 function validClose(code) { return code === 1000 || code === 1001 || code === 1002 || code === 1003 || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999); }
-function pack(bytes) { return btoa(String.fromCharCode(...bytes)); }
-function unpack(text) { return Uint8Array.from(atob(text), c => c.charCodeAt(0)); }
+// Credit lists are up to 5120 bytes and convert on every frame: plain loops, not spread/map
+// (those cost about half a millisecond per call).
+function pack(bytes) {
+  let text = "";
+  for (let at = 0; at < bytes.length; at += 1024) text += String.fromCharCode.apply(null, bytes.subarray(at, at + 1024));
+  return btoa(text);
+}
+function unpack(text) {
+  const raw = atob(text), bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  return bytes;
+}
 function credits(state) {
   const list = unpack(state.credits || "");
   if (list.length % 10 || list.length > MAX_CREDITS * 10) throw new Error("invalid credits");
   return list;
+}
+// Offset of an 8-byte nonce in a credit list (10-byte entries), or -1. Bytes, not hex strings:
+// building a hex Set per frame cost milliseconds at 512 credits, at up to 1536 frames per second.
+function nonceAt(list, nonce) {
+  next: for (let at = 0; at < list.length; at += 10) {
+    for (let k = 0; k < 8; k++) if (list[at + k] !== nonce[k]) continue next;
+    return at;
+  }
+  return -1;
 }
 function setState(ws, state) { ws.serializeAttachment(state); }
 function readState(ws) { try { return ws.deserializeAttachment(); } catch { return null; } }
@@ -145,7 +164,10 @@ export class RoomRelay extends DurableObject {
       }
       if (this.meta) return json(409, "code_exists");
       let meta; try { meta = JSON.parse(await smallBody(request)); } catch { return json(400, "invalid_metadata"); }
-      if (!CODE_RE.test(meta.code) || !/^[0-9a-f]{64}$/.test(meta.host_hash) || !Number.isSafeInteger(meta.expires_at_ms) ||
+      // Strings only: JSON null/scalars or {"code":{"toString":1}} must not throw out of
+      // blockConcurrencyWhile (that resets the object and every socket on it).
+      if (typeof meta?.code !== "string" || typeof meta.host_hash !== "string" ||
+          !CODE_RE.test(meta.code) || !/^[0-9a-f]{64}$/.test(meta.host_hash) || !Number.isSafeInteger(meta.expires_at_ms) ||
           meta.expires_at_ms <= Date.now() || meta.expires_at_ms > Date.now() + TTL_MS) return json(400, "invalid_metadata");
       const initialized = { code: meta.code, host_hash: meta.host_hash, created_at_ms: Date.now(), expires_at_ms: meta.expires_at_ms,
         revoked: false, connected: false, room_instance: hex(random(16)) };
@@ -236,8 +258,7 @@ export class RoomRelay extends DurableObject {
       const state = ws.deserializeAttachment(), previous = credits(state), size = payload.length + 8;
       if (state.closed || state.pending + size > MAX_PENDING || previous.length / 10 >= MAX_CREDITS) return false;
       let nonce;
-      const existing = new Set(Array.from({ length: previous.length / 10 }, (_, i) => hex(previous.subarray(i * 10, i * 10 + 8))));
-      for (let tries = 0; tries < 8; tries++) { const candidate = random(8); if (!existing.has(hex(candidate))) { nonce = candidate; break; } }
+      for (let tries = 0; tries < 8; tries++) { const candidate = random(8); if (nonceAt(previous, candidate) < 0) { nonce = candidate; break; } }
       if (!nonce) return false;
       const list = new Uint8Array(previous.length + 10); list.set(previous); list.set(nonce, previous.length);
       new DataView(list.buffer).setUint16(previous.length + 8, size, true);
@@ -250,12 +271,11 @@ export class RoomRelay extends DurableObject {
     let data; try { data = JSON.parse(text); } catch { return false; }
     if (!data || Object.keys(data).length !== 1 || typeof data.ack !== "string" || !/^[0-9a-f]{16}$/.test(data.ack)) return false;
     const state = ws.deserializeAttachment(), list = credits(state);
-    for (let at = 0; at < list.length; at += 10) if (hex(list.subarray(at, at + 8)) === data.ack) {
-      state.pending -= new DataView(list.buffer).getUint16(at + 8, true);
-      const rest = new Uint8Array(list.length - 10); rest.set(list.subarray(0, at)); rest.set(list.subarray(at + 10), at);
-      state.credits = pack(rest); setState(ws, state); return true;
-    }
-    return false;
+    const at = nonceAt(list, Uint8Array.from(data.ack.match(/../g), pair => parseInt(pair, 16)));
+    if (at < 0) return false;
+    state.pending -= new DataView(list.buffer).getUint16(at + 8, true);
+    const rest = new Uint8Array(list.length - 10); rest.set(list.subarray(0, at)); rest.set(list.subarray(at + 10), at);
+    state.credits = pack(rest); setState(ws, state); return true;
   }
   async webSocketMessage(ws, message) {
     await this.ready;
@@ -271,7 +291,12 @@ export class RoomRelay extends DurableObject {
     if (now < state.rate_at || now - state.rate_at >= 1000) {
       state.rate_at = now; state.rate_bytes = state.rate_messages = 0;
     }
-    state.rate_bytes += size; state.rate_messages++; setState(ws, state);
+    // A host ACK answers a frame the Worker sent it: bounded by its credits and by the guests' own
+    // limits. Counting it as well let three guests at their allowed rate exhaust the host's
+    // allowance with owed ACKs, so the host's next message revoked the room. Bytes still count.
+    state.rate_bytes += size;
+    if (state.role !== "host" || typeof message !== "string") state.rate_messages++;
+    setState(ws, state);
     const share = state.role === "host" ? MAX_GUESTS : 1;
     if (state.rate_messages > RATE_MESSAGES * share || state.rate_bytes > RATE_BYTES * share) { await this.disconnect(ws, 1013, "Rate limit"); return; }
     if (typeof message === "string") { if (!this.acknowledge(ws, message)) await this.disconnect(ws, 1008, "Invalid credit acknowledgement"); return; }

@@ -109,8 +109,33 @@ static void remote_regressions(void) {
     sst_rig_remote_reset();
 }
 
+// Any sanitizer report fails the test (the Makefile builds it in recover mode).
+const char *__ubsan_default_options(void);
+const char *__ubsan_default_options(void) { return "halt_on_error=1:print_stacktrace=1"; }
+
+static void put_be32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
+// U8 archive with eight nested 127-character directories: the joined path is longer than the
+// loader's 512-byte path buffer. Must be rejected without writing past it (ASan).
+static void u8_deep_path_regression(void) {
+    enum { DIRS = 8, NAME = 127, COUNT = 1 + DIRS + 1, ROOT = 0x20, NAMES = ROOT + COUNT * 12 };
+    static uint8_t u8[NAMES + 1 + DIRS * (NAME + 1) + 16];
+    memset(u8, 0, sizeof u8);
+    put_be32(u8, 0x55aa382du); put_be32(u8 + 4, ROOT);
+    put_be32(u8 + ROOT, 0x01000000u); put_be32(u8 + ROOT + 8, COUNT); // root directory, name ""
+    uint32_t name_at = 1;
+    for (unsigned i = 1; i <= DIRS; i++) {
+        put_be32(u8 + ROOT + i * 12, 0x01000000u | name_at); put_be32(u8 + ROOT + i * 12 + 8, COUNT);
+        memset(u8 + NAMES + name_at, 'a' + (int)i, NAME); name_at += NAME + 1;
+    }
+    put_be32(u8 + ROOT + (DIRS + 1) * 12, name_at); put_be32(u8 + ROOT + (DIRS + 1) * 12 + 4, 0);
+    put_be32(u8 + ROOT + (DIRS + 1) * 12 + 8, 4);
+    u8[NAMES + name_at] = 'x';
+    CHECK(!sst_rig_load_objectpack(u8, sizeof u8));
+}
+
 int main(void) {
     SstRigFrame a, b, out;
+    u8_deep_path_regression();
     unsigned segment;
     uint8_t seg[2][SST_RIG_SEGMENT_MAX];
     fill(&a, 1000, .3f);

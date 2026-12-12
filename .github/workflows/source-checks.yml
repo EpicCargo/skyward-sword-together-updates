@@ -82,6 +82,8 @@ jobs:
           node client/tests/relay_id_wrap_test.js
           node client/tests/relay_selftest_test.js
           node client/tests/relay_parity_test.js client/build/host_fixture
+          # Seeded wire fuzz of the relay: hostile frames/datagrams, storms, good clients alongside.
+          node client/tests/relay_fuzz_test.js
           client/build/lifecycle_soak_test --seconds 30 --quiet
           # Four real clients + a fifth contending for a slot, through TCP/UDP faults, C host then relay.
           python3 client/tests/soak4_test.py --seconds 30 --quiet
@@ -244,7 +246,9 @@ jobs:
           python3 -O -m unittest discover -s tests -p test_expected_disconnect.py -v
           python3 scripts/check-source-archive.py
       - name: Check the room relay
-        run: node --experimental-loader ./server/rooms/test/cloudflare-loader.mjs --test server/rooms/test/worker.test.mjs
+        run: |
+          node --experimental-loader ./server/rooms/test/cloudflare-loader.mjs --test server/rooms/test/worker.test.mjs
+          node --no-warnings --experimental-loader ./server/rooms/test/cloudflare-loader.mjs server/rooms/test/worker_fuzz_test.mjs
       - name: Verify source files remain unchanged
         run: python3 scripts/verify-source.py
 

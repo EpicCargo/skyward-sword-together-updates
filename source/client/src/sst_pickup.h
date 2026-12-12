@@ -71,8 +71,10 @@ typedef enum {
 void sst_pickup_host_reset(SstPickupHost *host);
 // No eviction. Returns0 for an invalid scene or16 occupied area slots. Call on SCENE.
 uint32_t sst_pickup_host_begin(SstPickupHost *host, const SstScene *scene);
+// A stage that can own pickup areas (1..7 of [A-Za-z0-9_]). Peer SCENE stages need not be one.
+bool sst_pickup_scene_valid(const SstScene *scene);
 // Occupied scenes are authenticated current peers; duplicate scenes are fine. Call on SCENE/drop.
-// Clear an area's records only when no peer remains there. Invalid input never clears anything.
+// Clear an area's records only when no peer remains there. Invalid input never clears anything. Filter peers with sst_pickup_scene_valid.
 void sst_pickup_host_prune(SstPickupHost *host, const SstScene *occupied, size_t count);
 // Caller authenticates area/team/presence/sequence and freshness. Area must already be begun.
 // NEW emits a consumed-source commit. DUPLICATE returns the original receipt as snapshot=true.

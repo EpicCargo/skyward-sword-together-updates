@@ -220,7 +220,9 @@ test("a backward clock adjustment resets the rate window without ejecting health
     assert.equal(f.host.readyState, 1); assert.equal(a.readyState, 1);
   }
   assert.equal(f.host.attachment.pending, 0); assert.equal(f.room.meta.revoked, false);
-  assert.equal(a.attachment.rate_messages, 20); assert.equal(f.host.attachment.rate_messages, 20);
+  assert.equal(a.attachment.rate_messages, 20);
+  // Host ACKs count bytes only (one {"ack":"<16 hex>"} is 26 bytes); the window reset for both.
+  assert.equal(f.host.attachment.rate_messages, 0); assert.equal(f.host.attachment.rate_bytes, 20 * 26);
 });
 
 test("the message limit still applies inside a new backward-clock rate window", async t => {

@@ -611,7 +611,7 @@ const scenarios = [
     const whole = Buffer.concat([Buffer.from('a'.repeat(61)), Buffer.from('\u00e9')]);   // 63 bytes, ends in a 2-byte char
     const cut = Buffer.concat([Buffer.from('b'.repeat(60)), Buffer.from('\u20ac').subarray(0, 2)]); // 62 bytes, 3-byte char cut
     const lead = Buffer.concat([Buffer.from('\u4e16\u754c'.repeat(10)), Buffer.from([0xf0])]); // 61 bytes, a dangling 4-byte lead
-    // Untraced joiners: their own roster arrives as JOINs from the host but a WELCOME list from the relay.
+    // Untraced joiners: their own roster arrives as JOINs after an empty WELCOME list on both backends.
     const joined = [];
     for (const [i, name] of [whole, cut, lead].entries()) joined.push(await connect(s.backend.port, name, 50 + i));
     await s.sync();
@@ -620,6 +620,21 @@ const scenarios = [
     const names = t.A.filter(l => l.startsWith('3 ')).map(l => { const b = Buffer.from(l.split(' ')[1], 'hex'); return b.subarray(3, 3 + b[2]); });
     assert.deepStrictEqual(names.map(b => b.length), [63, 60, 60]);
     assert.ok(names[0].toString('utf8').endsWith('\u00e9') && !names.some(b => b.toString('utf8').includes('\ufffd')));
+  } },
+  { name: 'PICKUP prune ignores a teammate whose stage is valid for SCENE but not for pickups', compare: new Set([PICKUP]), async run(s) {
+    // B's "F-00" is a legal SCENE stage but occupies no pickup area. Counting it made every prune a
+    // no-op, so A's 17th area found all 16 area slots taken and its claim was refused.
+    await s.join('A', 'B');
+    await s.place('B', 'F-00', 1, 1); await s.pose('B');
+    for (let room = 1; room <= 17; room++) {
+      await s.place('A', 'F001r', room, 1); await s.pose('A');
+      await s.send('A', PICKUP, pickup({ room, seq: room, placed: 20 + room }));
+    }
+    await s.sync();
+  }, check(t) {
+    const lines = (l, kind) => l.filter(x => x.startsWith(`33 0${kind}`));
+    for (const n of ['A', 'B']) assert.strictEqual(lines(t[n], 1).length, 17, `${n}: 17 live commits`);
+    assert.strictEqual(lines(t.A, 3).length, 0, 'A was refused');
   } },
   { name: 'four players race one PICKUP and one CHEST: one winner, losers get their own snapshot, other area NEW', compare: new Set([PICKUP, CHEST]), async run(s) {
     await s.join('A', 'B', 'C', 'D');
