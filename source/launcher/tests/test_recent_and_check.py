@@ -3,6 +3,7 @@ from pathlib import Path
 from unittest import mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import sst_launcher as m
+import sst_online
 
 # Fake sst-network-check programs. Each echoes its argv so the exact invocation can be checked.
 PASS=b'''#!/usr/bin/env python3
@@ -169,13 +170,15 @@ class Recent(unittest.TestCase):
              mock.patch.object(self.app,'verify_entrypoint'), \
              mock.patch.object(self.app,'verify_online_helper'), \
              mock.patch.object(self.app,'active_dir',return_value=self.root), \
-             mock.patch.object(self.app,'online_runtime',return_value=mock.Mock(OnlineSession=mock.Mock(return_value=session))), \
+             mock.patch.object(self.app,'online_runtime',return_value=mock.Mock(OnlineSession=mock.Mock(return_value=session),sst_online=sst_online)), \
              mock.patch.object(self.app,'play'):
             self.app.online_action('join','abc-234');self.app.close_online()
+            # Full-width IME input with a pasted zero-width space is the same room.
+            self.app.online_action('join','\uff28\uff2a\uff2b\u200b\uff12\uff13\uff14');self.app.close_online()
             session.join.side_effect=RuntimeError('room not found')
             with self.assertRaises(RuntimeError):self.app.online_action('join','K7QM3X')
             self.app.online_action('host');self.app.close_online()
-        self.assertEqual([e['id'] for e in self.app.recent_sessions()],['room:ABC234'])
+        self.assertEqual(sorted(e['id'] for e in self.app.recent_sessions()),['room:ABC234','room:HJK234'])
 
     def test_diagnostics_never_include_recent_sessions(self):
         self.app.remember_session('direct','friend-home.example:7623');self.app.remember_session('room','K7QM3X')

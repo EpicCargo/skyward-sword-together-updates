@@ -60,10 +60,56 @@ ROOM_ERRORS = {
 }
 _STATUS_ERRORS = {404: "room_not_found", 410: "room_gone", 429: "connect_rate_limited", 503: "relay_unavailable"}
 # Worker close reasons for an established room (worker.mjs revoke/alarm), mapped the same way.
+# Every fixed reason the worker closes a player's room socket with is listed (not "Peer
+# disconnected", sent only to a socket already closing). The host's own
+# channel closes carry no reason and fall back to their code (CLOSE_CODES).
+_RELAY_BUSY = "The room relay could not keep up and closed this connection. Rejoin the room; if it repeats, " \
+              "check your internet connection."
+_ROOM_FAILED = "The room service hit an internal problem and closed the room. Ask the host to create a new room."
+_ROOM_PROTOCOL = "The room service rejected this launcher's data. Update SST, then rejoin the room."
 CLOSE_REASONS = {
     "Room expired": "The room expired (rooms last 6 hours). Ask the host to create a new room.",
     "Host disconnected": "The host left the room. Ask the host to create a new room.",
+    "Room closed": "The host closed this room. Ask the host to create a new room.",
+    "Room replaced": "This room was replaced by a newer one. Ask the host for the current room code.",
+    # Usually one guest over its share of the host socket (the room stays open); on
+    # room revocation a rejoin reports the closed room itself.
+    "Host backpressure": "The host's connection could not keep up, so the room relay dropped this connection. "
+                         "Rejoin the room; if it repeats, the host should check their internet connection.",
+    "Guest backpressure": "Your connection fell too far behind the host, so the room dropped you. "
+                          "Check your internet connection and rejoin.",
+    "Rate limit": "This connection sent data faster than the room service allows. Rejoin the room.",
+    "Channel limit reached": "This room has had too many joins. Ask the host to create a new room.",
+    "Host state lost": _ROOM_FAILED,
+    "Host setup failed": _ROOM_FAILED,
+    "Connection state lost": _ROOM_FAILED,
+    "Connection setup failed": "The room service could not finish connecting you. Rejoin the room.",
+    "Peer transport error": "The room connection failed. Check your internet connection and rejoin.",
+    "Invalid credit acknowledgement": _ROOM_PROTOCOL,
+    "Binary transport required": _ROOM_PROTOCOL,
+    "Data message too large": _ROOM_PROTOCOL,
+    "Invalid host message size": _ROOM_PROTOCOL,
+    "Invalid host operation": _ROOM_PROTOCOL,
+    "Invalid close message": _ROOM_PROTOCOL,
+    "Invalid close reason": _ROOM_PROTOCOL,
+    "Invalid close code": _ROOM_PROTOCOL,
 }
+CLOSE_CODES = {
+    1011: "The host could not open a game connection for you. Rejoin the room.",
+    1013: _RELAY_BUSY,
+}
+
+
+def close_message(ws, default, guest=True):
+    """Fixed player text for how the relay closed ``ws``: its reason first, then (guests) its code.
+
+    Only a guest socket carries the host's reasonless channel closes, so codes are not
+    interpreted for the host's own relay socket.
+    """
+    reason = getattr(ws, "close_reason", "")
+    if reason in CLOSE_REASONS:
+        return CLOSE_REASONS[reason]
+    return CLOSE_CODES.get(getattr(ws, "close_code", None), default) if guest else default
 _ERROR_FIELD = re.compile(rb'"error"\s*:\s*"([a-z_]{1,40})"')
 
 # Native SST frames: u32 LE length (type byte + body), u8 type. ERROR (0x05) carries
@@ -386,6 +432,7 @@ class WebSocket:
         self._last_pong = time.monotonic()
         self._ping_nonce = None
         self.close_reason = ""
+        self.close_code = None
         _bound_socket(sock)
         if isinstance(sock, ssl.SSLSocket):
             self.sock = _TLSIO(sock)
@@ -592,6 +639,7 @@ class WebSocket:
                     if data:
                         code = struct.unpack("!H", data[:2])[0]
                         _close_payload(code)
+                        self.close_code = code
                         try:
                             self.close_reason = data[2:].decode("utf-8")
                         except UnicodeError:
@@ -842,7 +890,7 @@ class HostTunnel(_Tunnel):
             pass
         finally:
             if not self._stop.is_set():
-                self._set("error", CLOSE_REASONS.get(getattr(self._ws, "close_reason", ""), "Room relay disconnected"))
+                self._set("error", close_message(self._ws, "Room relay disconnected", guest=False))
             self._stop.set(); self._ws.close()
             with self._mu:
                 channels = list(self._channels)
@@ -1014,7 +1062,7 @@ class GuestTunnel(_Tunnel):
             # Remote closure ends this room. Local game EOF alone may reopen the
             # bridge for that game's reconnect without losing the invitation.
             if remote_ended and not local_ended.is_set() and not self._stop.is_set():
-                self._fail(CLOSE_REASONS.get(getattr(ws, "close_reason", ""), "Online room disconnected"))
+                self._fail(close_message(ws, "Online room disconnected"))
                 _shutdown(self._listener)
             self._finish(local, ws)
 

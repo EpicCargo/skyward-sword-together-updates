@@ -118,6 +118,41 @@ class HandshakeRefusals(unittest.TestCase):
         self.assertEqual(ws.close_reason, "Room expired")
         self.assertIn("6 hours", transport.CLOSE_REASONS[ws.close_reason])
 
+    def closed(self, code, reason=b""):
+        wire = bytes((0x88, 2 + len(reason))) + struct.pack("!H", code) + reason
+        a, b = socket.socketpair(); self.addCleanup(a.close); self.addCleanup(b.close)
+        ws = transport.WebSocket(a, wire)
+        self.assertIsNone(ws.recv())
+        return ws
+
+    def test_every_worker_close_reason_has_player_text(self):
+        source = (ROOT / "server/rooms/worker.mjs").read_text()
+        reasons = set(re.findall(r'\b(?:stop|disconnect)\(\w+, \d+, "([^"]+)"\)', source))
+        reasons |= set(re.findall(r'\brevoke\("([^"]+)"\)', source))
+        self.assertIn("Guest backpressure", reasons); self.assertIn("Host backpressure", reasons)
+        reasons.discard("Peer disconnected")  # sent only to a socket that is already closing
+        self.assertEqual(sorted(reasons - set(transport.CLOSE_REASONS)), [])
+
+    def test_backpressure_closes_are_actionable_not_generic(self):
+        guest = self.closed(1013, b"Guest backpressure")
+        self.assertEqual(guest.close_code, 1013)
+        message = transport.close_message(guest, "Online room disconnected")
+        self.assertIn("internet connection", message); self.assertIn("rejoin", message)
+        host = self.closed(1001, b"Host backpressure")
+        self.assertIn("host", transport.close_message(host, "Online room disconnected"))
+        self.assertEqual(transport.close_message(host, "Room relay disconnected", guest=False),
+                         transport.CLOSE_REASONS["Host backpressure"])
+
+    def test_reasonless_host_channel_close_uses_its_code_for_guests_only(self):
+        busy = self.closed(1013)
+        self.assertEqual(transport.close_message(busy, "Online room disconnected"), transport.CLOSE_CODES[1013])
+        self.assertEqual(transport.close_message(busy, "Room relay disconnected", guest=False), "Room relay disconnected")
+        refused = self.closed(1011)
+        self.assertIn("game connection", transport.close_message(refused, "Online room disconnected"))
+        # Unknown host-chosen text is never displayed; the code or the default stands in.
+        hostile = self.closed(1000, b"<script>x</script>")
+        self.assertEqual(transport.close_message(hostile, "Online room disconnected"), "Online room disconnected")
+
 
 class CreateRoomRefusals(unittest.TestCase):
     def serve(self, status, body):

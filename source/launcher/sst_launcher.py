@@ -1236,8 +1236,12 @@ class Launcher:
                 raise
             self.report('Room created. Share the code with your friends.' if action=='host' else 'SST started. Connecting to the room…',100)
             if action=='join':
-                joined=''.join(code.split()).replace('-','').upper() if isinstance(code,str) else ''
-                if ROOM_CODE.fullmatch(joined):self.remember_session('room',joined)
+                # Remember the code exactly as the runtime joined it (full-width, pasted
+                # invisible characters and dashes folded). Older runtimes lack the helper.
+                normalize=getattr(getattr(module,'sst_online',None),'normalize_code',None)
+                with contextlib.suppress(Exception):
+                    joined=normalize(code) if callable(normalize) else ''.join(code.split()).replace('-','').upper() if isinstance(code,str) else ''
+                    if isinstance(joined,str) and ROOM_CODE.fullmatch(joined):self.remember_session('room',joined)
             self.log_event('Online '+action+' ok')
         except Exception as exc:
             with self.mutex:self.status.update(error=str(exc),message=str(exc))
