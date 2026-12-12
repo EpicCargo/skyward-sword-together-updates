@@ -225,6 +225,7 @@ test: $(B)/prop_roster_test $(B)/origin_test $(B)/geometry_only_test $(B)/phase_
 	./$(B)/presence_frame_test
 	./$(B)/notice_test
 	./$(B)/notice_net_test
+	./$(B)/catchup_net_test
 	./$(B)/scene_incarnation_test
 	./$(B)/scene_reload_test
 	./$(B)/prop_defeat_test
@@ -514,6 +515,13 @@ test: $(B)/notice_net_test
 
 $(B)/notice_net_test: tests/notice_net_test.c src/sst_notice.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ tests/notice_net_test.c src/sst_notice.c $(LIB) $(LDLIBS)
+
+# Late-joiner catch-up progress: real host with a maximal world, real client, 30 Hz game drain,
+# catch-up diagnostics and notices, a link lost mid catch-up and a quick reconnect (POSIX only).
+test: $(B)/catchup_net_test
+
+$(B)/catchup_net_test: tests/catchup_net_test.c src/sst_notice.c $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ tests/catchup_net_test.c src/sst_notice.c $(LIB) $(LDLIBS)
 
 # Seeded wire fuzz (internet play: hostile peers/relays). Every inbound parser on the client
 # (TCP frames, UDP movement, stream framing, notices) and the embedded host, under ASan/UBSan.

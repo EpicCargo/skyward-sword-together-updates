@@ -154,6 +154,13 @@ You can turn them off with **Show connection notices** in **ESC -> Multiplayer**
 | `Co-op join rejected: REASON.` | The host refused you for good, for example a wrong Room or Team, or a different build. |
 | `Co-op connected.` | You got in after an earlier failed attempt. |
 | `Co-op movement uses TCP: the host never answered UDP. Host: allow and forward UDP on the game port.` | You are playing fine, but movement may be less smooth. The host can forward UDP 7623. |
+| `Catching up with your team...` | After a join or reconnect, the team's progress is still arriving after 1.5 seconds of gameplay. It stays up until the catch-up ends. |
+| `Caught up (N story flags, M chests).` | That catch-up finished: the counts are what the host replayed, not only what was new to you. |
+
+A quick catch-up, or one that finishes on the title screen, shows nothing. If the link drops during a
+catch-up its notice disappears without a "Caught up"; the reconnect starts a fresh catch-up. The two
+catch-up notices need the engine to pass `diag.catchup` into the notice sample (see
+client/src/sst_notice.h); without it they never appear.
 
 A normal first join and a deliberate Disconnect show no notice. These notices are new and have not
 yet been seen in a live session.
