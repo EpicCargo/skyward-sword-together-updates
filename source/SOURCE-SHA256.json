@@ -114,7 +114,7 @@
   "client/tests/gpu_retirement_test.c": "e3a9bbb78f5461f0dd78d9ce9f2526a341ee37d2da6aadff355dbd55f9a0178f",
   "client/tests/hand_offset_test.c": "3e819058714c46cee5858e00a6d66697ec027f784e9daf2303913d507b68763d",
   "client/tests/host_catchup_test.c": "e9d098273e366345be8a0f0c1be22a44835f9a4ce77e2db22008ec620387dcf1",
-  "client/tests/host_controls_test.c": "61be44625e21343cc1aa06c0bb20edcc9858b61d07e47964e41340e86546a706",
+  "client/tests/host_controls_test.c": "81e8ff80f8d78cac7de24dbeb71d815faf0019997471125f7756d2d671248fba",
   "client/tests/host_e2e.py": "818616162ab4cd903433be9a4599dbd417a42913316ee2be486ce8350fd678fe",
   "client/tests/host_fixture.c": "0dfea6fbfe6fec6cb0e936a0ddfe8956c4c38afe9d6e27d0a833d53e90ad49b1",
   "client/tests/host_id_wrap_test.c": "5dedc4a834ec9914c4fc635a5be01d4e1c766c0109529b9cc841165e0c68c775",

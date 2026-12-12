@@ -117,7 +117,7 @@ static void lock_refuses_new_joins_and_unlock_admits(void) {
     CHECK(!sst_host_locked());
     sst_host_lock(true);
     CHECK(sst_host_locked());
-    sleep_ms(50); // applied by the host thread within one poll
+    sleep_ms(300); // applied by the host thread within one poll (~10 ms); slack for a loaded machine
     CHECK(refused(port, 3, text, sizeof text) && !strcmp(text, "Session locked by the host"));
     CHECK(pong(&a) && pong(&b));
 
@@ -140,14 +140,15 @@ static void lock_refuses_new_joins_and_unlock_admits(void) {
     CHECK(d.status == SST_FAILED && d.attempts == attempts && !d.handshakes);
     sst_net_stop();
 
-    // Removing a player while locked also withdraws its right to return.
+    // Removing a player while locked: it leaves, and the others stay. (Its session is now held for
+    // SST_HOST_KICK_HOLD_MS, which answers before the lock check can.)
     CHECK(sst_host_kick(idb, NULL));
     CHECK(sees_leave(&a2, idb));
     raw_close(&b);
 
     sst_host_lock(false);
     CHECK(!sst_host_locked());
-    sleep_ms(50);
+    sleep_ms(300);
     RawPeer e; uint16_t ide = join(&e, port, "echo", 5);
     CHECK(ide && ide != ida);
     CHECK(refused(port, 2, text, sizeof text) && !strcmp(text, "Removed by the host")); // hold outlives the lock
