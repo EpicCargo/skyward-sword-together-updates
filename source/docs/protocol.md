@@ -723,6 +723,15 @@ a later request (the cache is write-once per index and new claims are forwarded 
 request restarts the flag cursor and only its own token is acknowledged. The Node
 relay emits it after its synchronous team-cache replay. All messages use reliable TCP.
 
+The request sent after every handshake is tagged too (same form, no wire change), with its own
+token from the same serial as tracked requests, so the client can tell when the join catch-up ends.
+Client-side progress (`SstNetDiag.catchup`) counts distinct replayed flag keys and chest indices
+(sender ID 0, before the marker), receipt snapshots and elapsed time; the protocol carries no
+totals, so there is no expected count. The catch-up is complete once its marker arrived and the
+game drained the flag and chest queues. A later tracked request supersedes the token at the host,
+and the catch-up then follows the newer token. A disconnect aborts it; the next handshake starts a
+new one.
+
 The client keeps one active tracked request. Its serial survives connection restarts;
 active/completed state is cleared on disconnect. A different request supersedes the
 old token. Malformed/mismatched markers are ignored. A replay is ready only after its

@@ -17,6 +17,7 @@ extern "C" {
 #define SST_NOTICE_LEAVE_SETTLE_MS 500 // a roster drop must survive this long to be a real "left"
 #define SST_NOTICE_ROSTER_SETTLE_MS 250 // peers listed right after a handshake (host JOIN replay) are not news
 #define SST_NOTICE_UNSHOWN_MS 15000  // drop a notice that never became drawable (title, long loads)
+#define SST_NOTICE_CATCHUP_SLOW_MS 1500 // in-game wait before a catch-up is announced
 #define SST_NOTICE_MAX 4
 #define SST_NOTICE_TEXT 200
 
@@ -29,6 +30,8 @@ typedef enum {
     SST_NOTICE_PEER_LEFT,
     SST_NOTICE_JOIN_FAILED,   // a join that never reached ONLINE failed (retrying, or rejected for good)
     SST_NOTICE_UDP_BLOCKED,   // online, but the host never answered UDP: movement uses TCP
+    SST_NOTICE_CATCHING_UP,   // a handshake catch-up has kept gameplay waiting SST_NOTICE_CATCHUP_SLOW_MS
+    SST_NOTICE_CAUGHT_UP,     // that announced catch-up completed
 } SstNoticeKind;
 
 typedef struct { uint16_t id; char name[SST_STR]; } SstNoticePeer;
@@ -49,6 +52,7 @@ typedef struct {
     bool in_game;             // gameplay is running (not title/file select/loading); menu state ignored
     bool drawable;            // in_game, notices enabled and the menu is closed
     unsigned udp_state;       // optional: sst_net_diag().udp_state (SstUdpState); 0 = off/unknown
+    SstNetCatchup catchup;    // optional: sst_net_diag().catchup; all zero = no catch-up notices
 } SstNoticeSample;
 
 typedef struct {
@@ -69,6 +73,13 @@ typedef struct {
     int peer_count;
     SstNoticePeer peers[SST_MAX_PLAYERS];
     struct { SstNoticePeer peer; uint64_t at_ms; bool used; } leaving[SST_MAX_PLAYERS];
+    // Catch-up being followed: announced only after SST_NOTICE_CATCHUP_SLOW_MS of gameplay spent
+    // waiting for it (time on the title screen or loading does not count), and "caught up" only
+    // follows an announced one, so quick catch-ups stay silent.
+    uint32_t catchup_serial;
+    uint64_t catchup_wait_ms;  // in-game time spent waiting so far
+    uint64_t catchup_last_ms;  // previous in-game sample while waiting (0: none)
+    bool catchup_announced, catchup_closed;
     int count;
     SstNotice notices[SST_NOTICE_MAX]; // oldest first
 } SstNoticeState;

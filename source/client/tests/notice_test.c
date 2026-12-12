@@ -434,6 +434,135 @@ static void test_startup_torn_roster_is_silent(void) {
     CHECK(has(&st, 2000 + SST_NOTICE_LEAVE_SETTLE_MS + 100, SST_NOTICE_PEER_LEFT, "Bob"));
 }
 
+// ---------------------------------------------------------------- handshake catch-up progress
+static SstNetCatchup cu(uint32_t serial, bool active) { SstNetCatchup c = {0}; c.serial = serial; c.active = active; return c; }
+static SstNetCatchup cu_done(uint32_t serial, unsigned story, unsigned chests) {
+    SstNetCatchup c = cu(serial, false); c.marker = c.complete = true; c.story_flags = story; c.chests = chests; return c;
+}
+// Feed `s` every 16 ms over [from, to).
+static void frames(SstNoticeState *st, const SstNoticeSample *s, uint64_t from, uint64_t to) {
+    for (uint64_t t = from; t < to; t += 16) sst_notice_observe(st, s, t);
+}
+static int count_kind(const SstNoticeState *st, SstNoticeKind kind) {
+    int n = 0; for (int i = 0; i < st->count; i++) n += st->notices[i].kind == kind; return n;
+}
+
+// A quick catch-up (well under 1.5 s) is silent: no progress and no "caught up".
+static void test_catchup_quick_is_silent(void) {
+    SstNoticeState st; sst_notice_init(&st);
+    SstNoticeSample s = online(1, 0); sst_notice_observe(&st, &s, 0);
+    s.catchup = cu(1, true); frames(&st, &s, 16, 1200);
+    s.catchup = cu_done(1, 40, 3); frames(&st, &s, 1200, 6000);
+    CHECK(st.count == 0 && !sst_notice_pending(&st));
+}
+
+// A slow one: "Catching up" after 1.5 s of gameplay, held fully visible while it runs (longer than
+// the normal 4 s), then replaced by "Caught up (N story flags, M chests)".
+static void test_catchup_slow_progress_then_done(void) {
+    SstNoticeState st; sst_notice_init(&st);
+    SstNoticeSample s = online(1, 0); sst_notice_observe(&st, &s, 0);
+    s.catchup = cu(1, true);
+    frames(&st, &s, 16, 1400);
+    CHECK(!has(&st, 1400, SST_NOTICE_CATCHING_UP, NULL));
+    frames(&st, &s, 1400, 1600);
+    CHECK(has(&st, 1600, SST_NOTICE_CATCHING_UP, "Catching up with your team..."));
+    frames(&st, &s, 1600, 9000); // 7.4 s more: still up, still opaque, announced once
+    SstNotice v[SST_NOTICE_MAX]; int n = visible(&st, 9000, v);
+    CHECK(n == 1 && v[0].kind == SST_NOTICE_CATCHING_UP && sst_notice_alpha(&v[0], 9000) == 1.0f);
+    s.catchup = cu_done(1, 1234, 1); sst_notice_observe(&st, &s, 9016);
+    CHECK(!has(&st, 9016, SST_NOTICE_CATCHING_UP, NULL));
+    CHECK(has(&st, 9016, SST_NOTICE_CAUGHT_UP, "Caught up (1234 story flags, 1 chest)."));
+    frames(&st, &s, 9032, 9016 + SST_NOTICE_SHOW_MS + 100); // shown once, then gone
+    CHECK(st.count == 0);
+    s.catchup = cu_done(1, 1, 0); frames(&st, &s, 14000, 15000); // same serial: no repeat
+    CHECK(st.count == 0);
+}
+
+// Waiting on the title screen or a loading screen does not count; only gameplay time waited does.
+// A catch-up that completes before gameplay starts is never announced.
+static void test_catchup_only_in_game(void) {
+    SstNoticeState st; sst_notice_init(&st);
+    SstNoticeSample s = online(1, 0); s.in_game = s.drawable = false; sst_notice_observe(&st, &s, 0);
+    s.catchup = cu(1, true); frames(&st, &s, 16, 20000);
+    s.in_game = s.drawable = true; frames(&st, &s, 20000, 21000); // 1 s of gameplay: not yet
+    CHECK(!has(&st, 21000, SST_NOTICE_CATCHING_UP, NULL));
+    s.in_game = s.drawable = false; frames(&st, &s, 21000, 25000); // a load
+    s.in_game = s.drawable = true; frames(&st, &s, 25000, 25400);
+    CHECK(!has(&st, 25400, SST_NOTICE_CATCHING_UP, NULL));
+    frames(&st, &s, 25400, 25700); // 1.0 + 0.6 s of gameplay
+    CHECK(has(&st, 25700, SST_NOTICE_CATCHING_UP, NULL));
+    // Completing while off-game (back on the title screen): withdrawn, nothing reported later.
+    s.in_game = s.drawable = false; s.catchup = cu_done(1, 9, 9); sst_notice_observe(&st, &s, 26000);
+    s.in_game = s.drawable = true; frames(&st, &s, 26016, 27000);
+    CHECK(st.count == 0);
+    // Completing entirely off-game.
+    sst_notice_init(&st);
+    s.in_game = s.drawable = false; s.catchup = cu(0, false); sst_notice_observe(&st, &s, 0);
+    s.catchup = cu(2, true); frames(&st, &s, 16, 30000);
+    s.catchup = cu_done(2, 500, 50); frames(&st, &s, 30000, 30100);
+    s.in_game = s.drawable = true; frames(&st, &s, 30100, 35000);
+    CHECK(st.count == 0);
+}
+
+// Menu open while announced: deferred like other notices, shown once it closes.
+static void test_catchup_menu_defers(void) {
+    SstNoticeState st; sst_notice_init(&st);
+    SstNoticeSample s = online(1, 0); sst_notice_observe(&st, &s, 0);
+    s.catchup = cu(1, true); s.drawable = false; frames(&st, &s, 16, 2000);
+    CHECK(count_kind(&st, SST_NOTICE_CATCHING_UP) == 1 && !has(&st, 2000, SST_NOTICE_CATCHING_UP, NULL));
+    s.drawable = true; sst_notice_observe(&st, &s, 2016);
+    CHECK(has(&st, 2016, SST_NOTICE_CATCHING_UP, NULL));
+}
+
+// Link lost mid catch-up: progress withdrawn, no "caught up" from the dead connection. The
+// reconnect's own catch-up (new serial) starts over: quick is silent; slow is announced again and
+// reports only its own counts.
+static void test_catchup_reconnect(void) {
+    SstNoticeState st; sst_notice_init(&st);
+    SstNoticeSample s = online(1, 0); sst_notice_observe(&st, &s, 0);
+    s.catchup = cu(1, true); frames(&st, &s, 16, 2000);
+    CHECK(has(&st, 2000, SST_NOTICE_CATCHING_UP, NULL));
+    SstNoticeSample lost = offline(SST_CONNECTING, 1, "Connection closed by the host");
+    lost.failure = SST_FAIL_CLOSED;
+    lost.catchup = cu(1, false); lost.catchup.aborted = true; lost.catchup.story_flags = 77;
+    sst_notice_observe(&st, &lost, 2016);
+    CHECK(!has(&st, 2016, SST_NOTICE_CATCHING_UP, NULL) && has(&st, 2016, SST_NOTICE_RECONNECTING, NULL));
+    frames(&st, &lost, 2032, 4000);
+    SstNoticeSample back = online(2, 0); back.catchup = cu(2, true);
+    sst_notice_observe(&st, &back, 4000);
+    CHECK(has(&st, 4000, SST_NOTICE_RECONNECTED, "restored"));
+    back.catchup = cu_done(2, 3, 0); frames(&st, &back, 4016, 9000);
+    CHECK(count_kind(&st, SST_NOTICE_CAUGHT_UP) == 0 && count_kind(&st, SST_NOTICE_CATCHING_UP) == 0);
+    // Teardown while ONLINE (failure set) also withdraws, and a slow reconnect catch-up is new news.
+    SstNoticeSample again = online(3, 0); again.catchup = cu(3, true); frames(&st, &again, 9000, 11000);
+    CHECK(has(&st, 11000, SST_NOTICE_CATCHING_UP, NULL));
+    again.failure = SST_FAIL_SILENT; sst_notice_observe(&st, &again, 11016);
+    CHECK(count_kind(&st, SST_NOTICE_CATCHING_UP) == 0);
+    SstNoticeSample fourth = online(4, 0); fourth.catchup = cu(4, true); frames(&st, &fourth, 12000, 14000);
+    fourth.catchup = cu_done(4, 1, 2); sst_notice_observe(&st, &fourth, 14000);
+    CHECK(has(&st, 14000, SST_NOTICE_CAUGHT_UP, "Caught up (1 story flag, 2 chests)."));
+}
+
+// Catch-up notices have their own slot: they never replace link, UDP or roster notices.
+static void test_catchup_own_slot(void) {
+    SstNoticeState st; sst_notice_init(&st);
+    SstNoticeSample s = online(1, 0); sst_notice_observe(&st, &s, 0);
+    s.udp_state = SST_UDP_STATE_BLOCKED; s.catchup = cu(1, true);
+    add_peer(&s, 2, "Zelda"); frames(&st, &s, 300, 2000);
+    CHECK(has(&st, 2000, SST_NOTICE_UDP_BLOCKED, NULL) && has(&st, 2000, SST_NOTICE_PEER_JOINED, "Zelda"));
+    CHECK(has(&st, 2000, SST_NOTICE_CATCHING_UP, NULL));
+    s.catchup = cu_done(1, 0, 0); sst_notice_observe(&st, &s, 2016);
+    CHECK(has(&st, 2016, SST_NOTICE_UDP_BLOCKED, NULL) && has(&st, 2016, SST_NOTICE_CAUGHT_UP, "(0 story flags, 0 chests)"));
+    CHECK(count_kind(&st, SST_NOTICE_CATCHING_UP) == 0);
+}
+
+// No catch-up input (an engine without the wiring): all zero, never anything.
+static void test_catchup_absent(void) {
+    SstNoticeState st; sst_notice_init(&st);
+    SstNoticeSample s = online(1, 0); frames(&st, &s, 0, 10000);
+    CHECK(st.count == 0);
+}
+
 int main(void) {
     RUN(test_startup_is_silent);
     RUN(test_startup_torn_roster_is_silent);
@@ -459,6 +588,13 @@ int main(void) {
     RUN(test_lost_then_rejected_no_join_notice);
     RUN(test_udp_blocked_notice);
     RUN(test_udp_state_verdict);
+    RUN(test_catchup_quick_is_silent);
+    RUN(test_catchup_slow_progress_then_done);
+    RUN(test_catchup_only_in_game);
+    RUN(test_catchup_menu_defers);
+    RUN(test_catchup_reconnect);
+    RUN(test_catchup_own_slot);
+    RUN(test_catchup_absent);
     fprintf(stderr, "%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

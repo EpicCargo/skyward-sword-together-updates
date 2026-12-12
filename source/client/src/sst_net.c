@@ -106,6 +106,15 @@ static SstChestReward in_chests[SST_CHESTS];
 static int chest_n;
 static bool world_request;
 static uint32_t refresh_serial, refresh_active, refresh_done;
+// Handshake catch-up progress (SstNetCatchup). Its token comes from refresh_serial, so it never
+// equals a tracked refresh token; a later tagged request supersedes it at the host (which then
+// acknowledges only the newest token and restarts its flag pass), so the catch-up follows that
+// token. Distinct keys make the restarted pass count once. Guarded by mu.
+static SstNetCatchup catchup;
+static uint32_t catchup_token;
+static uint64_t catchup_at;
+static uint64_t catchup_flag_seen[FLAG_KEYS / 64];
+static uint64_t catchup_chest_seen[(SST_CHESTS + 63) / 64];
 static bool ping_pending, have_rtt;
 static uint32_t ping_token;
 // Area-entry barrier: a PING queued just before each SCENE, including the one re-sent after a
@@ -510,6 +519,44 @@ static int take_spill(Flag *out, int max) {
 }
 static void clear_spill(void) { free(in_spill); in_spill = NULL; in_spill_n = in_spill_cursor = 0; }
 
+// Handshake catch-up bookkeeping. Callers hold mu.
+static bool catchup_receiving(void) { return catchup.active && !catchup.marker; }
+static void catchup_begin(void) {
+    uint32_t serial = catchup.serial + 1 ? catchup.serial + 1 : 1;
+    memset(&catchup, 0, sizeof catchup);
+    memset(catchup_flag_seen, 0, sizeof catchup_flag_seen); memset(catchup_chest_seen, 0, sizeof catchup_chest_seen);
+    if (!++refresh_serial) ++refresh_serial;
+    catchup.serial = serial; catchup.active = true;
+    catchup_token = refresh_serial; catchup_at = sst_now_ms();
+}
+static void catchup_flag(unsigned kind, unsigned index) {
+    unsigned k = kind * 65536u + index;
+    if (!catchup_receiving() || k >= FLAG_KEYS || catchup_flag_seen[k / 64] >> (k % 64) & 1) return;
+    catchup_flag_seen[k / 64] |= 1ull << (k % 64);
+    catchup.flags++; if (!kind) catchup.story_flags++;
+}
+static void catchup_chest(unsigned index) {
+    if (!catchup_receiving() || index >= SST_CHESTS || catchup_chest_seen[index / 64] >> (index % 64) & 1) return;
+    catchup_chest_seen[index / 64] |= 1ull << (index % 64);
+    catchup.chests++;
+}
+// Completion: the marker arrived and the game drained everything queued before it.
+static void catchup_settle(uint64_t now) {
+    catchup.pending = (unsigned)in_n + in_spill_n + (unsigned)chest_n;
+    if (catchup.active) catchup.elapsed_ms = now >= catchup_at ? now - catchup_at : 0;
+    if (!catchup.active || !catchup.marker || catchup.pending) return;
+    catchup.active = false; catchup.complete = true;
+    sst_netdiag_event("catch-up %u complete: %u flags (%u story), %u chests, %u receipts in %llu ms", catchup.serial,
+                      catchup.flags, catchup.story_flags, catchup.chests, catchup.receipts,
+                      (unsigned long long)catchup.elapsed_ms);
+}
+static void catchup_abort(void) {
+    if (!catchup.active) return;
+    uint64_t now = sst_now_ms();
+    catchup.elapsed_ms = now >= catchup_at ? now - catchup_at : 0;
+    catchup.active = false; catchup.aborted = true;
+}
+
 // Caller holds mu. Drain old flags AND damage before asking for replacement snapshots.
 // Retain a pending refresh across the cooldown or a stalled outgoing socket.
 static void recover_after_drain(void) {
@@ -703,8 +750,12 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
         }
         out_n = 0;
         memset(out_flag_slots, 0, sizeof out_flag_slots);
-        b.n = 0;
+        // Tagged (protocol37 form, no wire change): WORLD_DONE tells the catch-up progress when
+        // the host finished. The token is the catch-up's own, not a tracked refresh.
+        catchup_begin();
+        b.n = 0; put32(&b, catchup_token);
         queue_frame(T_WORLD_REQUEST, &b);
+        b.n = 0;
         queue_frame(T_RESYNC, &b);
         break;
     }
@@ -814,6 +865,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
         uint16_t from = get16(&r);
         Flag f = {.from = from};
         f.kind = get8(&r); f.index = get16(&r); f.value = get8(&r);
+        if (!r.bad && r.o == n && !from) catchup_flag(f.kind, f.index); // replay flags come from sender 0
         if (!r.bad && r.o == n && !queue_flag(in_flags, &in_n, in_flag_slots, f) && !spill_flag(f)) {
             recovery_needed = true;
             refresh_active = refresh_done = 0; // a partial replay cannot acknowledge recovery
@@ -823,6 +875,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
     case T_WORLD_DONE: {
         uint32_t token = get32(&r);
         if (!r.bad && n == 4 && token && token == refresh_active) refresh_done = token;
+        if (!r.bad && n == 4 && token && token == catchup_token && catchup_receiving()) catchup.marker = true;
         break;
     }
     case T_RESYNC:
@@ -832,6 +885,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
         SstChestReward reward = {.from = get16(&r)};
         reward.index = get16(&r); reward.item = get16(&r);
         if (r.bad || r.o != n || !sst_chest_valid(&reward)) break;
+        if (!reward.from) catchup_chest(reward.index);
         int i;
         for (i = 0; i < chest_n; i++) if (in_chests[i].index == reward.index) break;
         if (i == chest_n && chest_n < SST_CHESTS) in_chests[chest_n++] = reward;
@@ -967,6 +1021,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
             break;
         }
         if (!sst_pickup_commit_decode(body, n, &commit)) break;
+        if (commit.snapshot && catchup_receiving()) catchup.receipts++;
         // Sent before the host processed our latest SCENE (see scene_barrier): for the area we
         // entered it may name a dead incarnation, and its current receipts follow as snapshots.
         if (scene_barrier && have_scene && sst_world_same_area(&commit.pickup.scene, &my_scene)) break;
@@ -1203,6 +1258,7 @@ out:
     in_n = enemy_n = motion_n = anim_n = chest_n = prop_n = prop_event_n = 0; motion_incumbent_at = 0; motion_eligible_since = 0; world_request = false;
     forget_pickups(0);
     refresh_active = refresh_done = 0;
+    catchup_abort(); // a partial catch-up never completes; the next handshake starts a new one
     memset(in_flag_slots, 0, sizeof in_flag_slots); clear_spill(); recovery_needed = false;
     pthread_mutex_unlock(&mu);
     sst_socket_close(fd);
@@ -1281,6 +1337,7 @@ void sst_net_start(const SstConfig *c) {
     forget_pickups(0);
     prop_rate_at = 0; prop_carries = prop_places = 0;
     refresh_active = refresh_done = 0;
+    { uint32_t serial = catchup.serial; memset(&catchup, 0, sizeof catchup); catchup.serial = serial; catchup_token = 0; }
     memset(players, 0, sizeof players); sst_rig_remote_reset(); publish_players(); // no LEAVE follows for these players
     failure=SST_FAIL_NONE;attempts=consecutive_failures=handshakes=0;retry_at=handshake_at=0;
     connect_timeout_ms=env_ms("SST_CONNECT_TIMEOUT_MS",5000);
@@ -1351,6 +1408,7 @@ SstNetDiag sst_net_diag(void) {
     d.udp_state=sst_udp_state(cfg.use_udp,status==SST_ONLINE,handshakes && now>=handshake_at?now-handshake_at:0,
                               udp_offered,udp_active,udp_probes_sent,udp_probes_acked);
     d.session_full=failure==SST_FAIL_REJECTED && !strncmp(last_error,"Session full",12);
+    catchup_settle(now);d.catchup=catchup;
     pthread_mutex_unlock(&mu);return d;
 }
 const char *sst_net_diag_hint(const SstNetDiag *d) {
@@ -1449,7 +1507,7 @@ void sst_net_poll_flags(SstFlagFn fn, void *user) {
     memcpy(local, in_flags, n * sizeof *local);
     in_n = 0;
     n += take_spill(local + n, FLAG_QUEUE - n); // a replay's excess, one queue's worth per frame
-    memset(in_flag_slots, 0, sizeof in_flag_slots); recover_after_drain();
+    memset(in_flag_slots, 0, sizeof in_flag_slots); recover_after_drain(); catchup_settle(sst_now_ms());
     pthread_mutex_unlock(&mu);
     for (int i = 0; i < n; i++) fn(local[i].kind, local[i].index, local[i].value, local[i].from, user);
 }
@@ -1467,6 +1525,7 @@ uint32_t sst_net_request_world_tracked(void) {
     if (status == SST_ONLINE && !recovery_needed && send_len <= 64 * 1024) {
         if (!++refresh_serial) ++refresh_serial;
         token = refresh_active = refresh_serial; refresh_done = 0;
+        if (catchup_receiving()) catchup_token = token; // the host now acknowledges only this token
         Buf b = {0}; put32(&b, token); queue_frame(T_WORLD_REQUEST, &b);
         b.n = 0; queue_frame(T_RESYNC, &b);
     }
@@ -1660,7 +1719,7 @@ void sst_net_send_chest(const SstChestReward *r) {
 void sst_net_poll_chests(SstChestFn fn, void *user) {
     SstChestReward batch[SST_CHESTS];
     pthread_mutex_lock(&mu);
-    int n = chest_n; memcpy(batch, in_chests, n * sizeof *batch); chest_n = 0;
+    int n = chest_n; memcpy(batch, in_chests, n * sizeof *batch); chest_n = 0; catchup_settle(sst_now_ms());
     pthread_mutex_unlock(&mu);
     if (fn) for (int i = 0; i < n; i++) fn(&batch[i], user);
 }

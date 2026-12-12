@@ -116,6 +116,25 @@ typedef enum {
     SST_FAIL_CONNECT_UNREACHABLE, SST_FAIL_CONNECT_OTHER, SST_FAIL_HANDSHAKE_TIMEOUT, SST_FAIL_REJECTED,
     SST_FAIL_CLOSED, SST_FAIL_SILENT, SST_FAIL_SOCKET,
 } SstNetFailure;
+// Progress of the catch-up every handshake starts: a tagged WORLD_REQUEST whose replay (CHEST,
+// teammate poses, area pickup receipts, FLAG, WORLD_DONE) the host paces. The protocol announces
+// no totals, so progress is what arrived: distinct replayed flag keys and chest indices (sender 0,
+// before the marker), receipt snapshots, elapsed time and the marker. Complete means WORLD_DONE
+// arrived and the game drained every flag/chest queued before it. Local only, never on the wire.
+typedef struct {
+    uint32_t serial;      // advances on every handshake catch-up this process requested; 0: none yet
+    bool active;          // requested on the current connection, not complete yet
+    bool marker;          // WORLD_DONE arrived (the host finished sending)
+    bool complete;        // marker arrived and the game consumed the replay
+    bool aborted;         // the connection ended first; a reconnect starts a new serial
+    uint64_t elapsed_ms;  // since the request; frozen on completion or abort
+    unsigned flags;       // distinct replayed flag keys (all kinds)
+    unsigned story_flags; // of which kind 0 (story)
+    unsigned chests;      // distinct replayed chest/receipt indices
+    unsigned receipts;    // area pickup receipt snapshots
+    unsigned pending;     // received flags/chests the game has not consumed yet
+} SstNetCatchup;
+
 typedef struct {
     SstStatus status;
     SstNetPhase phase;
@@ -135,6 +154,7 @@ typedef struct {
     uint64_t enemy_rx_age_ms, motion_rx_age_ms;
     unsigned udp_state; // SstUdpState (sst_udp.h); sst_udp_state_text() explains it
     bool session_full; // the last rejection was "Session full": retryable, nothing to fix
+    SstNetCatchup catchup; // the latest handshake catch-up
 } SstNetDiag;
 SstNetDiag sst_net_diag(void);
 const char *sst_net_phase_name(SstNetPhase phase);
