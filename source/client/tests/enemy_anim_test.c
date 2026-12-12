@@ -642,8 +642,100 @@ static void test_sender_pause(void) {
     sst_anim_sender_pause(NULL);
 }
 
+// Ownership robustness (COOP-REMAINING item 3).
+// The engine observes only while this client owns the area. As a follower the sender is not fed, so
+// on regaining ownership the first frame delta spans the whole gap: it must not be read as a speed.
+static void test_sender_gap(void) {
+    SstAnimSender tx; sst_anim_sender_begin(&tx, &area, 1);
+    SstAnimNative n = {.state = S_WAIT, .clip = IDLE, .mode = 0, .frame = 0, .length = 60, .rate = 1};
+    SstEnemyAnim m = {0}; uint64_t t = 1000; float f = 0;
+    for (int i = 0; i < 40; i++, t += 33) { // 30 frames per second
+        n.frame = fmodf(f, 60); f += 0.99f;
+        if (sst_anim_sender_observe(&tx, KEY, INSTANCE, PROFILE, &n, t, &m)) CHECK(m.speed == 0 || fabsf(m.speed - 30) < 0.5f);
+    }
+    CHECK(fabsf(m.speed - 30) < 0.5f);
+    unsigned seq = m.sequence; uint8_t clip_serial = m.clip_serial, state_serial = m.state_serial;
+    t += 10000; f += 300.3f;                 // ten seconds as a follower, then owner again
+    n.frame = fmodf(f, 60);
+    CHECK(sst_anim_sender_observe(&tx, KEY, INSTANCE, PROFILE, &n, t, &m)); // refresh is due at once
+    CHECK(m.sequence == seq + 1 && m.clip_serial == clip_serial && m.state_serial == state_serial);
+    CHECK(m.speed == 0);                     // unknown again, not 0.75 x the old speed
+    bool measured = false;
+    for (int i = 0; i < 12; i++) {
+        t += 33; f += 0.99f; n.frame = fmodf(f, 60);
+        if (sst_anim_sender_observe(&tx, KEY, INSTANCE, PROFILE, &n, t, &m)) {
+            CHECK(m.speed == 0 || fabsf(m.speed - 30) < 0.5f);
+            measured = measured || m.speed != 0;
+        }
+    }
+    CHECK(measured);                         // the first rate measured after the gap is sent
+    // A one-shot that was restarted during the gap is still a new clip instance.
+    n = (SstAnimNative){.state = S_ATTACK, .clip = ATTACK, .mode = 1, .frame = 25, .length = 30, .rate = 1};
+    t += 33; CHECK(sst_anim_sender_observe(&tx, KEY, INSTANCE, PROFILE, &n, t, &m));
+    clip_serial = m.clip_serial;
+    t += 5000; n.frame = 4;
+    CHECK(sst_anim_sender_observe(&tx, KEY, INSTANCE, PROFILE, &n, t, &m) && m.clip_serial == (uint8_t)(clip_serial + 1));
+}
+// A sample is steered only while its sender is the elected owner, or the previous owner inside the
+// handoff grace. Otherwise a player that paused, left or lost the election keeps driving frames
+// until the 600 ms timeout, although receive() already refuses its packets.
+static void test_steer_source(void) {
+    fresh(2, 1000, SST_ANIM_POLICY_FRAMES);
+    SstAnimNative n = {.state = S_WAIT, .clip = IDLE, .mode = 0, .frame = 40, .length = 60};
+    SstEnemyAnim a = arriving(2, 1, 1000); a.speed = 0;
+    CHECK(sst_anim_receive(&follower, &a, 1000));
+    CHECK(steer(&n, 1010).action == SST_ANIM_SET_FRAME);
+    sst_anim_begin_at(&follower, &area, 1, 3, 1050);                      // owner 2 -> 3
+    CHECK(steer(&n, 1050 + SST_ANIM_HANDOFF_MS).action == SST_ANIM_SET_FRAME); // grace: continuous
+    CHECK(steer(&n, 1051 + SST_ANIM_HANDOFF_MS).action == SST_ANIM_NONE); // then player 2 is nobody
+    a = arriving(3, 1, 1500); a.speed = 0;
+    CHECK(sst_anim_receive(&follower, &a, 1500) && steer(&n, 1500).action == SST_ANIM_SET_FRAME);
+    // Two handoffs in a row (2 -> 3 -> 4): only the latest previous owner has a grace.
+    fresh(2, 1000, SST_ANIM_POLICY_FRAMES);
+    a = arriving(2, 1, 1000); a.speed = 0; sst_anim_receive(&follower, &a, 1000);
+    sst_anim_begin_at(&follower, &area, 1, 3, 1050);
+    sst_anim_begin_at(&follower, &area, 1, 4, 1100);
+    CHECK(steer(&n, 1100).action == SST_ANIM_NONE);
+    float rate;
+    SstAnimCommand none = steer(&n, 1100);
+    CHECK(!sst_anim_rate_to_write(&follower, KEY, INSTANCE, &none, &n, 1.0f, 1100, &rate));
+}
+// A one-shot the owner has finished holds no phase: it must not fast-forward (skip) the same clip
+// that the follower's own AI has just started. An owner that is still playing or restarts it does.
+static void test_stopped_one_shot(void) {
+    fresh(2, 1000, SST_ANIM_POLICY_FRAMES);
+    SstAnimNative n = {.state = S_ATTACK, .clip = ATTACK, .mode = 1, .frame = 5, .length = 30};
+    SstEnemyAnim a = arriving(2, 1, 1000);
+    a.state = S_ATTACK; a.clip = ATTACK; a.mode = 1; a.length = 30; a.frame = 29; a.speed = 0;
+    CHECK(sst_anim_receive(&follower, &a, 1000));
+    SstAnimCommand c = steer(&n, 1000);
+    CHECK(c.action == SST_ANIM_KEEP && c.frame == 5);
+    n.frame = 26; CHECK(steer(&n, 1010).action == SST_ANIM_KEEP);        // nor a nudge to the end
+    a = arriving(2, 2, 1100); a.state = S_ATTACK; a.clip = ATTACK; a.mode = 1; a.length = 30; a.frame = 30; a.speed = 30;
+    sst_anim_receive(&follower, &a, 1100);                                // sitting exactly on its end
+    n.frame = 5; CHECK(steer(&n, 1100).action == SST_ANIM_KEEP);
+    a = arriving(2, 3, 1200); a.state = S_ATTACK; a.clip = ATTACK; a.mode = 1; a.length = 30; a.frame = 20; a.speed = 30;
+    sst_anim_receive(&follower, &a, 1200);                                // still playing: phase reference
+    c = steer(&n, 1200); CHECK(c.action == SST_ANIM_SET_FRAME && c.frame == 20);
+    a = arriving(2, 4, 1300); a.state = S_ATTACK; a.clip = ATTACK; a.mode = 1; a.length = 30; a.frame = 0; a.speed = 30; a.clip_serial = 10;
+    sst_anim_receive(&follower, &a, 1300);                                // owner restart rephases as before
+    n.frame = 28; c = steer(&n, 1300); CHECK(c.action == SST_ANIM_SET_FRAME && c.frame == 0);
+    // Reversed one-shots stop at their start.
+    a = arriving(2, 5, 1400); a.state = S_ATTACK; a.clip = ATTACK; a.mode = 3; a.length = 30; a.frame = 0; a.speed = 0; a.clip_serial = 11;
+    sst_anim_receive(&follower, &a, 1400);
+    n.mode = 3; n.frame = 25; CHECK(steer(&n, 1400).action == SST_ANIM_KEEP);
+    // Loops are unaffected: frame length-1 of a loop is an ordinary phase.
+    a = arriving(2, 6, 1500); a.frame = 59; a.speed = 0; a.clip_serial = 12;
+    sst_anim_receive(&follower, &a, 1500);
+    SstAnimNative idle = {.state = S_WAIT, .clip = IDLE, .mode = 0, .frame = 30, .length = 60};
+    CHECK(steer(&idle, 1500).action == SST_ANIM_SET_FRAME);
+}
+
 int main(void) {
     test_sender_pause();
+    test_sender_gap();
+    test_steer_source();
+    test_stopped_one_shot();
     test_bridge_helpers();
     test_bridge_playout();
     test_rate();

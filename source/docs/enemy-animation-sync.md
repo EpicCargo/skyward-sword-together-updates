@@ -193,6 +193,8 @@ Follower (`sst_anim_steer`), per actor per tick, returns a command:
 | no fresh owner data (600 ms) / wrong instance / invalid native read | `NONE`: native AI alone |
 | policy STATES, states differ, owner state ≥ 100 ms old | `change_state` (at most once per 500 ms per state/serial); no clip forcing across states |
 | clips differ (policy CLIPS/STATES) | `SET_CLIP` with predicted frame, blend 4; cooldown 200 ms unless the owner's serial changes |
+| sample not from the current owner (or the previous one within 400 ms of the handoff) | `NONE` |
+| same clip, a one-shot the owner has finished (resting on its last frame) | `KEEP`: the follower's own run plays out |
 | same clip, error ≤ 1.5 frames | `KEEP` |
 | same clip, error ≤ 10 frames | `NUDGE`: pull 25% of the part outside the dead zone (no overshoot) |
 | same clip, larger error or owner restart | `SET_FRAME` to the predicted frame |
@@ -299,8 +301,10 @@ If any of steps 2 to 4 fails, the actor is skipped for this tick. Its state may 
 ### Owner side (live)
 
 The MOTION owner (`sst_net_motion_owner`) feeds each read into `sst_anim_sender_observe()` and sends
-ENEMY_ANIM with `sst_net_send_anim()`. The owner only reads. Menus, events and loss of ownership
-call `sst_anim_sender_pause()`. That forgets observations but keeps per-actor sequences, so
+ENEMY_ANIM with `sst_net_send_anim()`. The owner only reads. Menus and events call
+`sst_anim_sender_pause()`. While another player owns the area the sender is simply not fed; when
+ownership returns, `sst_anim_sender_observe()` sees the gap (over 250 ms) and measures the speed
+again instead of reading the gap as playback. Pause forgets observations but keeps per-actor sequences, so
 followers holding the last sample accept the stream again on resume. Only a load or area change
 restarts sequences.
 
@@ -348,6 +352,63 @@ and clip choice are untouched by this patch.
 - States: identify the HD `sStateMgr_c::changeState` and decide which states are safe to force.
 
 Never write raw `mpStateID`, `mCurrentFrame` or the AnmObj frame field.
+
+## Ownership robustness audit (2026-12-12, CPU)
+
+MOTION and ENEMY_ANIM share one owner per team and area. `tests/motion_test.c`
+(`ownership_scenarios`) runs four clients and a host on a fake clock with 20–80 ms latency. It uses
+the real election functions and the host's `motion_owner` rule. In every case the host relays one
+owner, without a gap over 250 ms once settled, and every client names that owner.
+
+| Case | Result |
+| --- | --- |
+| Two players enter an empty room in the same tick | Both claim. The host relays one. The other defers on the first relayed MOTION. |
+| Two more arrive together | They listen (1.2 s), hear the owner and never claim. |
+| Owner dies, then is revived in place | Next eligible ID within 0.5 s. The revived player does not take the room back. |
+| Owner opens a menu or enters a cutscene, then returns | Lowest eligible ID within 0.5 s. The returning player defers. |
+| Owner leaves the room or layer, then comes back | The stream moves once and stays. **Fixed:** see below. |
+| Owner's uplink stalls 3 s (TCP backlog) | Incumbency ends after 1 s and another player takes over. The late burst is refused. |
+| A lower ID cannot hear the owner (downlink drops MOTION) | It claims after 1 s. The host refuses it. One relayed packet ends the split. |
+| Two players leave in the same tick | Of the rest, only the lowest ID claims. |
+| Owner disconnects | The remaining player owns the room. |
+| Enemy killed by a follower | The follower's actor has health 0, so it is no longer steered. The defeat reaches the owner as an ENEMY event (`enemy_motion_merge_test.c`). |
+| Enemy respawns with the same key | A new instance resets the follower's track and the owner's ANIM source. MOTION sequences are global and keep rising. |
+
+Fixed in this audit:
+
+- **Return to a room.** Poses are relayed inside one area only. A client that came back to a room
+  still held its teammates' poses from the earlier visit. They were stale, so the client saw itself
+  alone and claimed the enemies at once with fresh spawn positions. The host refused the packets,
+  but the client did not follow until the owner's next MOTION arrived. A stale pose now counts as
+  "not posed yet" (`sst_motion_area_pending`), so the client waits for the first relayed pose.
+- **Samples from a former owner.** `sst_anim_steer` kept steering toward the last sample of a player
+  that had paused, left or lost the election, for up to 600 ms. It now requires the sample's sender
+  to be the owner, or the previous owner inside the 400 ms handoff.
+- **Finished one-shot.** With the owner resting on the last frame of a one-shot (an attack it played
+  earlier), a follower whose own AI started the same clip was jumped to the end, which skipped the
+  local attack. A finished owner one-shot no longer moves the follower's frame.
+- **Speed after a gap.** See "Owner side" above.
+
+### Before ENEMY_ANIM can be on by default
+
+Not changed here: the default stays off. Open items, none of them CPU-testable:
+
+1. A session on two separate PCs with the feature on. All live evidence is two clients on one PC.
+2. Sound. Every `setFrame` re-syncs the actor's sound source. Bokoblins idle at random rates, so a
+   follower writes on most ticks. Listen for stutter, or re-run rate mirroring (0081) live and turn
+   it on together with ANIM so the writes mostly stop.
+3. One-shots. A frame write can move a follower's attack or damage clip across a frame that native
+   AI tests for (hit window, sound, state end). The finished-owner case is fixed. Decide live whether
+   `frames` should steer playing one-shots at all, or only loops.
+4. Coverage. Only the Bokoblin (0x17E) has a layout row. Other enemies stay local, so the result
+   looks uneven until more profiles are confirmed with probe 0060.
+5. A switch. It is an environment variable only. A default-on feature needs a settings entry to
+   turn it off, and the launcher should show it.
+6. Clip and state forcing stay dry-run. With `frames` the follower's AI still picks its own
+   attacks, so the main complaint (different actions on each screen) is only partly addressed.
+
+Mixed settings are safe: a client with the feature off sends nothing as owner and ignores ANIM as
+follower.
 
 ## Live verification plan (debug-data-only, existing saves only, never New Game)
 

@@ -73,11 +73,14 @@ bool sst_motion_join_listening(uint64_t *since, SstScene *since_area, uint16_t m
     return incumbent != mine && (now < *since || now - *since < SST_MOTION_JOIN_MS);
 }
 bool sst_motion_area_pending(uint16_t mine, const SstScene *area, const char *team,
-                             const SstPlayer *ps, int count) {
+                             const SstPlayer *ps, int count, uint64_t now) {
     if (!area || !team || count <= 0 || !ps) return false;
     for (int i = 0; i < count; i++) {
         const SstPlayer *p = &ps[i];
-        if (p->active && p->id && p->id != mine && !p->has_pose && !strcmp(p->team, team) &&
+        // A pose kept from an earlier visit says nothing about now: poses reach this client only
+        // while it shares the area, so the teammate's next one is still on the way.
+        bool unknown = !p->has_pose || (p->pose_time_ms < now && now - p->pose_time_ms > SST_MOTION_FRESH_MS);
+        if (p->active && p->id && p->id != mine && unknown && !strcmp(p->team, team) &&
             sst_world_same_area(&p->scene, area)) return true;
     }
     return false;
@@ -86,7 +89,7 @@ uint16_t sst_motion_join_owner(uint16_t mine, bool eligible, bool listening, con
                                const char *team, const SstPlayer *ps, int count, uint64_t now,
                                uint16_t incumbent) {
     uint16_t owner = sst_motion_owner_sticky(mine, eligible && !listening, area, team, ps, count, now, incumbent);
-    if (eligible && listening && !owner && !sst_motion_area_pending(mine, area, team, ps, count))
+    if (eligible && listening && !owner && !sst_motion_area_pending(mine, area, team, ps, count, now))
         owner = sst_motion_owner_sticky(mine, true, area, team, ps, count, now, incumbent); // alone: own now
     return owner;
 }

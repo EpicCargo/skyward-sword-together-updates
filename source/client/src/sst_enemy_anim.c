@@ -143,9 +143,12 @@ bool sst_anim_sender_observe(SstAnimSender *s, uint64_t key, uint32_t instance, 
     bool clip_changed = !a->has_prev || a->prev.clip != n.clip || a->prev.mode != n.mode ||
                         (n.clip && restarted(&a->prev, &n));
     bool rate_changed = a->has_prev && !clip_changed && n.clip && fabsf(n.rate - a->prev.rate) > 1e-4f;
+    // Not observed for a while (this client was a follower, or the game hitched): the frame delta
+    // spans the gap and is not a playback speed. Measure again; change detection above still holds.
+    bool gap = a->has_prev && now > a->prev_ms && now - a->prev_ms > SST_ANIM_OBSERVE_GAP_MS;
     if (state_changed && a->has_prev) a->state_serial++;
-    if (clip_changed) {
-        if (a->has_prev) a->clip_serial++;
+    if (clip_changed || gap) {
+        if (clip_changed && a->has_prev) a->clip_serial++;
         a->has_speed = false; a->speed = 0; a->speed_pending = true; // a new clip may play at another rate
     } else if (n.clip && now > a->prev_ms) {
         float delta = sst_anim_frame_error(n.frame, a->prev.frame, n.length, looping(n.mode));
@@ -235,6 +238,16 @@ bool sst_anim_receive(SstAnimState *s, const SstEnemyAnim *m, uint64_t now) {
     }
     return reject(s);
 }
+// The elected owner, or the previous one while its in-flight samples may still arrive.
+static bool source_current(const SstAnimState *s, uint16_t from, uint64_t now) {
+    return from == s->owner ||
+        (from == s->previous_owner && age(s->owner_since_ms, now) <= SST_ANIM_HANDOFF_MS);
+}
+// A one-shot at rest on its last frame (first frame when reversed).
+static bool finished(const SstEnemyAnim *t) {
+    if (looping(t->mode)) return false;
+    return t->mode & 2 ? t->frame <= 0 : t->frame >= (t->length >= 1 ? t->length - 1 : 0);
+}
 static SstAnimCommand clip_command(SstAnimState *s, SstAnimTrack *a, const SstAnimNative *n,
                                    uint64_t now, SstAnimCommand c) {
     const SstEnemyAnim *t = &a->target;
@@ -254,6 +267,8 @@ static SstAnimCommand clip_command(SstAnimState *s, SstAnimTrack *a, const SstAn
     bool restart = !a->has_applied_clip || a->applied_clip != t->clip || a->applied_clip_serial != t->clip_serial;
     // Agreement is not a forced switch: leave the switch cooldown clock alone (0 = none pending).
     if (restart) { a->has_applied_clip = true; a->applied_clip = t->clip; a->applied_clip_serial = t->clip_serial; a->applied_clip_ms = 0; }
+    // A finished owner one-shot is no phase reference: the follower's own run of the clip plays out.
+    if (finished(t)) { c.action = SST_ANIM_KEEP; c.frame = n->frame; return c; }
     float length = t->length > 0 ? t->length : n->length;
     float err = sst_anim_frame_error(predicted, n->frame, length, looping(t->mode));
     float mag = fabsf(err);
@@ -277,7 +292,7 @@ SstAnimCommand sst_anim_steer(SstAnimState *s, uint64_t key, uint32_t instance,
     for (unsigned i = 0; i < SST_ENEMIES; i++) {
         SstAnimTrack *a = &s->actors[i];
         if (!a->used || a->key != key || a->instance != instance || !a->has_target ||
-            !live(a->target.received_ms, now)) continue;
+            !live(a->target.received_ms, now) || !source_current(s, a->target.from, now)) continue;
         const SstEnemyAnim *t = &a->target;
         c.state = t->state; c.clip = t->clip; c.mode = t->mode; c.speed = t->speed; c.frame = native->frame;
         if (s->policy == SST_ANIM_POLICY_STATES && t->state && native->state && native->state != t->state) {
