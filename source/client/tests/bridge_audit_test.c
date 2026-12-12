@@ -153,16 +153,17 @@ static void old_remote_write(const Actor *a, uint64_t t_key, uint32_t t_instance
         }
     }
 }
-// Proposed: re-prove the exact live enemy, and the FlagSpace shape, before any write.
-static bool enemy_actor_current(const Actor *a, uint8_t room) {
+// Proposed (engine diff): enemy_actor_same() identity, !+0x13 on the write path only, 4096-word
+// defeat table written only after its copy-on-write ran.
+static bool enemy_actor_same(const Actor *a, uint8_t room) {
     return ptr(a->address, 0x430) && r16(a->address + 0x10) == a->profile &&
-        r8(a->address + 0x12) == 1 && !r8(a->address + 0x13) &&
-        r32(a->address + 8) == a->instance &&
+        r8(a->address + 0x12) == 1 && r32(a->address + 8) == a->instance &&
         (r8(a->address + 0x17c) == room || r8(a->address + 0x17c) == 0xff) &&
         sst_world_enemy_key(a->profile, r16(a->address + 0x136), r32(a->address + 0xc)) == a->key;
 }
 static void new_remote_write(const Actor *a, uint8_t room, uint64_t t_key, uint32_t t_instance, uint16_t t_health) {
-    if (a->key != t_key || a->instance != t_instance || !enemy_actor_current(a, room)) return;
+    if (a->key != t_key || a->instance != t_instance ||
+        !enemy_actor_same(a, room) || r8(a->address + 0x13)) return;
     w16(a->address + 0x42e, t_health);
     if (!t_health) {
         w32(a->address + 0x12c, r32(a->address + 0x12c) | 0xff000000);
@@ -211,6 +212,14 @@ static void enemy_scenarios(void) {
         if (fixed) new_remote_write(&far, room, far.key, 100, 0); else old_remote_write(&far, far.key, 100, 0);
         CHECK(r16(past) == (fixed ? 0x5a5a : (0x5a5a | (1u << (2000 % 16))))); // old: out-of-table write
 
+        // f) Native kill this frame (delete-request +0x13 set): the observe loop must still publish
+        //    its health (identity-only check), while the remote write path skips it.
+        memset(mem, 0, sizeof mem); make_mgr(4096, true);
+        make_enemy(ACTOR, ENEMY, 100, id, params, room, 0); w8(ACTOR + 0x13, 1);
+        CHECK(enemy_actor_same(&snap, room));
+        if (fixed) new_remote_write(&snap, room, snap.key, 100, 5); else old_remote_write(&snap, snap.key, 100, 5);
+        CHECK(r16(ACTOR + 0x42e) == 0);
+
         // e) Copy-on-write not callable: old still writes the shared table, fixed does not.
         memset(mem, 0, sizeof mem); make_mgr(4096, false);
         make_enemy(ACTOR, ENEMY, 100, id, params, room, 10);
@@ -220,6 +229,9 @@ static void enemy_scenarios(void) {
 }
 
 int main(void) {
+    // The engine bridge keys the reset on this accessor (sst_net.c): stable while nothing restarts it.
+    char k1[400], k2[400]; sst_net_session_key(k1, sizeof k1); sst_net_session_key(k2, sizeof k2);
+    CHECK(k1[0] && !strcmp(k1, k2));
     for (unsigned fixed = 0; fixed < 2; fixed++)
         for (unsigned same = 0; same < 2; same++) session_scenario(fixed, same);
     enemy_scenarios();
