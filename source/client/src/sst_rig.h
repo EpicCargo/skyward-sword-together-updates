@@ -39,7 +39,8 @@ void sst_rig_local_frame(uint64_t frame);
 // view: camera view matrix; model: the draw's view-space model matrix (uniform+16 floats).
 void sst_rig_local_draw(uint16_t mesh, const SstPose *local, const float view[12], const float model[12],
                         const void *positions, size_t position_bytes);
-// Game thread: copy the newest completed local segments once; returns segment count (0 when nothing new).
+// Any thread (sst_frame calls it on the render thread): copy the newest completed local segments once;
+// returns segment count (0 when nothing new).
 unsigned sst_rig_local_packets(uint8_t out[2][SST_RIG_SEGMENT_MAX], size_t sizes[2]);
 // Learned local mesh -> model association (-1 unknown). For diagnostics/tests.
 int sst_rig_mesh_model(uint16_t mesh);

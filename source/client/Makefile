@@ -527,3 +527,19 @@ test: $(B)/soak4_agent
 
 $(B)/soak4_agent: tests/soak4_agent.c src/sst_notice.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ tests/soak4_agent.c src/sst_notice.c $(LIB) $(LDLIBS)
+
+# ThreadSanitizer run of the remote-avatar path on the engine's threads (render, guest actor, net,
+# rig loader; teardown reset on main). Separate from `test`: it needs clang/gcc TSan (not MinGW),
+# cannot share the ASan flags, and some kernels need ASLR off, hence `setarch -R` when present.
+# The --canary run adds an off-thread sst_remote_network_sample and must be reported by TSan.
+TSAN_SRC := src/sst_remote.c src/sst_pose_buffer.c src/sst_avatar.c src/sst_overlay.c $(RIG_SRC)
+TSAN_RUN := $(shell command -v setarch >/dev/null 2>&1 && echo setarch $$(uname -m) -R)
+$(B)/remote_thread_test: tests/remote_thread_test.c tests/rig_bench_test.c $(TSAN_SRC) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -DSST_OVERLAY_TEST -fsanitize=thread -o $@ tests/remote_thread_test.c $(TSAN_SRC) -lpthread -lm
+tsan-test: $(B)/remote_thread_test
+	TSAN_OPTIONS="halt_on_error=1 exitcode=66" $(TSAN_RUN) $(B)/remote_thread_test
+	@TSAN_OPTIONS="exitcode=66" $(TSAN_RUN) $(B)/remote_thread_test --canary >$(B)/remote_thread_canary.log 2>&1; \
+	  rc=$$?; if [ $$rc -eq 66 ] && grep -qE "Location is global '(frame_|slots|last_local)" $(B)/remote_thread_canary.log; then \
+	    echo "tsan canary: off-thread network_sample reported as expected"; \
+	  else echo "tsan canary NOT reported (rc=$$rc): TSan is not observing sst_remote"; cat $(B)/remote_thread_canary.log; exit 1; fi
+.PHONY: tsan-test

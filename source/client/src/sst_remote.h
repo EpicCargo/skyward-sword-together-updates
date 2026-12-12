@@ -1,4 +1,14 @@
 // Render-thread snapshot shared by the world renderer and labels.
+// Threads (tests/remote_thread_test.c runs this under TSan, `make tsan-test`):
+// - Render thread only (the guest thread that runs backend_execute and backend_present; the
+//   Vulkan backend is single-owner too): sst_remote_frame, sst_remote_network_sample,
+//   sst_remote_sample, sst_remote_carry_drawn, sst_remote_reset. They share the unlocked
+//   interpolation state (slots, last_local, frame_*); calling one from another thread races.
+//   Exception, engine side: menu_keyboard_run (name entry) re-presents from the game thread, and
+//   backend_present then runs sst_frame and, if g_kbd leaves 1 mid-frame, sst_overlay_draw there.
+// - Any thread: sst_remote_displayed, sst_remote_carry_displayed (display_mu snapshot).
+// - sst_remote_reset also runs from RT_ON_RESET on the main thread, after every guest thread
+//   has been joined.
 #pragma once
 #include "sst_net.h"
 #ifdef __cplusplus
