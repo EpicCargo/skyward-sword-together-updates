@@ -1,0 +1,51 @@
+{
+  "date": "2026-12-11",
+  "build": "bd32904 (CI run 48921482661, staged runtime)",
+  "setup": "two full clients on one native Windows PC via run-windows-pair.py (live-queue.py)",
+  "results": {
+    "notices": {
+      "status": "pass",
+      "evidence": "guest toast 'Co-op link lost: connection lost. Reconnecting...' seen on screen after relay kill (guest-nrk-0240.png); host avatar removed while down"
+    },
+    "carry": {
+      "status": "pass",
+      "carry_lift_guest_denials": 2,
+      "carry_walk_guest_denials": 0,
+      "host_fps_mean": 59.2
+    },
+    "death_carry": {
+      "status": "pass",
+      "defeat_release": "[sst-prop] defeat release drops=1",
+      "release_delay_ms_upper": 781,
+      "immediate": true,
+      "note": "defeat DROP now accepted; pot released within ~0.8 s (was 1.5 s timeout)"
+    },
+    "memory_ab": {
+      "status": "pass",
+      "host_direct_vertices": {
+        "ws_mib": 3951,
+        "private_mib": 8483,
+        "fps_mean": 59.2,
+        "heap_imported": true
+      },
+      "guest_copied_vertices": {
+        "ws_mib": 1069,
+        "private_mib": 5623,
+        "fps_mean": 59.1,
+        "heap_imported": false
+      },
+      "saving_ws_mib": 2882
+    },
+    "udp_blocked": {
+      "status": "pass",
+      "evidence": "both clients logged '[sst] UDP blocked: no reply to 6 probes; movement uses TCP' behind a UDP-dropping relay front"
+    },
+    "carry_warp": {
+      "status": "pass",
+      "outcome": "warped-carrying",
+      "host_drop_sent_before_leaving": true,
+      "evidence": "host warped while carrying (action 3) from F001r to F000; DROP id=119 sent before the area change"
+    }
+  },
+  "summary_json": "build dir live-queue-results/20261211T221245/summary.json"
+}
