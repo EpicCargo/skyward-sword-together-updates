@@ -96,11 +96,19 @@ def source_files(folder):
             path=current/name
             if path.suffix in SOURCE_SUFFIXES and not name.startswith('.') and path.is_file():yield path
 
-def zip_stage(stage,target):
+def stage_executable(relative:str,linux:bool)->bool:
+    """Exec bits by policy, never from the checkout: only Start SST.sh and seeded Linux runtime programs."""
+    parts=relative.split('/')
+    if not linux:return False
+    if relative=='Start SST.sh':return True
+    return len(parts)==3 and parts[0]=='versions' and updater.runtime_file_mode(parts[2],'skyrecomp')==0o755
+
+def zip_stage(stage,target,linux=False):
     try:
         with zipfile.ZipFile(target,'x',zipfile.ZIP_DEFLATED,compresslevel=6) as z:
             for p in sorted(stage.rglob('*'),key=lambda p:p.relative_to(stage).as_posix()):
-                if p.is_file():zip_add(z,'SST/'+p.relative_to(stage).as_posix(),p)
+                relative=p.relative_to(stage).as_posix()
+                if p.is_file():zip_add(z,'SST/'+relative,p,executable=stage_executable(relative,linux))
     except FileExistsError:
         raise updater.UpdateError('Portable ZIP already exists; choose a new output path.') from None
 
@@ -128,7 +136,7 @@ def main():
             else:
                 start=stage/'Start SST.sh';start.write_text('#!/bin/sh\nset -eu\nSST_LAUNCHER_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\nexec python3 "$SST_LAUNCHER_DIR/sst_launcher.py" --app-dir "$SST_LAUNCHER_DIR" "$@"\n');start.chmod(0o755)
                 target=out/'SST-Launcher-Linux.zip'
-            zip_stage(stage,target)
+            zip_stage(stage,target,linux=platform.startswith('linux'))
             enforce_clean(target,target.name)
     # Public source for the launcher and publisher; no credentials or local settings.
     # Allowlist: only source and text files, never caches, logs or links.

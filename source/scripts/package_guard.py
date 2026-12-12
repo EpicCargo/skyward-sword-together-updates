@@ -5,7 +5,7 @@ Scans folders and ZIP files (nested ZIPs included) for:
   * game data, console dumps and saves, by path name and extension
     (romfs, exefs, skygame.dll, NSO/NRO/NCA/NSP/XCI, saves, shader caches);
   * file headers (NSO0, NRO0, PFS0, HFS0, XCI HEAD, decrypted NCA, IVFC,
-    NCZ, Yaz0/SARC/BFRES/BNTX/MSBT game formats, NPDM META);
+    NCZ, NAX0, Yaz0/SARC/U8/BFRES/BNTX/MSBT/BARS/BFSAR/BFSTM/BWAV/BFSHA game formats, NPDM META);
   * the NX key file format (prod.keys / title.keys lines, whatever the name);
   * game libraries renamed away from skygame*/lasgame*, by the DLL name in their PE export table;
   * symlinks, special files, unsafe ZIP names and unreadable archives;
@@ -14,7 +14,9 @@ Scans folders and ZIP files (nested ZIPs included) for:
     \\\\PC\\c$ admin shares, UNC hosts or URL-encoded), and
     email addresses in first-party text files.
 
-Encrypted NCA files carry no readable header; they are refused by name only.
+Encrypted NCA files carry no readable header; they are refused by name only, as are
+the types in NAME_ONLY (no reliable signature, or a generic format). A Linux game
+library (skygame.so) is also refused by name only: it is linked without a SONAME.
 Exit status 0 means clean, 1 means at least one blocking finding. Reads only;
 nothing is extracted to disk except a nested ZIP into a private temporary file.
 """
@@ -73,7 +75,21 @@ MAGIC = (
     (0x0, b'FRES', 'BFRES game model'),
     (0x0, b'BNTX', 'BNTX game texture'),
     (0x0, b'MsgStdBn', 'MSBT game text'),
+    (0x40, b'NAX0', 'NAX0 encrypted SD content header'),
+    (0x0, b'U\xaa8-', 'U8 game archive (.arc)'),
+    (0x0, b'BARS', 'BARS game audio archive'),
+    (0x0, b'FSAR', 'BFSAR game sound archive'),
+    (0x0, b'FSTM', 'BFSTM game music stream'),
+    (0x0, b'BWAV', 'BWAV game audio'),
+    (0x0, b'FSHA', 'BFSHA game shader archive'),
 )
+# Forbidden types the guard refuses by name only, with the reason there is no content check.
+NAME_ONLY = {
+    '.nca': 'encrypted NCA has no readable header (a decrypted one is caught by NCA3/NCA2/NCA0)',
+    '.sav': 'save files have no common header',
+    '.lz': 'LZ77 has only a one-byte type and a size, too weak to match safely',
+    '.dds': 'generic texture format', '.webm': 'generic video format', '.mp4': 'generic video format',
+}
 # Archives this guard cannot look inside fail closed, like encrypted ZIP members.
 OPAQUE_SUFFIXES = ('.7z', '.rar', '.tar', '.tgz', '.txz', '.tbz2', '.gz', '.xz', '.bz2', '.zst', '.lzma', '.cab')
 OPAQUE_MAGIC = (
@@ -180,7 +196,7 @@ def name_reason(relative):
 def header_reason(head):
     for offset, magic, description in MAGIC:
         if head[offset:offset + len(magic)] == magic:
-            return description + ' (' + magic.decode() + ' at 0x%x)' % offset
+            return description + ' (' + magic.decode('ascii', 'replace') + ' at 0x%x)' % offset
     return None
 
 

@@ -284,6 +284,37 @@ class PersonalInfoTests(Fixture):
         self.assertClean(self.root / 'mail3')
 
 
+class ContentByTypeTests(Fixture):
+    """Every forbidden file type is refused by content under an innocuous name, or is listed as name-only."""
+    SAMPLES = {
+        '.nca': at(0x200, b'NCA3'), '.ncz': at(0x4000, b'NCZSECTN', 0x4100), '.nso': at(0, b'NSO0'),
+        '.nro': at(0x10, b'NRO0'), '.nsp': at(0, b'PFS0'), '.nsz': at(0, b'PFS0'), '.xci': at(0x100, b'HEAD'),
+        '.xcz': at(0x100, b'HEAD'), '.nax0': at(0x40, b'NAX0'), '.npdm': at(0, b'META'), '.bfres': at(0, b'FRES'),
+        '.bntx': at(0, b'BNTX'), '.szs': at(0, b'Yaz0'), '.sarc': at(0, b'SARC'), '.msbt': at(0, b'MsgStdBn'),
+        '.arc': at(0, b'U\xaa8-'), '.bars': at(0, b'BARS'), '.bfsar': at(0, b'FSAR'), '.bfstm': at(0, b'FSTM'),
+        '.bwav': at(0, b'BWAV'), '.bfsha': at(0, b'FSHA'),
+        '.keys': ('header_key = ' + HEX + '\nmaster_key_00 = ' + HEX[:32] + '\n').encode(),
+    }
+
+    def test_every_forbidden_type_is_classified(self):
+        self.assertEqual(set(guard.FORBIDDEN_SUFFIXES), set(self.SAMPLES) | set(guard.NAME_ONLY))
+
+    def test_each_type_is_blocked_by_content_in_folder_zip_and_nested_zip(self):
+        for suffix, data in sorted(self.SAMPLES.items()):
+            with self.subTest(suffix=suffix):
+                tag = suffix.strip('.')
+                self.assertBlocked(self.put('plain-%s/runtime/data.bin' % tag, data).parent)
+                inner = io.BytesIO()
+                with zipfile.ZipFile(inner, 'w', zipfile.ZIP_DEFLATED) as z:
+                    z.writestr('runtime/data.bin', data)
+                archive = self.put('zip-%s/pkg.zip' % tag, inner.getvalue())
+                self.assertBlocked(archive)
+                outer = io.BytesIO()
+                with zipfile.ZipFile(outer, 'w') as z:
+                    z.writestr('SST/support.zip', inner.getvalue())
+                self.assertBlocked(self.put('nested-%s/pkg.zip' % tag, outer.getvalue()))
+
+
 class RenamedLibraryTests(Fixture):
     def test_renamed_game_library_is_blocked_by_its_export_name(self):
         for export in ('skygame.dll', 'SkyGame.dll', 'lasgame.dll'):

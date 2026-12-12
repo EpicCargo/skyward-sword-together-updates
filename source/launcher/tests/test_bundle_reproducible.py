@@ -1,6 +1,8 @@
 """Launcher bundle dry run from fake inputs: same inputs give the same bytes, the README is
 docs/playing.md, and no build-machine path reaches any output. Nothing is published."""
-import getpass
+import hashlib
+import importlib.util
+import json
 import os
 from pathlib import Path
 import re
@@ -15,6 +17,11 @@ SOURCE = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(SOURCE / 'launcher'))
 import build_bundle  # noqa: E402
 import publish  # noqa: E402
+import sst_launcher  # noqa: E402
+
+_spec = importlib.util.spec_from_file_location('sst_release_dry_run', SOURCE / 'launcher/release.py')
+release = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(release)
 
 PREFIX = 'Skyward Sword Together/'
 ONLINE = {'online/__init__.py': 'sst_online_init.py', 'online/sst_online.py': 'sst_online.py',
@@ -48,30 +55,60 @@ def make_root(root):
             z.writestr(zipfile.ZipInfo(PREFIX + member, (2020, 1, 1, 0, 0, 0)), (root / 'launcher' / source).read_bytes())
 
 
+def write_verification(root, folder):
+    """The saved native-verification records release.py checks before building (all fake)."""
+    folder.mkdir()
+    windows = root / 'windows.zip'
+    binaries = {name: sst_launcher.digest(root / name) for name in ('engine/build/skyrecomp', *release.ONLINE_VERIFIED)}
+    (folder / 'finalized.json').write_text(json.dumps({'complete': True, 'protocol': 47}))
+    (folder / 'package.json').write_text(json.dumps({'privacy_checked': True, 'path': str(windows),
+                                                     'sha256': sst_launcher.digest(windows)}))
+    (folder / 'tested-binaries.json').write_text(json.dumps(binaries))
+    # A previous release with a different skyrecomp.exe, so a patch ZIP is built.
+    with zipfile.ZipFile(windows) as z:
+        files = {i.filename[len(PREFIX):]: {'sha256': hashlib.sha256(z.read(i)).hexdigest(), 'size': i.file_size}
+                 for i in z.infolist()}
+    files['skyrecomp.exe'] = {'sha256': '0' * 64, 'size': 1}
+    previous = folder / 'previous-manifest.json'
+    previous.write_text(json.dumps({'schema': 1, 'app': sst_launcher.APP_ID, 'release_id': 'dry-0',
+                                    'platform': 'windows-x86_64', 'entrypoint': 'skyrecomp.exe', 'files': files}))
+    return previous
+
+
 class BundleDryRun(unittest.TestCase):
+    """release.py (without --publish) and build_bundle.py on fake inputs, twice."""
+    # Assembled at run time: this file itself ships in SST-Launcher-Source.zip.
+    CANARY = 'sstcanary' + 'user'
+
     @classmethod
     def setUpClass(cls):
         cls.temporary = tempfile.TemporaryDirectory(prefix='sst-bundle-dry-')
         cls.base = Path(cls.temporary.name)
         cls.outputs = []
-        # Two separate build folders, different file times and umask: only the inputs' bytes may matter.
-        for run, (stamp, umask) in enumerate([(1_700_000_000, 0o022), (1_800_000_000, 0o077)]):
-            root = cls.base / ('build-%d' % run) / 'project'
+        # Separate build folders, file times, file modes (a drvfs checkout is all 0777) and umask:
+        # only the inputs' bytes may matter.
+        for run, (stamp, mode, umask) in enumerate([(1_700_000_000, 0o644, 0o022), (1_800_000_000, 0o777, 0o077)]):
+            root = cls.base / (cls.CANARY + '-build%d' % run) / 'project'
             make_root(root)
+            previous = write_verification(root, root / 'verification')
             for path in root.rglob('*'):
+                if path.is_file():
+                    path.chmod(mode)
                 os.utime(path, (stamp, stamp), follow_symlinks=False)
             out = cls.base / ('out-%d' % run)
-            env = {k: v for k, v in os.environ.items() if k != 'SOURCE_DATE_EPOCH'}
-            previous = os.umask(umask)
+            env = {k: v for k, v in os.environ.items() if k not in ('SOURCE_DATE_EPOCH', 'USERPROFILE')}
+            home = cls.base / ('home-' + cls.CANARY)
+            home.mkdir(exist_ok=True)
+            env.update(HOME=str(home), USER=cls.CANARY, LOGNAME=cls.CANARY, USERNAME=cls.CANARY)
+            old_umask = os.umask(umask)
             try:
-                subprocess.run([sys.executable, '-I', str(root / 'launcher/build_bundle.py'), '--out', str(out),
-                                '--windows', str(root / 'windows.zip'), '--linux', str(root / 'engine/build/skyrecomp'),
-                                '--id', 'dry-1', '--sequence', '1'],
+                subprocess.run([sys.executable, '-I', str(root / 'launcher/release.py'),
+                                '--verification-dir', str(root / 'verification'), '--id', 'dry-1', '--sequence', '1',
+                                '--out', str(out), '--previous', str(previous)],
                                check=True, cwd=root, env=env, stdout=subprocess.DEVNULL, timeout=60)
             finally:
-                os.umask(previous)
+                os.umask(old_umask)
             cls.outputs.append(out)
-        cls.root = cls.base / 'build-0' / 'project'
 
     @classmethod
     def tearDownClass(cls):
@@ -87,7 +124,7 @@ class BundleDryRun(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(first[name], second[name])
 
-    def test_zip_members_carry_no_build_time_or_umask(self):
+    def test_zip_members_carry_no_build_time_or_mode(self):
         for path in self.outputs[0].glob('*.zip'):
             if path.name.startswith('SST-runtime-windows'):
                 continue  # copied unchanged from the verified Windows package
@@ -118,27 +155,41 @@ class BundleDryRun(unittest.TestCase):
         for phrase in ('Update & Play', 'Host & Play', 'TCP 7623: required', 'Save and settings', 'Restore a save backup'):
             self.assertIn(phrase, expected)
 
+    def test_runtime_readme_states_only_the_current_protocol(self):
+        # README-SST.txt (docs/windows-package-readme.txt) keeps old revision notes, but every
+        # present-tense protocol claim must match the source, as docs/playing.md requires the same build.
+        protocol = publish.source_protocol(SOURCE)
+        with zipfile.ZipFile(self.outputs[0] / 'SST-runtime-linux-x86_64-dry-1.zip') as z:
+            text = z.read('README-SST.txt').decode('utf-8')
+        self.assertIn('protocol%d' % protocol, text.split('\n', 1)[0])
+        self.assertIn('Everyone must use protocol%d.' % protocol, text)
+        for claim in re.findall(r'(?:Wire protocol is|must use protocol) ?(\d+)', text):
+            self.assertEqual(int(claim), protocol)
+
     def test_markdown_text_conversion(self):
         text = build_bundle.markdown_text('# T\n\nSee [x](#a), [hosting.md](hosting.md) and [the guide](hosting.md).\n'
                                           '<!-- hidden -->\n| A | B |\n| --- | --- |\n| **k** | `v` |\n')
         self.assertEqual(text, 'T\n=\n\nSee x, docs/hosting.md and the guide (docs/hosting.md).\n- k: "v"\n')
 
     def test_no_build_path_or_user_name_in_any_output(self):
-        needles = {str(self.base).encode(), self.base.name.encode(), str(Path.home()).encode()}
-        user = getpass.getuser()
-        if user.casefold() not in {'root', 'runner', 'user'}:
-            needles.add(user.encode())
+        # The build ran with a canary user name, home and folder names; none may reach an output.
+        needles = (self.CANARY.encode(), str(self.base).encode())
         for path in self.outputs[0].iterdir():
             blobs = [(path.name, path.read_bytes())]
             if path.suffix == '.zip':
                 with zipfile.ZipFile(path) as z:
                     blobs.append((path.name + ' comment', z.comment))
                     for info in z.infolist():
-                        blobs.append((path.name + '!' + info.filename, z.read(info) + info.filename.encode() + info.extra + info.comment))
+                        blobs.append((path.name + '!' + info.filename,
+                                      z.read(info) + info.filename.encode() + info.extra + info.comment))
             for name, blob in blobs:
                 for needle in needles:
                     with self.subTest(file=name, needle=needle):
                         self.assertFalse(needle in blob, name)
+
+    def test_patch_zip_is_built_from_the_previous_manifest(self):
+        with zipfile.ZipFile(self.outputs[0] / 'SST-patch-windows-x86_64-dry-0-to-dry-1.zip') as z:
+            self.assertEqual(z.namelist(), [PREFIX + 'skyrecomp.exe'])
 
     def test_guard_passes_every_output(self):
         guard = publish.enforce_clean(self.outputs[0], 'dry run')

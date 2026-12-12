@@ -65,7 +65,7 @@ def windows_release(source: Path,out:Path,rid:str,platform='windows-x86_64',prev
     if old:
         changed={n for n,m in files.items() if old['files'].get(n)!=m};patch=out/f'SST-patch-{platform}-{old["release_id"]}-to-{rid}.zip'
         with zipfile.ZipFile(source) as src,zipfile.ZipFile(patch,'x',zipfile.ZIP_DEFLATED,compresslevel=6) as dst:
-            for n in sorted(changed):zip_add(dst,prefix+n,data=src.read(prefix+n),executable=bool((src.getinfo(prefix+n).external_attr>>16)&0o111))
+            for n in sorted(changed):zip_add(dst,prefix+n,data=src.read(prefix+n),executable=False)
         entry['patches']={old['release_id']:{'url':patch.name,'size':patch.stat().st_size,'sha256':digest(patch),'prefix':prefix}}
     return entry,manifest
 
