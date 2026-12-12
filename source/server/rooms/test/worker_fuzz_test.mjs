@@ -31,6 +31,8 @@ const CASES = arg("--cases", LONG ? Infinity : 150);
 const SECONDS = arg("--seconds", LONG ? 600 : Infinity);
 const OP_MAX_MS = 250;
 const MAX_DATA = 32768, MAX_PENDING = 256 * 1024, MAX_CREDITS = 512;
+// The host socket holds every guest's share plus a control reserve (worker.mjs HOST_*).
+const HOST_PENDING = 3 * MAX_PENDING + 16 * 111, HOST_CREDITS = 1024, ENTRY = 14;
 const OPEN = 1, DATA = 2, CLOSE = 3;
 
 const failures = [];
@@ -79,7 +81,9 @@ class Socket {
   serializeAttachment(value) {
     const size = serialize(value).length;
     if (size > 16384) fail(`attachment of ${size} bytes`);
-    if (value && (value.pending > MAX_PENDING || value.pending < 0)) fail(`pending ${value.pending} out of bounds`);
+    const host = value?.role === "host";
+    if (value && (value.pending > (host ? HOST_PENDING : MAX_PENDING) || value.pending < 0)) fail(`pending ${value.pending} out of bounds`);
+    if (value?.credits instanceof Uint8Array && (value.credits.length % ENTRY || value.credits.length > (host ? HOST_CREDITS : MAX_CREDITS) * ENTRY)) fail("credit list over its bound");
     if (value && typeof value.credits === "string" && atob(value.credits).length > MAX_CREDITS * 10) fail("credit list over its bound");
     this.attachment = structuredClone(value);
   }
@@ -322,21 +326,23 @@ const regressions = [
       assert.deepEqual(await res.json(), { error: "invalid_metadata" });
     }
   } },
-  { name: "credit bookkeeping stays cheap with 500 frames outstanding", async run() {
+  { name: "credit bookkeeping stays cheap with 1000 host frames outstanding", async run() {
     // worker.mjs send()/acknowledge(): every frame rebuilt a Set of hex strings over all
     // outstanding credits (and spread/map-converted the list): about 3.5 ms per frame to a host
     // with 511 credits and 1.5 ms per unmatched ACK, against a host allowance of 1536 frames/s.
-    const room = Object.create(RoomRelay.prototype), ws = new Socket();
-    ws.serializeAttachment({ role: "host", channel: 0, credits: "", pending: 0, closed: false });
+    // Three open guests: data frames also tally every guest's share of the host list.
+    const room = Object.create(RoomRelay.prototype), ws = new Socket(), peers = [1, 2, 3].map(() => new Socket());
+    room.ctx = { getWebSockets: () => peers, getTags: peer => [`channel:${peers.indexOf(peer) + 1}`] };
+    ws.serializeAttachment({ role: "host", channel: 0, credits: new Uint8Array(0), pending: 0, closed: false });
     const payload = new Uint8Array(20);
-    for (let i = 0; i < 400; i++) assert.ok(room.send(ws, payload));
+    for (let i = 0; i < 900; i++) assert.ok(room.send(ws, payload, 1 + i % 3, true));
     let t = performance.now();
-    for (let i = 0; i < 100; i++) assert.ok(room.send(ws, payload));
+    for (let i = 0; i < 100; i++) assert.ok(room.send(ws, payload, 1 + i % 3, true));
     const send = (performance.now() - t) / 100;
     t = performance.now();
     for (let i = 0; i < 100; i++) assert.equal(room.acknowledge(ws, JSON.stringify({ ack: "0123456789abcdef" })), false);
     const ack = (performance.now() - t) / 100;
-    assert.ok(send < 0.6 && ack < 0.3, `per frame ${send.toFixed(3)} ms, per unmatched ACK ${ack.toFixed(3)} ms at 500 credits`);
+    assert.ok(send < 0.6 && ack < 0.3, `per frame ${send.toFixed(3)} ms, per unmatched ACK ${ack.toFixed(3)} ms at 1000 credits`);
     // An ACK still releases exactly its own frame.
     const frame = ws.sent[123], nonce = Buffer.from(frame.subarray(0, 8)).toString("hex"), before = ws.deserializeAttachment();
     assert.equal(room.acknowledge(ws, JSON.stringify({ ack: nonce })), true);

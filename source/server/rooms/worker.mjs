@@ -9,9 +9,22 @@ const TTL_MS = 6 * 60 * 60 * 1000;
 // much skew above the TTL so a Worker clock ahead of the object's does not fail room creation.
 const CLOCK_SKEW_MS = 60 * 1000;
 const MAX_DATA = 32768;
-const MAX_PENDING = 256 * 1024;
-const MAX_CREDITS = 512;
 const MAX_GUESTS = 3; // the host plus 3 guests: SST_COOP_PLAYERS in the client
+// Unacknowledged Worker -> client frames. A guest socket carries one channel: 256 KiB and 512
+// frames. The host socket carries every guest's channel. There each guest may use those same
+// limits for its own channel, and is guaranteed 256 KiB and 248 frames whatever the other guests
+// do (absent guests included, so a later joiner has room). A guest over its share is closed
+// alone instead of revoking the room. OPEN/CLOSE have a reserve beyond the data shares: only a
+// host that stops acknowledging altogether exhausts it. Every limit is fixed: memory is bounded.
+const MAX_PENDING = 256 * 1024, MAX_CREDITS = 512;
+const HOST_GUEST_PENDING = MAX_PENDING, HOST_GUEST_CREDITS = 248; // guaranteed per guest
+const HOST_DATA_PENDING = MAX_PENDING + (MAX_GUESTS - 1) * HOST_GUEST_PENDING; // 768 KiB
+const HOST_DATA_CREDITS = MAX_CREDITS + (MAX_GUESTS - 1) * HOST_GUEST_CREDITS; // 1008
+const CONTROL_CREDITS = 16, CONTROL_BYTES = 8 + 5 + 2 + 96; // nonce + mux header + close code/reason
+const HOST_PENDING = HOST_DATA_PENDING + CONTROL_CREDITS * CONTROL_BYTES, HOST_CREDITS = HOST_DATA_CREDITS + CONTROL_CREDITS;
+// Credit entry: 8-byte nonce, u16 frame size, u32 channel. Raw bytes in the attachment: the
+// host's 1024 entries are 14336 bytes, under Cloudflare's 16 KiB attachment limit.
+const ENTRY = 14;
 // Per-socket rate limit per second. The host socket multiplexes every guest's channel (data and
 // credit acknowledgements), so its allowance scales with the guests it can serve.
 const RATE_MESSAGES = 512, RATE_BYTES = 1024 * 1024;
@@ -46,27 +59,24 @@ function closePayload(code, reason) {
   new DataView(body.buffer).setUint16(0, code, true); body.set(text, 2); return body;
 }
 function validClose(code) { return code === 1000 || code === 1001 || code === 1002 || code === 1003 || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999); }
-// Credit lists are up to 5120 bytes and convert on every frame: plain loops, not spread/map
-// (those cost about half a millisecond per call).
-function pack(bytes) {
-  let text = "";
-  for (let at = 0; at < bytes.length; at += 1024) text += String.fromCharCode.apply(null, bytes.subarray(at, at + 1024));
-  return btoa(text);
-}
-function unpack(text) {
-  const raw = atob(text), bytes = new Uint8Array(raw.length);
-  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-  return bytes;
-}
 function credits(state) {
-  const list = unpack(state.credits || "");
-  if (list.length % 10 || list.length > MAX_CREDITS * 10) throw new Error("invalid credits");
+  const value = state.credits;
+  if (value instanceof Uint8Array) {
+    if (value.length % ENTRY || value.length > HOST_CREDITS * ENTRY) throw new Error("invalid credits");
+    return value;
+  }
+  // An attachment written before per-guest shares: base64 of 10-byte entries without a channel.
+  // Plain loops, not spread/map (those cost about half a millisecond per call).
+  const raw = atob(value || "");
+  if (raw.length % 10 || raw.length > MAX_CREDITS * 10) throw new Error("invalid credits");
+  const list = new Uint8Array(raw.length / 10 * ENTRY);
+  for (let i = 0, at = 0; i < raw.length; i += 10, at += ENTRY) for (let k = 0; k < 10; k++) list[at + k] = raw.charCodeAt(i + k);
   return list;
 }
-// Offset of an 8-byte nonce in a credit list (10-byte entries), or -1. Bytes, not hex strings:
-// building a hex Set per frame cost milliseconds at 512 credits, at up to 1536 frames per second.
+// Offset of an 8-byte nonce in a credit list, or -1. Bytes, not hex strings: building a hex Set
+// per frame cost milliseconds at 512 credits, at up to 1536 frames per second.
 function nonceAt(list, nonce) {
-  next: for (let at = 0; at < list.length; at += 10) {
+  next: for (let at = 0; at < list.length; at += ENTRY) {
     for (let k = 0; k < 8; k++) if (list[at + k] !== nonce[k]) continue next;
     return at;
   }
@@ -229,7 +239,7 @@ export class RoomRelay extends DurableObject {
       }
       const tags = [role === "host" ? "host" : "guest", `channel:${channel}`];
       const attachment = { role: role === "host" ? "host" : "guest", channel, next_channel: 1,
-        credits: "", pending: 0, rate_at: Date.now(), rate_bytes: 0, rate_messages: 0, closed: false };
+        credits: new Uint8Array(0), pending: 0, rate_at: Date.now(), rate_bytes: 0, rate_messages: 0, closed: false };
       if (this.meta.room_instance) {
         tags.push(`room:${this.meta.room_instance}`); attachment.room_instance = this.meta.room_instance;
       }
@@ -237,7 +247,7 @@ export class RoomRelay extends DurableObject {
       setState(server, attachment);
       if (role === "host") { this.meta.connected = true; await this.ctx.storage.put("meta", this.meta); }
       else {
-        opened = this.send(hosts[0], mux(OPEN, channel));
+        opened = this.send(hosts[0], mux(OPEN, channel), channel);
         if (!opened) { await this.revoke("Host backpressure"); return json(503, "host_backpressure"); }
       }
       return new Response(null, { status: 101, webSocket: client });
@@ -247,7 +257,7 @@ export class RoomRelay extends DurableObject {
       stop(server, 1011, "Connection setup failed");
       try {
         if (role === "host") await this.revoke("Host setup failed");
-        else if (opened && !this.send(hosts[0], mux(CLOSE, channel, closePayload(1011, "Guest setup failed"))))
+        else if (opened && !this.send(hosts[0], mux(CLOSE, channel, closePayload(1011, "Guest setup failed")), channel))
           await this.revoke("Host backpressure");
       } catch {
         // revoke() already closes sockets in finally and retains its pending
@@ -258,18 +268,59 @@ export class RoomRelay extends DurableObject {
       return json(503, "relay_unavailable");
     }
   }
-  send(ws, payload) {
+  // Channels of the other open guests of this room (tags only: no attachment reads per frame).
+  otherGuests(channel) {
+    const instance = this.meta?.room_instance, result = [];
+    for (const ws of this.ctx.getWebSockets("guest")) {
+      if (ws.readyState !== 1) continue;
+      let tags; try { tags = this.ctx.getTags(ws); } catch { continue; }
+      if (instance && !tags.includes(`room:${instance}`)) continue;
+      const peer = Number(tags.find(tag => tag.startsWith("channel:"))?.slice(8));
+      if (peer && peer !== channel && !result.includes(peer)) result.push(peer);
+    }
+    return result;
+  }
+  // Whether the host socket has room for one more frame of a guest channel. Data stays within
+  // the guest's own limits and leaves every other guest slot (open or not yet joined) its
+  // guaranteed share; control frames (data === false) may also use the reserve.
+  hostRoom(list, channel, size, data) {
+    const view = new DataView(list.buffer, list.byteOffset, list.byteLength), others = data ? this.otherGuests(channel) : [];
+    const bytes = others.map(() => 0), frames = others.map(() => 0);
+    let total = 0, ownBytes = 0, ownFrames = 0;
+    for (let at = 0; at < list.length; at += ENTRY) {
+      const used = view.getUint16(at + 8, true), owner = view.getUint32(at + 10, true);
+      total += used;
+      if (owner === channel) { ownBytes += used; ownFrames++; continue; }
+      const index = others.indexOf(owner); if (index >= 0) { bytes[index] += used; frames[index]++; }
+    }
+    if (!data) return total + size <= HOST_PENDING && list.length / ENTRY < HOST_CREDITS;
+    if (ownBytes + size > MAX_PENDING || ownFrames >= MAX_CREDITS) return false;
+    // Frames of departed guests (still awaiting late ACKs) already occupy the free slots' shares.
+    const absent = Math.max(0, MAX_GUESTS - 1 - others.length);
+    let goneBytes = total - ownBytes, goneFrames = list.length / ENTRY - ownFrames;
+    for (let i = 0; i < others.length; i++) { goneBytes -= bytes[i]; goneFrames -= frames[i]; }
+    let reservedBytes = Math.max(0, absent * HOST_GUEST_PENDING - goneBytes), reservedFrames = Math.max(0, absent * HOST_GUEST_CREDITS - goneFrames);
+    for (let i = 0; i < others.length; i++) {
+      reservedBytes += Math.max(0, HOST_GUEST_PENDING - bytes[i]); reservedFrames += Math.max(0, HOST_GUEST_CREDITS - frames[i]);
+    }
+    return total + size + reservedBytes <= HOST_DATA_PENDING && list.length / ENTRY + 1 + reservedFrames <= HOST_DATA_CREDITS;
+  }
+  // channel: the guest channel a frame belongs to; data: a guest's DATA bound for the host.
+  send(ws, payload, channel, data = false) {
     try {
       if (ws.readyState !== 1) return false;
       const state = ws.deserializeAttachment(), previous = credits(state), size = payload.length + 8;
-      if (state.closed || state.pending + size > MAX_PENDING || previous.length / 10 >= MAX_CREDITS) return false;
+      if (state.closed) return false;
+      if (state.role === "host" ? !this.hostRoom(previous, channel, size, data)
+        : state.pending + size > MAX_PENDING || previous.length / ENTRY >= MAX_CREDITS) return false;
       let nonce;
       for (let tries = 0; tries < 8; tries++) { const candidate = random(8); if (nonceAt(previous, candidate) < 0) { nonce = candidate; break; } }
       if (!nonce) return false;
-      const list = new Uint8Array(previous.length + 10); list.set(previous); list.set(nonce, previous.length);
-      new DataView(list.buffer).setUint16(previous.length + 8, size, true);
+      const list = new Uint8Array(previous.length + ENTRY); list.set(previous); list.set(nonce, previous.length);
+      const view = new DataView(list.buffer);
+      view.setUint16(previous.length + 8, size, true); view.setUint32(previous.length + 10, channel >>> 0, true);
       const frame = new Uint8Array(size); frame.set(nonce); frame.set(payload, 8);
-      state.credits = pack(list); state.pending += size; setState(ws, state); ws.send(frame); return true;
+      state.credits = list; state.pending += size; setState(ws, state); ws.send(frame); return true;
     } catch { return false; }
   }
   acknowledge(ws, text) {
@@ -279,9 +330,9 @@ export class RoomRelay extends DurableObject {
     const state = ws.deserializeAttachment(), list = credits(state);
     const at = nonceAt(list, Uint8Array.from(data.ack.match(/../g), pair => parseInt(pair, 16)));
     if (at < 0) return false;
-    state.pending -= new DataView(list.buffer).getUint16(at + 8, true);
-    const rest = new Uint8Array(list.length - 10); rest.set(list.subarray(0, at)); rest.set(list.subarray(at + 10), at);
-    state.credits = pack(rest); setState(ws, state); return true;
+    state.pending -= new DataView(list.buffer, list.byteOffset).getUint16(at + 8, true);
+    const rest = new Uint8Array(list.length - ENTRY); rest.set(list.subarray(0, at)); rest.set(list.subarray(at + ENTRY), at);
+    state.credits = rest; setState(ws, state); return true;
   }
   async webSocketMessage(ws, message) {
     await this.ready;
@@ -310,7 +361,9 @@ export class RoomRelay extends DurableObject {
     if (state.role === "guest") {
       if (bytes.length > MAX_DATA) { await this.disconnect(ws, 1009, "Data message too large"); return; }
       const host = this.activeSockets("host")[0];
-      if (!host || !this.send(host, mux(DATA, state.channel, bytes))) await this.revoke("Host backpressure");
+      if (!host) await this.revoke("Host backpressure");
+      // Over its share of the host socket: close this guest only (its CLOSE uses the reserve).
+      else if (!this.send(host, mux(DATA, state.channel, bytes), state.channel, true)) await this.disconnect(ws, 1013, "Host backpressure");
       return;
     }
     if (bytes.length < 5 || bytes.length > MAX_DATA + 5) { await this.disconnect(ws, 1009, "Invalid host message size"); return; }
@@ -318,7 +371,7 @@ export class RoomRelay extends DurableObject {
     if (!channel || (op !== DATA && op !== CLOSE)) { await this.disconnect(ws, 1002, "Invalid host operation"); return; }
     const guest = this.activeSockets("guest").find(peer => readState(peer)?.channel === channel);
     if (!guest) return; // A late response cannot route into a reused channel (channels never repeat).
-    if (op === DATA) { if (!this.send(guest, bytes.subarray(5))) await this.disconnect(guest, 1013, "Guest backpressure"); }
+    if (op === DATA) { if (!this.send(guest, bytes.subarray(5), channel)) await this.disconnect(guest, 1013, "Guest backpressure"); }
     else {
       if (bytes.length < 7 || bytes.length > 103) { await this.disconnect(ws, 1002, "Invalid close message"); return; }
       const code = new DataView(bytes.buffer, bytes.byteOffset).getUint16(5, true); let reason;
@@ -340,7 +393,7 @@ export class RoomRelay extends DurableObject {
     stop(ws, code, reason);
     if (state.role === "host") { await this.revoke("Host disconnected"); return; }
     const host = this.activeSockets("host")[0];
-    if (host && !this.send(host, mux(CLOSE, state.channel, closePayload(code, reason)))) await this.revoke("Host backpressure");
+    if (host && !this.send(host, mux(CLOSE, state.channel, closePayload(code, reason)), state.channel)) await this.revoke("Host backpressure");
   }
   async webSocketClose(ws) { await this.ready; await this.disconnect(ws, 1000, "Peer disconnected"); }
   async webSocketError(ws) { await this.ready; await this.disconnect(ws, 1011, "Peer transport error"); }

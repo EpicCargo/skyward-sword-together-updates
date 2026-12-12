@@ -624,3 +624,93 @@ test("a guest socket keeps the single-channel message limit", async t => {
   await f.room.webSocketMessage(a, payload);
   assert.equal(a.readyState, 3); assert.equal(f.host.readyState, 1);
 });
+
+// Host-socket credit fairness. Room-code sessions carry movement over TCP: each guest's game
+// queues a ~41-byte POSE at 30 Hz and two <=510-byte SKEL segments at 15 Hz, and its bridge
+// forwards each local read as one message (about 45 messages and 16 KB a second per guest).
+const POSE = new Uint8Array(41).fill(7), SKELETON = new Uint8Array(1030).fill(9);
+function closeTo(frame) { const body = unwrap(frame).body; return body[0] === 3 ? new DataView(body.buffer, body.byteOffset).getUint32(1, true) : 0; }
+
+test("four players: a host ACK stall with TCP movement from three guests keeps the room", async t => {
+  const f = await hosted(), guests = [await guest(f), await guest(f), await guest(f)];
+  let wall = Date.now(); t.mock.method(Date, "now", () => wall);
+  // The host bridge ACKs after a 120 ms round trip, except that nothing comes back for 5 s:
+  // e.g. its uplink busy with a late joiner's catch-up (ACKs share the bridge's one TLS stream)
+  // or a Wi-Fi stall. Before per-guest shares, 3 x 45 frames/s filled the shared 512 credits
+  // in under 4 s and revoked the room for everyone (one guest alone took 11 s).
+  const sent = [], start = wall, stall = [start + 1000, start + 6000], opened = f.host.sent.length;
+  let peak = 0;
+  for (let tick = 0; tick < 240; tick++) {
+    wall = start + Math.round(tick * 1000 / 30);
+    for (const g of guests) {
+      await f.room.webSocketMessage(g, POSE.slice().buffer);
+      if (tick % 2 === 0) await f.room.webSocketMessage(g, SKELETON.slice().buffer);
+    }
+    while (opened + sent.length < f.host.sent.length) sent.push({ frame: f.host.sent[opened + sent.length], at: wall, acked: false });
+    peak = Math.max(peak, f.host.attachment.credits.length / 14);
+    if (wall >= stall[0] && wall < stall[1]) continue;
+    for (const entry of sent) if (!entry.acked && entry.at + 120 <= wall) { entry.acked = true; await ack(f, f.host, entry.frame); }
+  }
+  assert.equal(f.room.meta.revoked, false); assert.equal(f.host.readyState, 1);
+  for (const g of guests) { assert.equal(g.readyState, 1); assert.deepEqual(g.closes, []); }
+  assert.ok(peak > 512, `the stall held ${peak} frames`); // more than the old shared limit
+  for (const entry of sent) if (!entry.acked) await ack(f, f.host, entry.frame);
+  assert.equal(f.host.attachment.pending, 0);
+});
+
+test("one bursty guest is closed alone; its teammates keep their host share", async t => {
+  const f = await hosted(), [a, b, c] = [await guest(f), await guest(f), await guest(f)];
+  const wall = Date.now(); t.mock.method(Date, "now", () => wall);
+  // A large upload inside the guest's own 1 MiB/s rate, sent before the host can ACK any of it.
+  const burst = new Uint8Array(MAX_DATA);
+  for (let i = 0; i < 9 && a.readyState === 1; i++) await f.room.webSocketMessage(a, burst.slice().buffer);
+  assert.equal(a.closes.at(-1)?.code, 1013); assert.equal(a.closes.at(-1).reason, "Host backpressure");
+  assert.equal(closeTo(f.host.sent.at(-1)), a.attachment.channel); // the host bridge drops that channel
+  assert.equal(f.room.meta.revoked, false); assert.equal(f.host.readyState, 1);
+  for (const g of [b, c]) {
+    for (let i = 0; i < 7; i++) await f.room.webSocketMessage(g, burst.slice().buffer); // up to its own 256 KiB
+    assert.equal(g.readyState, 1);
+  }
+  // ACKs for the closed guest's frames still arrive late and are valid.
+  for (const frame of f.host.sent.slice(3)) await ack(f, f.host, frame);
+  assert.equal(f.host.attachment.pending, 0); assert.equal(f.host.readyState, 1);
+});
+
+test("a lone guest keeps 512 host frames, later joiners keep a guaranteed share and the list stays bounded", async () => {
+  const f = await hosted(), a = await guest(f);
+  const reset = () => { const s = f.host.deserializeAttachment(); s.rate_at = Date.now(); s.rate_messages = s.rate_bytes = 0; f.host.serializeAttachment(s); };
+  const fill = async (g, count) => {
+    for (let i = 0; i < count; i++) {
+      const s = g.deserializeAttachment(); s.rate_messages = 0; g.serializeAttachment(s);
+      await f.room.webSocketMessage(g, Uint8Array.from([1]).buffer);
+    }
+  };
+  await fill(a, MAX_CREDITS); assert.equal(a.readyState, 1); // the old single-guest limit, unacknowledged
+  const b = await guest(f), c = await guest(f);   // OPEN (acknowledged by guest()) uses the reserve
+  await fill(b, 248); await fill(c, 248);
+  for (const g of [a, b, c]) assert.equal(g.readyState, 1);
+  assert.ok(serialize(f.host.attachment).length <= 16384);
+  await fill(a, 1); assert.equal(a.closes.at(-1).code, 1013); // over its own share: only A
+  assert.equal(b.readyState, 1); assert.equal(c.readyState, 1); assert.equal(f.room.meta.revoked, false);
+  // Leave/rejoin cycles while the host ACKs nothing: departed channels still count, so the list
+  // stays bounded and only control frames can reach the reserve.
+  for (let round = 0; round < 6; round++) {
+    reset();
+    const peer = await connect(f, "join"); if (peer.response.status !== 101) break;
+    await fill(peer.socket, 300);
+    await f.room.webSocketClose(peer.socket);
+    assert.ok(f.host.attachment.credits.length / 14 <= 1024);
+  }
+  assert.equal(f.ctx.sockets.length, 10); // all six rejoins were admitted
+  assert.equal(b.readyState, 1); assert.equal(c.readyState, 1); assert.equal(f.room.meta.revoked, false);
+  assert.ok(serialize(f.host.attachment).length <= 16384);
+});
+
+test("attachments from before per-guest shares still acknowledge their frames", async () => {
+  const f = await hosted(), a = await guest(f);
+  const nonce = Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8]), legacy = new Uint8Array(10);
+  legacy.set(nonce); new DataView(legacy.buffer).setUint16(8, 50, true);
+  const s = a.deserializeAttachment(); s.credits = Buffer.from(legacy).toString("base64"); s.pending = 50; a.serializeAttachment(s);
+  await f.room.webSocketMessage(a, JSON.stringify({ ack: Buffer.from(nonce).toString("hex") }));
+  assert.equal(a.readyState, 1); assert.equal(a.attachment.pending, 0);
+});
