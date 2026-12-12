@@ -74,6 +74,31 @@ session", "Optional standalone relay"; launcher/README.txt (close the game first
 running, Leave room ends that online connection while the game can continue offline);
 engine/runtime/ui/multiplayer_tab.mm:69-90 (field and button labels; restored from engine-patches). -->
 
+### Where are my teammates?
+
+The **Players** table in the Multiplayer tab lists each teammate with:
+
+- **Area**: the place name, for example `Knight Academy, Skyloft`. Hover it for the raw stage and
+  room. An area missing from the catalogue shows as `F001r room 200`.
+- **Here, N m away** under the area when they are in the same room as you. Distances are rough
+  (about 100 game units per metre).
+- **Status**: `Playing`, `Carrying an object`, `In a cutscene or menu`, `Boss fight`,
+  `Silent Realm trial`, `Defeated`, `No updates (reconnecting or loading)`, `In another area`,
+  `Not in game`, or `Your link is reconnecting` when your own connection is down.
+
+Live status is only known for teammates in your room: the game sends movement only within an area.
+For a teammate elsewhere you see their area and `In another area` (or `Boss fight` /
+`Silent Realm trial` when the area is a boss arena or trial). A cutscene and an open map or inventory look the same
+to teammates. `No updates` means no movement for 3 seconds from someone in your room: their link
+dropped and has not timed out yet, they are reconnecting, or they are loading. A teammate who
+fully disconnects leaves the list and a notice says so. The host's own player list uses the same
+area names.
+
+<!-- Sources: client/src/sst_teammate.c (status rules, 3 s silence, 100 units/m),
+client/src/sst_destinations.c sst_destination_area_name (room-zone names), engine-patches/0113
+(Players table Area/Status columns, host list), docs/protocol.md equip_flags bits 6/7 and
+area-scoped pose streaming. -->
+
 ## Ports to forward (direct host or relay only)
 
 - **TCP 7623: required.** Joining, progress, rewards and damage use TCP.

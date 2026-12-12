@@ -45,6 +45,13 @@ const SstDestination *sst_destination_find(const char *stage, unsigned room, uns
 bool sst_destination_valid(const char *stage, unsigned room, unsigned layer, unsigned entrance);
 size_t sst_destination_room_zone_count(void);
 const SstDestinationZone *sst_destination_room_zone_at(size_t index);
+// Room-level entry for stage/room (binary search; NULL if uncatalogued or stage invalid).
+const SstDestinationZone *sst_destination_room_zone_find(const char *stage, unsigned room);
+// Player-facing area name for a stage/room taken from the network: "Zone, Region" (region left
+// out when the zone already names it), "STAGE room N" for an uncatalogued but well-formed stage,
+// "Unknown area" for a malformed one and "" for NULL/empty. Reads at most 9 stage bytes.
+// Always NUL-terminates when cap > 0; returns the full length (snprintf semantics). No I/O.
+size_t sst_destination_area_name(char *out, size_t cap, const char *stage, unsigned room);
 // ASCII case-insensitive, all whitespace-separated tokens must match metadata.
 // NULL/empty query means all. Query>128 or NULL output with nonzero capacity is
 // invalid. Returns TOTAL matches; writes at most capacity indices. Flags must

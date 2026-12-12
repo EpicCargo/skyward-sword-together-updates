@@ -8,7 +8,7 @@ CFLAGS ?= -O2 -g -Wall -Wextra -std=c11 -D_GNU_SOURCE
 # Keep the builder's home folder out of binaries (debug info, __FILE__).
 override CFLAGS += $(if $(HOME),-ffile-prefix-map=$(HOME)=~)
 B := build
-LIB := src/sst_origin.c src/sst_net.c src/sst_host.c src/sst_pose_buffer.c src/sst_remote.c src/sst_avatar.c src/sst_hand.c src/sst_animation.c src/sst_pose_probe.c src/sst_resource_pose.c src/sst_resource_model.c src/sst_resource_world.c src/sst_skeleton.c src/sst_rig.c src/sst_flags.c src/sst_backup.c src/sst_world.c src/sst_enemy_motion.c src/sst_enemy_anim.c src/sst_chest.c src/sst_game.c src/sst_scene_history.c src/sst_props.c src/sst_pickup.c src/sst_census.c src/sst_debug.c src/sst_dev_tools.c src/sst_destinations.c src/sst_teleport.c src/sst_netdiag.c
+LIB := src/sst_origin.c src/sst_net.c src/sst_host.c src/sst_pose_buffer.c src/sst_remote.c src/sst_avatar.c src/sst_hand.c src/sst_animation.c src/sst_pose_probe.c src/sst_resource_pose.c src/sst_resource_model.c src/sst_resource_world.c src/sst_skeleton.c src/sst_rig.c src/sst_flags.c src/sst_backup.c src/sst_world.c src/sst_enemy_motion.c src/sst_enemy_anim.c src/sst_chest.c src/sst_game.c src/sst_scene_history.c src/sst_props.c src/sst_pickup.c src/sst_census.c src/sst_debug.c src/sst_dev_tools.c src/sst_destinations.c src/sst_teleport.c src/sst_teammate.c src/sst_netdiag.c
 HDR := $(wildcard src/*.h) $(wildcard src/*.inc)
 LDLIBS ?= -lpthread -lm
 # Test clients must not drop sst-netdiag.log into the working folder; netdiag_test sets its own path.
@@ -156,6 +156,9 @@ $(B)/dev_tools_test: tests/dev_tools_test.c src/sst_dev_tools.c src/sst_destinat
 $(B)/teleport_test: tests/teleport_test.c src/sst_teleport.c $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/teleport_test.c src/sst_teleport.c $(LDLIBS)
 
+$(B)/teammate_test: tests/teammate_test.c $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/teammate_test.c $(LIB) $(LDLIBS)
+
 $(B)/destinations_test: tests/destinations_test.c src/sst_destinations.c $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/destinations_test.c src/sst_destinations.c $(LDLIBS)
 
@@ -277,6 +280,7 @@ test: run/drawn_context_test
 test: run/dev_tools_test
 test: run/teleport_test
 test: run/destinations_test
+test: run/teammate_test
 test: run/sword_state_test
 test: run/carry_reader_test
 test: run/carry_context_test
@@ -633,7 +637,7 @@ COV_TESTS := backup_safety_test chest_test chest_rewards_test pickup_state_test 
 	carry_cohort_test carry_transport_test carry_playout_test render_local_test sword_state_test \
 	drawn_context_test hand_offset_test pose_cadence_test motion_queue_test motion_reconcile_test \
 	protocol_compat_test net_regress_test enemy_motion_merge_test net_queue_alloc_test presence_frame_test \
-	debug_test teleport_test destinations_test dev_tools_test fuzz_net_test fuzz_host_test
+	debug_test teleport_test destinations_test teammate_test dev_tools_test fuzz_net_test fuzz_host_test
 COV_BINS := $(addprefix $(COV)/,$(COV_TESTS) prop_capacity_test)
 # The build maps $(HOME) to ~ in recorded paths; map it back so sources match and open.
 COV_COMMA := ,
