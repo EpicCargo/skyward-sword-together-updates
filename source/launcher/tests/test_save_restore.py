@@ -151,7 +151,7 @@ class RestoreTests(unittest.TestCase):
 
     def test_refuses_traversal_names(self):
         before=tree(self.base)
-        for name in ['../save','..','/etc','20261105-120000/..','20261105-120000/../../save','20261105-120000\\..','',None,'2026110-120000','20261105-120000-1']:
+        for name in ['../save','..','/etc','20261105-120000/..','20261105-120000/../../save','20261105-120000\\..','',None,'2026110-120000','20261105-120000-1','\u0662'*8+'-'+'\u0662'*6]:
             with self.assertRaises(m.UpdateError,msg=repr(name)):self.app.restore_backup(name,confirm=True)
             with self.assertRaises(m.UpdateError,msg=repr(name)):self.app.restore_preview(name)
         self.assertEqual({k:v for k,v in tree(self.base).items() if 'launcher.log' not in k},before)

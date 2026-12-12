@@ -197,7 +197,7 @@ highest used); client/src/sst_backup.h (retention, baseline never pruned);
 engine/runtime/hle/sst_world.c:190-209 (relative "sst-backups/save_0", keep 20, "Sync waiting: save
 backup failed"); engine/runtime/paths.c:88-118 (chdir to data root, honours LARECOMP_DATA_ROOT);
 launcher/sst_launcher.py:778 (sets LARECOMP_DATA_ROOT to the Save and settings folder);
-engine/runtime/services/fs.c:21 (save dir "save"); launcher/sst_launcher.py:1321 (rollback text);
+engine/runtime/services/fs.c:21 (save dir "save"); launcher/sst_launcher.py:1323 (rollback text);
 launcher/sst_launcher.py list_backups, restore_preview, restore_backup and _safety_backup (running
 check, confirmation, safety backup named after the newest, staged and verified copies, links refused,
 nothing deleted); launcher/tests/test_save_restore.py; docs/world-sync.md "Late join/recovery" (host
