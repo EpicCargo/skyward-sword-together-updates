@@ -459,8 +459,26 @@ function frame(type, ...parts) {
   return Buffer.concat([head, body]);
 }
 
+// Connection limits for an internet-facing relay (0 turns a limit off). Every accepted TCP
+// connection counts, joined or not, so a flood cannot exhaust file descriptors and a slow sender
+// cannot hold a slot past the join deadline. See docs/hosting.md.
+const LIMITS = { maxConnections: 256, maxPerIp: 16, helloTimeoutMs: 10000 };
+const REFUSE_LINGER_MS = 2000; // a refused socket that will not take its ERROR and close is destroyed after this
+// The per-IP key: an IPv4 address, or an IPv6 /64 (one subscriber's usual allocation, so a single
+// host cannot dodge the cap by cycling addresses inside its own prefix).
+function ipKey(address) {
+  const a = plainAddress(address).split('%')[0];
+  if (!a.includes(':')) return a;
+  const [head, tail] = a.split('::');
+  const h = head ? head.split(':') : [], t = tail ? tail.split(':') : [];
+  const groups = tail === undefined ? h : [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t];
+  return groups.slice(0, 4).map(g => (parseInt(g, 16) || 0).toString(16)).join(':') + '::/64';
+}
+
 // udp: bind the optional UDP movement socket on the TCP port once the server listens (false: TCP only).
-function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // maxId: test hook for id wraparound
+// maxConnections, maxPerIp, helloTimeoutMs: see LIMITS (0 disables one).
+function createRelay({ log = () => {}, maxId = 0xfff0, udp = true, // maxId: test hook for id wraparound
+  maxConnections = LIMITS.maxConnections, maxPerIp = LIMITS.maxPerIp, helloTimeoutMs = LIMITS.helloTimeoutMs } = {}) {
   const rooms = new Map();   // room name -> { players: Map<id, Player>, teams: Map<team, Map<key, Buffer>> }
   const sessions = new Map(); // session hex -> Player
   const history = [];         // sst_host.c HISTORY: the last 32 sessions keep their id for a rejoin
@@ -903,6 +921,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
     if (!state.p) {
       if (type !== T.HELLO) throw new Fatal('Expected join request');
       state.p = onHello(state.sock, r);
+      if (state.p && state.joined) state.joined();
       return;
     }
     const p = state.p;
@@ -1061,9 +1080,66 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
     }
   }
 
+  // Connection accounting: every open accepted socket (joined or not) by its ipKey.
+  const conn = { open: 0, preHello: 0, peak: 0, perIp: new Map(),
+    refusedTotal: 0, refusedPerIp: 0, helloTimeouts: 0, dropped: 0 };
+  // ERROR(reason), then a half-close. What the peer already sent (a real client's HELLO) is read
+  // and discarded: closing with unread data sends a reset, and a Windows client then loses the
+  // ERROR. The socket goes once the peer closes too, or after REFUSE_LINGER_MS regardless.
+  // Refusals start "Session full" so the game keeps auto-reconnecting (sst_net.c rejected_retry).
+  function refuse(sock, reason) {
+    const linger = setTimeout(() => sock.destroy(), REFUSE_LINGER_MS);
+    linger.unref();
+    sock.on('close', () => clearTimeout(linger));
+    sock.on('error', () => {});
+    sock.on('data', () => {});
+    sock.on('end', () => sock.destroy());
+    sock.end(frame(T.ERROR, strBuf(reason)));
+  }
   const server = net.createServer(sock => {
+    const ip = ipKey(sock.remoteAddress);
+    if (maxConnections && conn.open >= maxConnections) {
+      conn.refusedTotal++;
+      log(`refuse ${ip}: relay full (${conn.open} connections)`);
+      refuse(sock, `Session full (relay at its ${maxConnections}-connection limit)`);
+      return;
+    }
+    const fromIp = conn.perIp.get(ip) || 0;
+    if (maxPerIp && fromIp >= maxPerIp) {
+      conn.refusedPerIp++;
+      log(`refuse ${ip}: ${fromIp} connections from this address`);
+      refuse(sock, `Session full (${maxPerIp} connections from your address)`);
+      return;
+    }
+    conn.open++; conn.preHello++; conn.peak = Math.max(conn.peak, conn.open);
+    conn.perIp.set(ip, fromIp + 1);
     sock.setNoDelay(true);
     const state = { sock, p: null, buf: Buffer.alloc(0) };
+    // Until a HELLO is accepted the connection holds a slot for at most helloTimeoutMs, however
+    // slowly it trickles bytes (the 30 s idle timeout below resets on every byte). Like sst_host.c's
+    // 5 s pre-join drop it closes without an ERROR, so a real client on a bad link just reconnects.
+    let helloTimer = null;
+    const joined = () => {
+      if (!state.counted) return;
+      state.counted = false; conn.preHello--;
+      if (helloTimer) { clearTimeout(helloTimer); helloTimer = null; }
+    };
+    state.counted = true;
+    state.joined = joined;
+    if (helloTimeoutMs) helloTimer = setTimeout(() => {
+      helloTimer = null;
+      if (state.p || state.closing || sock.destroyed) return;
+      conn.helloTimeouts++;
+      log(`drop connection from ${ip}: no join request within ${helloTimeoutMs} ms`);
+      state.closing = true;
+      sock.destroy();
+    }, helloTimeoutMs);
+    sock.on('close', () => {
+      joined();
+      conn.open--;
+      const n = (conn.perIp.get(ip) || 1) - 1;
+      if (n) conn.perIp.set(ip, n); else conn.perIp.delete(ip);
+    });
     sock.setTimeout(30000, () => sock.destroy());
     sock.on('data', chunk => {
       if (state.closing || sock.writableEnded) return; // refused or released: nothing more is read
@@ -1093,6 +1169,10 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
     sock.on('close', () => { if (state.p && state.p.sock === sock) { state.p.sock = null; leave(state.p); } });
     sock.on('error', () => {});
   });
+  // Node's own hard cap (server.maxConnections) closes at accept without a word: it only bites when
+  // refused sockets that never take their ERROR pile up during REFUSE_LINGER_MS.
+  if (maxConnections) server.maxConnections = maxConnections * 2 + 64;
+  server.on('drop', () => { conn.dropped++; });
   // The UDP movement socket shares the TCP port and address. It is optional like the C host's: when
   // it cannot bind, no UDP_OFFER goes out and every player moves over TCP.
   let udpSettled = Promise.resolve(false);
@@ -1134,7 +1214,12 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
         teams += new Set([...r.teams.keys(), ...r.chests.keys(), ...r.pickups.keys()]).size;
         for (const t of r.teams.values()) flags += t.size;
       }
-      return { rooms: rooms.size, players, teams, flags, sessions: sessions.size, udpTokens: udpTokens.size, history: history.length };
+      return { rooms: rooms.size, players, teams, flags, sessions: sessions.size, udpTokens: udpTokens.size, history: history.length,
+        // Connection limits: open sockets (joined or not), those still before a HELLO, distinct
+        // addresses, the high-water mark, and what was refused, timed out or dropped since start.
+        connections: conn.open, preHello: conn.preHello, addresses: conn.perIp.size, peakConnections: conn.peak,
+        refusedTotal: conn.refusedTotal, refusedPerIp: conn.refusedPerIp, helloTimeouts: conn.helloTimeouts, dropped: conn.dropped,
+        limits: { maxConnections, maxPerIp, helloTimeoutMs } };
     },
     // Resolves once the UDP socket bound (true) or failed (false); clients connecting earlier get no offer.
     get udpReady() { return udpSettled; },
@@ -1244,29 +1329,80 @@ async function selftest({ port = 7623, host = '0.0.0.0', out = console.log, time
   return results;
 }
 
-module.exports = { createRelay, selftest, PROTO, T, UDP, frame, strBuf, udpPack, udpCrc, COOP_PLAYERS };
+module.exports = { createRelay, selftest, PROTO, T, UDP, frame, strBuf, udpPack, udpCrc, COOP_PLAYERS, LIMITS, ipKey };
+
+// `--name value`, `--name=value` or the environment variable; null when neither is given.
+const CLI_LIMITS = [
+  { flag: '--max-connections', env: 'SST_RELAY_MAX_CONNECTIONS', key: 'maxConnections', scale: 1, integer: true },
+  { flag: '--max-per-ip', env: 'SST_RELAY_MAX_PER_IP', key: 'maxPerIp', scale: 1, integer: true },
+  { flag: '--hello-timeout', env: 'SST_RELAY_HELLO_TIMEOUT', key: 'helloTimeoutMs', scale: 1000, integer: false },
+];
+function parseArgs(args, env = process.env) {
+  const out = { help: false, selftest: false, positional: [], limits: {}, error: null };
+  const raw = {};
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--help' || a === '-h') out.help = true;
+    else if (a === '--selftest') out.selftest = true;
+    else if (a.startsWith('-')) {
+      const [name, inline] = a.split(/=(.*)/s);
+      const spec = CLI_LIMITS.find(c => c.flag === name);
+      if (!spec) { out.error = `Unknown option "${a}". See --help.`; return out; }
+      const value = inline !== undefined ? inline : args[++i];
+      if (value === undefined) { out.error = `${name} needs a value. See --help.`; return out; }
+      raw[spec.key] = [name, value];
+    } else out.positional.push(a);
+  }
+  for (const c of CLI_LIMITS) {
+    const [name, value] = raw[c.key] || (env[c.env] !== undefined && env[c.env] !== '' ? [c.env, env[c.env]] : []);
+    if (name === undefined) continue;
+    const n = Number(value);
+    if (String(value).trim() === '' || !Number.isFinite(n) || n < 0 || (c.integer && !Number.isInteger(n)) || n * c.scale > 0x7fffffff) {
+      out.error = `Invalid ${name} "${value}". Use ${c.integer ? 'a whole number' : 'a number of seconds'}, 0 for no limit.`;
+      return out;
+    }
+    out.limits[c.key] = Math.round(n * c.scale);
+  }
+  return out;
+}
+
+module.exports.parseArgs = parseArgs;
 
 if (require.main === module) {
-  const args = process.argv.slice(2);
-  if (args.includes('--help') || args.includes('-h')) {
-    console.log('Usage: node server/relay.js [PORT]            run the relay on TCP+UDP PORT (default 7623, or $PORT)\n' +
-      '       node server/relay.js --selftest [PORT] check this PC can bind TCP+UDP PORT and print what to forward');
+  const opts = parseArgs(process.argv.slice(2));
+  if (opts.help) {
+    console.log('Usage: node server/relay.js [OPTIONS] [PORT]  run the relay on TCP+UDP PORT (default 7623, or $PORT)\n' +
+      '       node server/relay.js --selftest [PORT]     check this PC can bind TCP+UDP PORT and print what to forward\n' +
+      '\n' +
+      'Options (each also read from an environment variable; 0 turns a limit off):\n' +
+      `  --max-connections N   open TCP connections in total, joined or not (default ${LIMITS.maxConnections};\n` +
+      '                        $SST_RELAY_MAX_CONNECTIONS)\n' +
+      `  --max-per-ip N        open TCP connections from one IPv4 address or IPv6 /64, joined or not\n` +
+      `                        (default ${LIMITS.maxPerIp}; $SST_RELAY_MAX_PER_IP)\n` +
+      `  --hello-timeout SEC   seconds a new connection has to send its join request (default ${LIMITS.helloTimeoutMs / 1000};\n` +
+      '                        $SST_RELAY_HELLO_TIMEOUT)\n' +
+      'Over a connection limit the relay answers "Session full (...)" (the game retries); a connection\n' +
+      'that sends no join request in time is closed.\n' +
+      'Also: $HOST sets the listen address (default 0.0.0.0).');
     process.exit(0);
   }
-  const positional = args.filter(a => !a.startsWith('-'));
-  const port = Number(positional[0] ?? process.env.PORT ?? 7623);
+  if (opts.error) { console.error(opts.error); process.exit(2); }
+  const port = Number(opts.positional[0] ?? process.env.PORT ?? 7623);
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
-    console.error(`Invalid port "${positional[0] ?? process.env.PORT}". Use a number from 1 to 65535.`);
+    console.error(`Invalid port "${opts.positional[0] ?? process.env.PORT}". Use a number from 1 to 65535.`);
     process.exit(2);
   }
   const host = process.env.HOST || '0.0.0.0';
-  if (args.includes('--selftest')) {
+  if (opts.selftest) {
     selftest({ port, host }).then(r => process.exit(r.tcp ? 0 : 1), e => { console.error(e); process.exit(1); });
   } else {
-    const relay = createRelay({ log: m => console.log(new Date().toISOString(), m) });
+    const relay = createRelay({ log: m => console.log(new Date().toISOString(), m), ...opts.limits });
     relay.listen(port, host).then(({ port: bound, udp }) => {
+      const { maxConnections, maxPerIp, helloTimeoutMs } = relay.stats().limits;
       console.log(`Skyward Sword Together relay on tcp://${host}:${bound} (protocol ${PROTO}, ` +
         (udp ? `UDP movement on udp://${host}:${bound})` : 'TCP only: UDP port unavailable)'));
+      console.log(`Limits: ${maxConnections || 'unlimited'} connections, ${maxPerIp || 'unlimited'} per address, ` +
+        `join within ${helloTimeoutMs ? helloTimeoutMs / 1000 + ' s' : 'the 30 s idle timeout'}.`);
       console.log(`Guests join this PC's address:${bound}. Over the internet, forward TCP ${bound}` +
         (udp ? ` and UDP ${bound} (optional; without it movement uses TCP).` : '.'));
     }, e => { console.error(bindError('TCP', port, e)); process.exit(1); });
