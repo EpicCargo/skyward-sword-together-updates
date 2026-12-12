@@ -72,7 +72,7 @@ Verified rigid hand variants share their observed wrist poses. The displayed
 geometry, finger shape, outfit and equipment still follow local Link. Only locally
 observed supported poses are available. Verified hand offsets may survive removal of direct rigid snapshots when the
 matching body/context remains available; missing evidence still suppresses hands.
-Wire protocol is 46 (sticky enemy movement owner). Use matching renderer revisions for visual testing.
+Protocol 46 added the sticky enemy movement owner. Use matching renderer revisions for visual testing.
 
 Previously admitted permanent scene changes can recover in later sessions through
 a small proof journal, filtered against current ownership. It does not copy old

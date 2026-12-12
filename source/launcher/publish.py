@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Build public SST update assets and publish them with GitHub CLI; never stage project files."""
 from __future__ import annotations
-import argparse,hashlib,importlib.util,json,os,re,shutil,subprocess,sys,zipfile
+import argparse,hashlib,importlib.util,json,os,re,shutil,stat,subprocess,sys,time,zipfile
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
-from sst_launcher import APP_ID,UpdateError,atomic_json,safe_name,digest,validate_manifest
+from sst_launcher import APP_ID,UpdateError,atomic_json,safe_name,digest,validate_manifest,runtime_file_mode
 
 def source_protocol(root:Path=Path(__file__).resolve().parents[1])->int:
     """Wire protocol from SST_PROTO in client/src/sst_net.h; launcher copy when sources are absent."""
@@ -12,6 +12,20 @@ def source_protocol(root:Path=Path(__file__).resolve().parents[1])->int:
     except (OSError,TypeError):
         from sst_online import SST_PROTO
         return SST_PROTO
+
+def zip_date()->tuple:
+    """Fixed member time so the same inputs give the same ZIP bytes; SOURCE_DATE_EPOCH overrides 1980-01-01."""
+    epoch=os.environ.get('SOURCE_DATE_EPOCH')
+    if epoch and epoch.isdigit():return max(time.gmtime(int(epoch))[:6],(1980,1,1,0,0,0))
+    return (1980,1,1,0,0,0)
+
+def zip_add(z:zipfile.ZipFile,arcname:str,path:Path|None=None,data:bytes|None=None,executable:bool|None=None):
+    """Add one member with no build-machine metadata: fixed time, 0644/0755 only, deflate level 6."""
+    if data is None:data=Path(path).read_bytes()
+    if executable is None:executable=path is not None and bool(Path(path).stat().st_mode&0o111)
+    info=zipfile.ZipInfo(str(arcname).replace(os.sep,'/'),zip_date());info.create_system=3
+    info.external_attr=(stat.S_IFREG|(0o755 if executable else 0o644))<<16
+    z.writestr(info,data,compress_type=zipfile.ZIP_DEFLATED,compresslevel=6)
 
 def enforce_clean(path:Path,label:str):
     """Fail closed unless scripts/package_guard.py finds no game data or personal info."""
@@ -51,7 +65,7 @@ def windows_release(source: Path,out:Path,rid:str,platform='windows-x86_64',prev
     if old:
         changed={n for n,m in files.items() if old['files'].get(n)!=m};patch=out/f'SST-patch-{platform}-{old["release_id"]}-to-{rid}.zip'
         with zipfile.ZipFile(source) as src,zipfile.ZipFile(patch,'x',zipfile.ZIP_DEFLATED,compresslevel=6) as dst:
-            for n in sorted(changed):dst.writestr(prefix+n,src.read(prefix+n))
+            for n in sorted(changed):zip_add(dst,prefix+n,data=src.read(prefix+n),executable=False)
         entry['patches']={old['release_id']:{'url':patch.name,'size':patch.stat().st_size,'sha256':digest(patch),'prefix':prefix}}
     return entry,manifest
 
@@ -82,7 +96,7 @@ def linux_release(binary:Path,out:Path,rid:str,project:Path):
     validate_manifest(manifest)
     out.mkdir(parents=True,exist_ok=True)
     with zipfile.ZipFile(archive,'x',zipfile.ZIP_DEFLATED,compresslevel=6) as z:
-        for n,p in mapping.items():z.write(p,n)
+        for n,p in sorted(mapping.items()):zip_add(z,n,p,executable=runtime_file_mode(n,'skyrecomp')==0o755)
     atomic_json(out/mn,manifest)
     return {'url':archive.name,'size':archive.stat().st_size,'sha256':digest(archive),'prefix':'','kind':'full','manifest':mn,'manifest_sha256':digest(out/mn)},manifest
 

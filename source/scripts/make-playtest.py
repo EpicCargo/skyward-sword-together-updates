@@ -115,6 +115,23 @@ def walk_files(root):
             yield path.relative_to(root), path
 
 
+
+def source_date():
+    """SOURCE_DATE_EPOCH as a UTC datetime, or None when unset."""
+    epoch = os.environ.get('SOURCE_DATE_EPOCH', '')
+    return datetime.datetime.fromtimestamp(int(epoch), datetime.timezone.utc) if epoch.isdigit() else None
+
+
+def zip_add(archive, name, data):
+    """Write a ZIP member with no build-machine metadata (fixed time and mode) so output is reproducible."""
+    created = source_date()
+    stamp = max(created.timetuple()[:6], (1980, 1, 1, 0, 0, 0)) if created else (1980, 1, 1, 0, 0, 0)
+    info = zipfile.ZipInfo(name, stamp)
+    info.create_system = 3
+    info.external_attr = ((0o40755 << 16) | 0x10) if name.endswith('/') else (0o100644 << 16)
+    archive.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
+
+
 def copy_verified(source, target, manifest, key, origin):
     target.parent.mkdir(parents=True, exist_ok=True)
     expected = sha256(source)
@@ -330,7 +347,6 @@ def build(args):
         manifest = dict(
             format='sst-playtest-1',
             label=label,
-            created_utc=datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
             runtime_sha256=exe_hash,
             source_commit=source_commit,
             # Folder names only: the manifest is shared with other players.
@@ -343,6 +359,10 @@ def build(args):
             skipped=skipped,
             files=dict(sorted(files.items())),
         )
+        created = source_date()
+        if created is not None:
+            # Only from SOURCE_DATE_EPOCH: the same inputs must give the same bytes.
+            manifest['created_utc'] = created.strftime('%Y-%m-%dT%H:%M:%SZ')
         (staging / MANIFEST_NAME).write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
         if os.path.lexists(output):
             raise PlaytestError('Output appeared while building; refusing to overwrite: ' + str(output))
@@ -357,9 +377,9 @@ def build(args):
         try:
             with zipfile.ZipFile(partial, 'x', zipfile.ZIP_DEFLATED) as archive:
                 for relative, path in walk_files(output):
-                    archive.write(path, (Path(output.name) / relative).as_posix())
+                    zip_add(archive, (Path(output.name) / relative).as_posix(), path.read_bytes())
                 for directory in ('profile', 'profile/saves'):
-                    archive.writestr(output.name + '/' + directory + '/', b'')
+                    zip_add(archive, output.name + '/' + directory + '/', b'')
             with zipfile.ZipFile(partial) as archive:
                 if archive.testzip() is not None:
                     raise PlaytestError('ZIP verification failed')
