@@ -120,8 +120,9 @@ lands in ID order through the native StoryflagManager setter, after the one-time
   repairs its own item 180 and announces that reward, so `storyflag 209 1` on the host counts as a
   finished Hylia trial for the whole team and a following `storyflag 22 1` then applies on the joiner.
   That is the designed order, not a leak (live run 2026-12-12, harness `story_gate_22`: joiner logged
-  `[sst-trial] granted flag=209 item=180` before `applied kind=0 id=22`). To see the hold live, set
-  22 first (no apply for 10 s), then 209 (trial line, then the 22 apply).
+  `[sst-trial] granted flag=209 item=180` before `applied kind=0 id=22`). Not yet run: setting 22
+  first (expect no apply for 10 s) and then 209 would show the sender-side hold only; the receiver-side
+  hold has no live check or CPU test (the predicate lives in the engine).
 - The `reserved-reward` IDs travel only with their personal reward transactions.
 - The `local` IDs never travel (see the later-game audit below).
 
