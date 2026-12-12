@@ -306,6 +306,8 @@ $(eval $(call check,relay_udp_port0_test,node tests/relay_udp_port0_test.js))
 $(eval $(call check,relay_limits_test,node tests/relay_limits_test.js))
 # Optional --state-dir persistence: restart/crash replay parity, corrupt files, hostile names, debounce, caps.
 $(eval $(call check,relay_state_test,node tests/relay_state_test.js))
+# Relay restart mid-session (SIGKILL, with and without --state-dir): flags converge, policy and rewards hold.
+$(eval $(call check,relay_restart_resync_test,node tests/relay_restart_resync_test.js))
 $(eval $(call check,relay_parity_test,node tests/relay_parity_test.js $(B)/host_fixture,$(B)/host_fixture))
 # Seeded wire fuzz of server/relay.js and the room worker (a few seconds each, fixed seed);
 # `node tests/relay_fuzz_test.js --long` (and worker_fuzz_test.mjs --long) explore for 10 minutes.
@@ -372,6 +374,7 @@ $(eval $(call check,lifecycle_soak_test,./$(B)/lifecycle_soak_test --quiet --sec
 $(eval $(call check,soak4_test,python3 tests/soak4_test.py --quiet --seconds 30,$(FIXTURES)))
 test: run/udp_queue_test
 test: run/host_catchup_test
+test: run/restart_resync_test
 test: run/flag_spill_test
 $(eval $(call check,queue_e2e,python3 tests/queue_e2e.py,$(FIXTURES)))
 $(eval $(call check,queue_e2e_backlog,python3 tests/queue_e2e.py tests/fixtures/queue-backlog.json,$(FIXTURES)))
@@ -536,6 +539,13 @@ test: $(B)/host_catchup_test
 
 $(B)/host_catchup_test: tests/host_catchup_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ tests/host_catchup_test.c $(filter-out src/sst_host.c,$(LIB)) $(LDLIBS)
+
+# Host restart mid-session: offline guest/host progress and diverging guests converge; 'local' and
+# 'reserved-reward' story IDs never travel; rewards are granted once (docs/world-sync.md).
+test: $(B)/restart_resync_test
+
+$(B)/restart_resync_test: tests/restart_resync_test.c $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ tests/restart_resync_test.c $(filter-out src/sst_host.c,$(LIB)) $(LDLIBS)
 
 # A maximal flag replay is kept while the game does not drain; player strings cut on code points.
 test: $(B)/flag_spill_test
