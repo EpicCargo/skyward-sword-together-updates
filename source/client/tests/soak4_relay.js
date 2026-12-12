@@ -1,6 +1,7 @@
 // server/relay.js for tests/soak4_test.py: prints its port (TCP and UDP bound on it), then answers
 // "stats" on stdin with the largest send queue (socket writableLength) any player had since the
-// previous answer and the heap.
+// previous answer and the heap; "state" answers the players it holds (id, name, room, connected),
+// sessions and open connections (tests/blackout_test.py).
 'use strict';
 const path = require('path');
 const { createRelay } = require(process.env.SST_RELAY_JS ? path.resolve(process.env.SST_RELAY_JS) : path.join(__dirname, '../../server/relay.js'));
@@ -23,7 +24,12 @@ const { createRelay } = require(process.env.SST_RELAY_JS ? path.resolve(process.
   process.stdin.on('data', d => {
     buf += d;
     for (let i; (i = buf.indexOf('\n')) >= 0; buf = buf.slice(i + 1))
-      if (buf.slice(0, i).trim() === 'stats') {
+      if (buf.slice(0, i).trim() === 'state') { // tests/blackout_test.py: who the relay holds
+        const players = [];
+        for (const [name, r] of rooms) for (const p of r.players.values()) players.push([p.id, p.name, name, !!p.sock]);
+        const { sessions, connections } = relay.stats();
+        console.log(JSON.stringify({ players, sessions, connections }));
+      } else if (buf.slice(0, i).trim() === 'stats') {
         console.log(JSON.stringify({ queue_max: queueMax, heap: process.memoryUsage().heapUsed }));
         queueMax = 0;
       }

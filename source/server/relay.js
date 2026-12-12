@@ -508,6 +508,8 @@ function frame(type, ...parts) {
 // connection counts, joined or not, so a flood cannot exhaust file descriptors and a slow sender
 // cannot hold a slot past the join deadline. See docs/hosting.md.
 const LIMITS = { maxConnections: 256, maxPerIp: 16, helloTimeoutMs: 10000 };
+// sst_host.c drops a connection it has heard nothing from for 30 s (clients PING every 5 s).
+const IDLE_MS = 30000;
 const REFUSE_LINGER_MS = 2000; // a refused socket that will not take its ERROR and close is destroyed after this
 // The per-IP key: an IPv4 address, or an IPv6 /64 (one subscriber's usual allocation, so a single
 // host cannot dodge the cap by cycling addresses inside its own prefix).
@@ -693,9 +695,10 @@ function createStateStore({ dir, days, maxFiles, maxBytes, fileMax, log }) {
 
 // udp: bind the optional UDP movement socket on the TCP port once the server listens (false: TCP only).
 // maxConnections, maxPerIp, helloTimeoutMs: see LIMITS (0 disables one).
+// idleTimeoutMs: test hook for IDLE_MS.
 // stateDir: keep team progress in this directory across restarts (null: memory only); stateDays,
 // stateMaxFiles, stateMaxBytes (0: no limit) and stateIntervalMs: see STATE. stateFileMax: test hook.
-function createRelay({ log = () => {}, maxId = 0xfff0, udp = true, // maxId: test hook for id wraparound
+function createRelay({ log = () => {}, maxId = 0xfff0, udp = true, idleTimeoutMs = IDLE_MS, // maxId: test hook for id wraparound
   maxConnections = LIMITS.maxConnections, maxPerIp = LIMITS.maxPerIp, helloTimeoutMs = LIMITS.helloTimeoutMs,
   stateDir = null, stateDays = STATE.DAYS, stateMaxFiles = STATE.MAX_FILES, stateMaxBytes = STATE.MAX_BYTES,
   stateIntervalMs = STATE.INTERVAL_MS, stateFileMax = STATE.FILE_MAX } = {}) {
@@ -1416,8 +1419,18 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true, // maxId: tes
       const n = (conn.perIp.get(ip) || 1) - 1;
       if (n) conn.perIp.set(ip, n); else conn.perIp.delete(ip);
     });
-    sock.setTimeout(30000, () => sock.destroy());
+    // Silence means only nothing received. Node's socket.setTimeout also restarts on every write the
+    // kernel accepts, so a player whose path blacked out (or whose PC vanished) while teammates kept
+    // playing stayed in the room, a ghost with its pot and enemy-motion seat, until its send buffer
+    // filled: minutes, not 30 s. tests/blackout_test.py.
+    const idle = setTimeout(() => {
+      if (state.p && state.p.sock === sock) log(`drop #${state.p.id} ${state.p.name}: nothing received for ${idleTimeoutMs / 1000} s`);
+      sock.destroy();
+    }, idleTimeoutMs);
+    idle.unref();
+    sock.on('close', () => clearTimeout(idle));
     sock.on('data', chunk => {
+      idle.refresh();
       if (state.closing || sock.writableEnded) return; // refused or released: nothing more is read
       state.buf = Buffer.concat([state.buf, chunk]);
       let type = -1;

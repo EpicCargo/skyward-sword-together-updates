@@ -302,6 +302,7 @@ $(eval $(call check,relay_anim_test,node tests/relay_anim_test.js))
 $(eval $(call check,relay_id_wrap_test,node tests/relay_id_wrap_test.js))
 $(eval $(call check,relay_selftest_test,node tests/relay_selftest_test.js))
 $(eval $(call check,relay_udp_port0_test,node tests/relay_udp_port0_test.js))
+$(eval $(call check,relay_idle_test,node tests/relay_idle_test.js))
 # Internet-facing limits: total and per-address connection caps, pre-HELLO deadline, stats.
 $(eval $(call check,relay_limits_test,node tests/relay_limits_test.js))
 # Optional --state-dir persistence: restart/crash replay parity, corrupt files, hostile names, debounce, caps.
@@ -372,6 +373,9 @@ test: run/fuzz_net_test
 test: run/fuzz_host_test
 $(eval $(call check,lifecycle_soak_test,./$(B)/lifecycle_soak_test --quiet --seconds 30,$(B)/lifecycle_soak_test))
 $(eval $(call check,soak4_test,python3 tests/soak4_test.py --quiet --seconds 30,$(FIXTURES)))
+# Client->relay blackout (3/10/40 s, TCP stall without FIN + UDP drop) and half-open TCP against
+# server/relay.js with real clients; scenarios run in parallel, about 45 s (mostly waiting).
+$(eval $(call check,blackout_test,python3 tests/blackout_test.py,$(B)/soak4_agent))
 test: run/udp_queue_test
 test: run/host_catchup_test
 test: run/restart_resync_test

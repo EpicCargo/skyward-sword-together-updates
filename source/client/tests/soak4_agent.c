@@ -312,6 +312,7 @@ static void frame(void) {
     if (g != generation) {
         generation = g; announce_at = now + 250;
         sst_prop_local_reset(&prop_local); sst_props_reset(&prop_view); carrying = -1;
+        sst_props_begin(&prop_view, &areas[area], ++prop_seq); // a reset view accepts nothing until begun
     }
     if (sst_net_take_world_request()) announce_at = now;
     if (announce_at && now >= announce_at && online) { announce_at = 0; announce(); }
@@ -387,11 +388,23 @@ static void stats(bool full) {
     for (const char *c = d.last_error; *c; c++) if (*c != '"' && *c != '\\' && (unsigned char)*c >= 32) putchar(*c);
     printf("\",\"players\":[");
     for (int i = 0; i < n; i++)
-        printf("%s[%u,%d,%d,\"%s\"]", i ? "," : "", ps[i].id, area_of(&ps[i].scene), ps[i].has_pose, ps[i].name);
+        printf("%s[%u,%d,%d,\"%s\",%lld]", i ? "," : "", ps[i].id, area_of(&ps[i].scene), ps[i].has_pose, ps[i].name,
+               ps[i].has_pose && now >= ps[i].pose_time_ms ? (long long)(now - ps[i].pose_time_ms) : -1LL);
     printf("],\"motion_from\":[");
     bool first = true;
     for (unsigned i = 0; i < motion_rx_n; i++)
         if (now - motion_rx[i].at <= 600) { printf("%s[%u,%d]", first ? "" : ",", motion_rx[i].from, motion_rx[i].area); first = false; }
+    // The observer's carried-object view (what the native bridge would draw): placed id, phase and
+    // sender of every target sst_props_get_any still reports (CARRY/THROW only while fresh).
+    printf("],\"props\":[");
+    first = true;
+    for (unsigned i = 0; i < SST_PROPS; i++) {
+        SstProp t;
+        if (prop_view.props[i].used && prop_view.props[i].has_target &&
+            sst_props_get_any(&prop_view, &prop_view.props[i].target.key, now, &t)) {
+            printf("%s[%u,%d,%u]", first ? "" : ",", t.key.placed_id, (int)t.phase, t.from); first = false;
+        }
+    }
     printf("],\"joined\":[");
     for (unsigned i = 0; i < joined_n; i++) printf("%s[%u,\"%s\",%llu]", i ? "," : "", joined_log[i].id, joined_log[i].name,
                                                     (unsigned long long)joined_log[i].at);

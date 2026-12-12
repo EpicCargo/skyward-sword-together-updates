@@ -94,7 +94,7 @@ such as `Co-op join failed: ... Retrying...` or `Co-op join rejected: ...`):
 | `Update the mod: protocol mismatch (you N, host 47)` | Different builds. Both install the same release. Final, no retry. |
 | `Room does not match the host` / `Team must match the host` | Room and Team are case-sensitive and must match the host. Blank Room equals `public`. Final. |
 | `Session full (4 players)` | Four players are connected, or a crashed guest's old slot is still being freed. Keeps retrying (with **Reconnect automatically**, the default) and joins once a slot frees. |
-| `relay stopped answering` / `relay closed the connection` | The link dropped after joining (the wording is the same for the host and the relay). The game reconnects automatically. |
+| `relay stopped answering` / `relay closed the connection` | The link dropped after joining (the wording is the same for the host and the relay). The game gives up after 20 s of silence and reconnects automatically. The host and the relay drop a player they have heard nothing from for 30 s, so a teammate whose PC or link vanished leaves everyone's list within 30 s. |
 | `Movement: TCP` while **Use UDP for movement** is on | UDP is blocked or not forwarded. Play continues over TCP. The checker says whether UDP is `blocked` (forward UDP 7623) or not `offered` (the host's or relay's UDP port is busy, or an older TCP-only relay). |
 
 Through the Node relay, a wrong Room or Team cannot be rejected, because any name opens a new
