@@ -34,10 +34,12 @@ typedef struct {
     uint8_t rx[FRAME_MAX + 4], tx[TX_MAX];
     size_t rx_n, tx_n;
     uint64_t last_rx, last_pose, last_request;
-    int catchup; // next flag-cache index, -1 when done
-    unsigned chest_catchup; // 1 + next chest-cache index of a WORLD_REQUEST replay; 0 when idle
+    // WORLD_REQUEST replay cursors (see catchup()): the next chest index / flag key and how many
+    // are still owed. A request in the middle of a pass extends it to one full turn from the cursor.
+    unsigned chest_at, chest_left, flag_at, flag_left;
     bool world_snapshot; // the replay's teammate poses and area pickup receipts are still owed
     uint32_t world_cookie; // acknowledge only after the complete incremental flag replay
+    unsigned done_left; // flag keys still owed before world_cookie's WORLD_DONE
     bool closing;
     uint8_t udp_token[16];
     bool udp_offered, udp_ready, udp_scene_ready;
@@ -404,7 +406,6 @@ static void drop(Host *h, Peer *p) {
     sst_socket_close(p->fd);
     memset(p, 0, sizeof *p);
     p->fd = SST_INVALID_SOCKET;
-    p->catchup = -1;
     pickup_prune(h);
     if (id) sst_prop_arbiter_release(&h->props, id);
     prop_prune(h);
@@ -626,14 +627,18 @@ static void receive_frame(Host *h, Peer *p, unsigned type, const uint8_t *b, siz
         break;
     case WORLD_REQUEST:
         if ((n != 0 && n != 4) || (n == 4 && !rd32(b))) { fail(p, "Invalid world request"); break; }
-        if (n == 4) { p->world_cookie = rd32(b); p->catchup = 0; }
-        if (p->catchup < 0) p->catchup = 0;
         // The whole replay (chests, poses, receipts, flags, WORLD_DONE) is paced by catchup() against
         // the send queue, so a request that arrives mid-replay cannot overflow it and drop the peer.
-        // A chest pass in progress already covers this request: the cache is write-once per index and
-        // new claims are forwarded live. Restarting it on every (1 s recovery) request could starve
-        // the flags and WORLD_DONE behind a slow reader.
-        if (!p->chest_catchup) p->chest_catchup = 1;
+        // Everything queued after a request is the complete cache, each chest and flag once: the
+        // game drops what it cannot apply yet (loading) and asks again 250 ms after progress
+        // resumes, so the part of a pass already sent is not covered. A pass in progress is
+        // extended to one full turn from its cursor (wrapping), not restarted, and a later untagged
+        // request does not hold back an earlier token: done_left counts that token's own turn.
+        if (!p->chest_left) p->chest_at = 0;
+        p->chest_left = SST_CHESTS;
+        if (!p->flag_left) p->flag_at = 0;
+        p->flag_left = sizeof h->flags;
+        if (n == 4) { p->world_cookie = rd32(b); p->done_left = sizeof h->flags; }
         p->world_snapshot = true;
         catchup(h, p);
         break;
@@ -758,20 +763,20 @@ static void receive_udp(Host *h) {
     }
 }
 // Flow-controlled WORLD_REQUEST replay, in the relay's order: cached CHEST by index, fresh teammate
-// poses, this area's pickup receipts, then the FLAG cache by key and WORLD_DONE. Each step runs only
+// poses, this area's pickup receipts, then the FLAG cache by key and WORLD_DONE (a pass extended
+// mid-way continues from its cursor and wraps round to it). Each step runs only
 // while the send queue is below half (and at most one step's bounded burst is added past it), so a
 // maximal world state streams at the reader's pace instead of overflowing TX_MAX.
 #define CATCHUP_SNAPSHOT_MAX ((CONNECTIONS + SST_PICKUPS_PER_AREA) * (5 + SST_PICKUP_WIRE_MAX))
 _Static_assert(TX_MAX / 2 + CATCHUP_SNAPSHOT_MAX + FRAME_MAX < TX_MAX, "catch-up burst fits the send queue");
 static void catchup(Host *h, Peer *p) {
-    while (p->chest_catchup && p->chest_catchup <= SST_CHESTS && p->tx_n < TX_MAX / 2) {
-        unsigned i = p->chest_catchup++ - 1;
+    while (p->chest_left && p->tx_n < TX_MAX / 2) {
+        unsigned i = p->chest_at; p->chest_at = (i + 1) % SST_CHESTS; p->chest_left--;
         if (!h->chests[i]) continue;
         Packet reward = {0}; u16(&reward, 0); u16(&reward, i); u16(&reward, h->chests[i]);
         packet(p, CHEST, &reward);
     }
-    if (p->chest_catchup > SST_CHESTS) p->chest_catchup = 0;
-    if (p->chest_catchup) return;
+    if (p->chest_left) return;
     if (p->world_snapshot) {
         if (p->tx_n >= TX_MAX / 2) return;
         p->world_snapshot = false;
@@ -786,17 +791,14 @@ static void catchup(Host *h, Peer *p) {
         }
         sst_pickup_host_snapshots(&h->pickups, &p->scene, pickup_snapshot, p);
     }
-    while (p->catchup >= 0 && (unsigned)p->catchup < sizeof h->flags && p->tx_n < TX_MAX / 2) {
-        unsigned k = p->catchup++;
+    while (p->flag_left && p->tx_n < TX_MAX / 2) {
+        unsigned k = p->flag_at; p->flag_at = (k + 1) % sizeof h->flags; p->flag_left--;
         uint8_t v = h->flags[k];
-        if (!v)
-            continue;
-        uint8_t b[] = {0, 0, k >> 16, k, k >> 8, v};
-        queue(p, FLAG, b, sizeof b);
-    }
-    if (p->catchup == (int)sizeof h->flags) {
-        p->catchup = -1;
-        if (p->world_cookie) {
+        if (v) {
+            uint8_t b[] = {0, 0, k >> 16, k, k >> 8, v};
+            queue(p, FLAG, b, sizeof b);
+        }
+        if (p->world_cookie && !--p->done_left) {
             uint8_t b[4]; sst_udp_put32(b, p->world_cookie);
             queue(p, WORLD_DONE, b, sizeof b); p->world_cookie = 0;
         }
@@ -937,7 +939,6 @@ static void *serve(void *arg) {
                 Peer *p = &h->peer[i];
                 memset(p, 0, sizeof *p);
                 p->fd = fd;
-                p->catchup = -1;
                 p->last_rx = sst_now_ms();
                 SstSocklen len=sizeof p->tcp_address;
                 if (getpeername(fd,(void *)&p->tcp_address,&len)) p->tcp_address.sin_addr.s_addr=0;

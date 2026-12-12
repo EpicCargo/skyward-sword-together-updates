@@ -1149,6 +1149,77 @@ async function relaySlowReader() {
     await new Promise(r => server.close(r));
   }
 }
+// ---- relay-only: a WORLD_REQUEST in the middle of a replay pass (sst_host.c twin: host_catchup_test
+// mid_pass_request). Loopback kernel buffers make the pause point of a real socket arbitrary, so the
+// relay gets an in-memory socket whose send queue the test fills and drains itself.
+class MemorySocket extends require('events').EventEmitter {
+  constructor() { super(); this.remoteAddress = '127.0.0.1'; this.writableLength = 0; this.chunks = []; this.destroyed = false; this.writableEnded = false; }
+  setNoDelay() {}
+  pause() {}
+  resume() {}
+  write(b) { this.chunks.push(Buffer.from(b)); this.writableLength += b.length; return true; }
+  end(b, cb) { if (typeof b === 'function') [cb, b] = [b, null]; if (b) this.write(b); this.writableEnded = true; if (cb) cb(); }
+  destroy() { if (!this.destroyed) { this.destroyed = true; this.emit('close'); } }
+  // The reader takes whole frames worth at most `bytes` (each send() is one frame) and any filler.
+  read(bytes = Infinity) {
+    const frames = [];
+    let taken = 0;
+    while (this.chunks.length && taken + this.chunks[0].length <= bytes) {
+      const c = this.chunks.shift(); taken += c.length;
+      assert.strictEqual(c.readUInt32LE(0) + 4, c.length, 'one frame per write');
+      frames.push({ type: c[4], body: c.subarray(5) });
+    }
+    this.writableLength = this.chunks.reduce((n, c) => n + c.length, 0); // the filler goes with the first read
+    return frames;
+  }
+}
+async function relayMidPass(tagged, inFlags) {
+  const { server, rooms } = createRelay({ log: m => process.env.SST_PARITY_TRACE && console.log(m) });
+  const sock = new MemorySocket();
+  try {
+    server.emit('connection', sock);
+    const hello = Buffer.alloc(2); hello.writeUInt16LE(PROTO);
+    sock.emit('data', frame(HELLO, hello, strBuf('A'), strBuf(ROOM), strBuf(TEAM), Buffer.alloc(16, 1)));
+    assert.ok(sock.read().some(f => f.type === WELCOME), 'no WELCOME');
+    const r = rooms.get(ROOM), chests = new Map(), flags = new Map(), CHESTS = 5388;
+    for (let i = 0; i < CHESTS; i++) chests.set(i, 2);
+    for (let k = 0; k < 16 * 65536; k += 97) flags.set(k, k % 255 + 1);
+    r.chests.set(TEAM, chests); r.teams.set(TEAM, flags);
+    const seen = () => ({ chests: new Map(), flags: new Map(), done: [] });
+    const take = (s, frames) => {
+      for (const f of frames) {
+        if (f.type === CHEST) { const i = f.body.readUInt16LE(2); s.chests.set(i, (s.chests.get(i) || 0) + 1); }
+        else if (f.type === FLAG) { const k = f.body[2] << 16 | f.body.readUInt16LE(3); s.flags.set(k, (s.flags.get(k) || 0) + 1); }
+        else if (f.type === WORLD_DONE) s.done.push(f.body.readUInt32LE(0));
+      }
+    };
+    const req = tag => { const b = Buffer.alloc(tag ? 4 : 0); if (tag) b.writeUInt32LE(tag); sock.emit('data', frame(WORLD_REQUEST, b)); };
+    // Request 1 stalls part way, behind filler: in the chest pass, or past it in the flags.
+    sock.writableLength = TX_MAX / 2 - (inFlags ? 11 * CHESTS + 4800 : 1100);
+    req(1);
+    let s = seen(); take(s, sock.read());
+    if (inFlags) assert.ok(s.chests.size === CHESTS && s.flags.size > 0 && s.flags.size < flags.size && !s.done.length, 'request 1 did not stall in the flags');
+    else assert.ok(s.chests.size > 1 && s.chests.size < CHESTS && !s.flags.size, 'request 1 did not stall in the chests');
+    // The game discarded all of that and asks again while the pass is still running.
+    s = seen();
+    req(tagged ? 2 : 0);
+    for (let rounds = 0; rounds < 100000; rounds++) {
+      const frames = sock.read(4096);
+      take(s, frames);
+      if (!frames.length && !sock.chunks.length) break;
+      sock.emit('drain');
+    }
+    take(s, sock.read());
+    assert.strictEqual(s.chests.size, CHESTS, `${s.chests.size} of ${CHESTS} chests after the request`);
+    assert.ok([...s.chests.values()].every(n => n === 1), 'a chest replayed twice');
+    assert.strictEqual(s.flags.size, flags.size, `${s.flags.size} of ${flags.size} flags after the request`);
+    assert.ok([...s.flags.values()].every(n => n === 1), 'a flag replayed twice');
+    assert.deepStrictEqual(s.done, [tagged ? 2 : 1]);
+  } finally {
+    sock.destroy();
+    await new Promise(r => server.close(() => r()));
+  }
+}
 async function s_burst(c, frames) { for (const f of frames) c.sock.write(f); await ping(c); }
 
 function rejectedHello(port, body, type = HELLO) {
@@ -1279,6 +1350,10 @@ async function versionGate(backend) {
   catch (e) { failures++; console.error(`RELAY UDP TEAMS FAIL: ${e.message}`); }
   try { await relayOnly(); console.log('relay-only ok: malformed 0x32/0x34 ignored without disconnect, team scoping, per-team four-player cap'); }
   catch (e) { failures++; console.error(`RELAY-ONLY FAIL: ${e.message}`); }
+  for (const [tagged, inFlags] of [[false, false], [true, false], [false, true], [true, true]]) {
+    try { await relayMidPass(tagged, inFlags); console.log(`relay mid-pass ok: ${tagged ? 'tagged' : 'untagged'} request in the ${inFlags ? 'flag' : 'chest'} pass replays every chest and flag once`); }
+    catch (e) { failures++; console.error(`RELAY MID-PASS FAIL (${tagged ? 'tagged' : 'untagged'}, ${inFlags ? 'flags' : 'chests'}): ${e.message}`); }
+  }
   try { await relaySlowReader(); console.log('relay slow reader ok: released at 128 KiB, seat freed, large replay paced to WORLD_DONE'); }
   catch (e) { failures++; console.error(`RELAY SLOW READER FAIL: ${e.message}`); }
   if (failures) { console.error(`relay parity: ${failures} failure(s)`); process.exit(1); }

@@ -7,7 +7,7 @@ static const SstScene area = {.stage = "F001r", .room = 1, .layer = 1};
 static void setup(Host *h) {
     memset(h, 0, sizeof *h);
     h->udp = SST_INVALID_SOCKET;
-    for (unsigned i = 0; i < CONNECTIONS; i++) { h->peer[i].fd = SST_INVALID_SOCKET; h->peer[i].catchup = -1; }
+    for (unsigned i = 0; i < CONNECTIONS; i++) { h->peer[i].fd = SST_INVALID_SOCKET; }
     for (unsigned i = 0; i < 4; i++) {
         Peer *p = &h->peer[i];
         p->id = i + 1; p->fd = 1; p->scene = area; p->has_pose = true; p->last_pose = sst_now_ms();
@@ -19,6 +19,8 @@ static void setup(Host *h) {
 typedef struct {
     uint8_t *flag_seen; // one byte per flag-cache key
     unsigned flags, chests, poses, pickups, done, done_cookie, other;
+    uint8_t chest_seen[SST_CHESTS]; // copies of each chest index
+    unsigned flag_repeats, chest_repeats; // keys/indices delivered more than once
 } Seen;
 // A slow reader: consume at most `bite` bytes of whole frames from the front of the send queue.
 static void read_some(Peer *p, size_t bite, Seen *s) {
@@ -33,10 +35,16 @@ static void read_some(Peer *p, size_t bite, Seen *s) {
             assert(n == 6 && !rd16(body));
             unsigned k = (unsigned)body[2] << 16 | rd16(body + 3);
             assert(k < sizeof ((Host *)0)->flags && body[5] == (uint8_t)(k % 255 + 1));
-            if (!s->flag_seen[k]) { s->flag_seen[k] = 1; s->flags++; }
+            if (!s->flag_seen[k]) { s->flag_seen[k] = 1; s->flags++; } else s->flag_repeats++;
             break;
         }
-        case CHEST: assert(n == 6 && !rd16(body)); s->chests++; break;
+        case CHEST: {
+            assert(n == 6 && !rd16(body));
+            unsigned i = rd16(body + 2);
+            assert(i < SST_CHESTS);
+            if (s->chest_seen[i]++) s->chest_repeats++; else s->chests++;
+            break;
+        }
         case POSE: s->poses++; break;
         case PICKUP: { SstPickupCommit c; assert(sst_pickup_commit_decode(body, n, &c) && c.snapshot); s->pickups++; break; }
         case WORLD_DONE: assert(n == 4); s->done++; s->done_cookie = rd32(body); break;
@@ -75,7 +83,8 @@ static void maximal_catchup(void) {
         if (!second && s.flags > sizeof h->flags / 3) {
             assert(!s.done && s.chests == SST_CHESTS && s.pickups == SST_PICKUPS_PER_AREA && s.poses == 3);
             // Mid-replay recovery request, plus the untagged 1 s refresh that follows it.
-            memset(s.flag_seen, 0, sizeof h->flags); s.flags = s.chests = s.poses = s.pickups = 0;
+            memset(s.flag_seen, 0, sizeof h->flags); memset(s.chest_seen, 0, sizeof s.chest_seen);
+            s.flags = s.chests = s.poses = s.pickups = 0;
             world_request(h, joiner, 2);
             receive_frame(h, joiner, WORLD_REQUEST, NULL, 0);
             assert(!joiner->closing && joiner->tx_n <= TX_MAX);
@@ -91,6 +100,54 @@ static void maximal_catchup(void) {
     assert(peak <= TX_MAX / 2 + CATCHUP_SNAPSHOT_MAX + FRAME_MAX);
     fprintf(stderr, "  maximal replay: %u flags, %u chests, %u receipts; peak queue %zu of %d bytes\n",
             s.flags, s.chests, s.pickups, peak, TX_MAX);
+    free(s.flag_seen); free(h);
+}
+
+// Valid frames that sit ahead of a replay, so a pass stalls `room` bytes below TX_MAX / 2.
+static void fill_queue(Peer *p, size_t room) {
+    uint8_t b[400] = {0};
+    while (p->tx_n + 5 + sizeof b < TX_MAX / 2 - room) queue(p, PONG, b, sizeof b);
+    while (p->tx_n + 5 < TX_MAX / 2 - room) queue(p, PONG, b, 0);
+}
+static void reset_seen(Seen *s) {
+    memset(s->flag_seen, 0, sizeof ((Host *)0)->flags);
+    uint8_t *keep = s->flag_seen; memset(s, 0, sizeof *s); s->flag_seen = keep;
+}
+// The engine drops CHEST/FLAG while it cannot apply them (loading, title) and asks again with an
+// untagged WORLD_REQUEST 250 ms after progress resumes; a recovery asks with a tagged one. Either
+// can land in the middle of a pass. Everything queued after the request must be the complete set,
+// each chest index and flag key once: before, a pass in progress kept its cursor and the indices
+// below it (already sent, then discarded by the game) were never replayed, yet WORLD_DONE came.
+static void mid_pass_request(bool tagged, bool in_flags) {
+    Host *h = calloc(1, sizeof *h); assert(h); setup(h);
+    unsigned flag_n = 0;
+    for (unsigned k = 0; k < sizeof h->flags; k += 97) { h->flags[k] = (uint8_t)(k % 255 + 1); flag_n++; }
+    for (unsigned i = 0; i < SST_CHESTS; i++) h->chests[i] = 2;
+    Peer *joiner = &h->peer[0];
+    Seen s = {.flag_seen = calloc(sizeof h->flags, 1)}; assert(s.flag_seen);
+    // Request 1 stalls part way: in the chest pass, or (with a full chest pass behind it) in the flags.
+    fill_queue(joiner, in_flags ? 11 * SST_CHESTS + 400 * 12 : 11 * 100);
+    world_request(h, joiner, 1);
+    read_some(joiner, SIZE_MAX, &s);
+    if (in_flags) {
+        assert(s.chests == SST_CHESTS && s.flags > 0 && s.flags < flag_n && !s.done);
+    } else {
+        assert(s.chests > 1 && s.chests < SST_CHESTS && !s.flags && !s.done);
+    }
+    // The game discarded all of that. It asks again while the pass is still running.
+    reset_seen(&s);
+    if (tagged) world_request(h, joiner, 2); else receive_frame(h, joiner, WORLD_REQUEST, NULL, 0);
+    for (unsigned rounds = 0; rounds < 100000 && !(s.done && !joiner->chest_left && !joiner->flag_left); rounds++) {
+        read_some(joiner, 4096, &s);
+        catchup(h, joiner);
+    }
+    read_some(joiner, SIZE_MAX, &s);
+    assert(!joiner->closing && !joiner->chest_left && !joiner->flag_left);
+    assert(s.chests == SST_CHESTS && !s.chest_repeats);
+    assert(s.flags == flag_n && !s.flag_repeats);
+    // Only a tagged request is acknowledged, and only with its own token; an untagged request
+    // still lets request 1's marker through once its own flag pass is complete.
+    assert(s.done == 1 && s.done_cookie == (tagged ? 2u : 1u));
     free(s.flag_seen); free(h);
 }
 
@@ -126,7 +183,8 @@ static void pose_spill_rate(void) {
 
 int main(void) {
     maximal_catchup();
+    for (unsigned m = 0; m < 4; m++) mid_pass_request(m & 1, m & 2);
     pose_spill_rate();
-    puts("host catch-up PASS: a maximal world replay with a mid-replay request stays within the send queue and loses nothing; starved POSE spills are rate limited per sender");
+    puts("host catch-up PASS: a maximal world replay with a mid-replay request stays within the send queue and loses nothing; a request mid-pass gets every chest and flag once; starved POSE spills are rate limited per sender");
     return 0;
 }

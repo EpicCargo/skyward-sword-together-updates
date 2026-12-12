@@ -846,16 +846,37 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true, idleTimeoutMs
   // area's pickup receipts, FLAG by key, then WORLD_DONE) streams while the send queue is below
   // half of TX_MAX and resumes on 'drain', so a large cache paces to the reader instead of
   // overflowing. A small replay still completes within the request, in the same order.
+  // Everything sent after a request is the complete cache, each chest and flag once: the game drops
+  // what it cannot apply yet (loading) and asks again 250 ms after progress resumes, so the part of a
+  // pass already sent does not count. Like sst_host.c, a pass in progress is extended to one full
+  // turn from its cursor (wrapping), not restarted, and only the latest token is acknowledged, after
+  // its own turn (`doneLeft`), however many untagged requests extend the pass behind it.
   function requestWorld(p, body) {
-    const w = p.replay || (p.replay = { chests: null, chestAt: 0, snapshot: false, flags: null, flagAt: 0, cookie: null });
-    if (body.length === 4) { w.cookie = Buffer.from(body); w.flags = null; } // a tagged request restarts the FLAG pass
-    // The key order is cached per team until a new key arrives: a flood of tagged requests must not
-    // sort a large cache once per request (it blocked the relay for seconds). pump() skips deleted keys.
-    if (!w.flags) { w.flags = sortedKeys(teamCache(p)); w.flagAt = 0; }
-    // A chest pass in progress already covers this request: the cache is write-once per index.
-    if (!w.chests) { w.chests = sortedKeys(chestCache(p)); w.chestAt = 0; }
+    const w = p.replay || (p.replay = { chests: null, snapshot: false, flags: null, cookie: null, doneLeft: 0 });
+    // The key order is cached per team until a new key arrives: a flood of requests must not sort a
+    // large cache once per request (it blocked the relay for seconds). pump() skips deleted keys.
+    w.chests = extendPass(w.chests, sortedKeys(chestCache(p)));
+    w.flags = extendPass(w.flags, sortedKeys(teamCache(p)));
+    if (body.length === 4) { w.cookie = Buffer.from(body); w.doneLeft = w.flags.left; }
     w.snapshot = true;
     pump(p);
+  }
+  // A pass is a sorted key array, a position (taken modulo its length) and the keys still owed.
+  // Extending an idle pass starts at the lowest key; a running one continues from the key it would
+  // send next, in the current array, which also holds the keys learned since it began.
+  function extendPass(pass, keys) {
+    let at = 0;
+    if (pass && pass.left) {
+      const next = pass.keys[pass.at % pass.keys.length];
+      if (keys === pass.keys) at = pass.at % keys.length;
+      else { let hi = keys.length; while (at < hi) { const mid = (at + hi) >> 1; if (keys[mid] < next) at = mid + 1; else hi = mid; } }
+    }
+    return { keys, at, left: keys.length };
+  }
+  function passNext(pass) {
+    const key = pass.keys[pass.at++ % pass.keys.length];
+    pass.left--;
+    return key;
   }
   function sortedKeys(cache) {
     if (!cache.sorted || cache.sorted.length !== cache.size) cache.sorted = [...cache.keys()].sort((a, b) => a - b);
@@ -866,12 +887,11 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true, idleTimeoutMs
     if (!w || !s || s.destroyed || s.writableEnded) return;
     const room = () => s.writableLength < TX_MAX / 2 && !s.writableEnded;
     const sys = { id: 0 };
-    while (w.chests && w.chestAt < w.chests.length && room()) {
-      const index = w.chests[w.chestAt++], item = chestCache(p).get(index);
+    while (w.chests.left && room()) {
+      const index = passNext(w.chests), item = chestCache(p).get(index);
       if (item) send(p, forwarded(T.CHEST, sys, Buffer.concat([u16(index), u16(item)])));
     }
-    if (w.chests && w.chestAt >= w.chests.length) w.chests = null;
-    if (w.chests || !room()) return;
+    if (w.chests.left || !room()) return;
     if (w.snapshot) {
       w.snapshot = false;
       for (const o of others(p)) if (o.team === p.team && o.pose && nowMs() - o.poseTime < 1000)
@@ -879,15 +899,14 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true, idleTimeoutMs
       for (const snap of pickupHost(p).snapshots(p.scene)) send(p, frame(T.PICKUP, snap));
     }
     const cache = teamCache(p);
-    while (w.flags && w.flagAt < w.flags.length && room()) {
-      const key = w.flags[w.flagAt++], value = cache.get(key);
+    const done = () => { if (w.cookie && !w.doneLeft) { send(p, frame(T.WORLD_DONE, w.cookie)); w.cookie = null; } };
+    done(); // an empty flag cache
+    while (w.flags.left && room()) {
+      const key = passNext(w.flags), value = cache.get(key);
       if (value) send(p, forwarded(T.FLAG, sys, Buffer.from([key >>> 16, key & 0xff, (key >>> 8) & 0xff, value])));
+      if (w.cookie) { w.doneLeft--; done(); }
     }
-    if (w.flags && w.flagAt >= w.flags.length) {
-      w.flags = null;
-      if (w.cookie) { send(p, frame(T.WORLD_DONE, w.cookie)); w.cookie = null; }
-    }
-    if (p.replay === w && !w.chests && !w.snapshot && !w.flags) p.replay = null;
+    if (p.replay === w && !w.chests.left && !w.snapshot && !w.flags.left) p.replay = null;
   }
   function others(p) { return [...room(p.room).players.values()].filter(o => o !== p && o.sock); }
   function forwarded(type, p, body) { return frame(type, u16(p.id), body); }
