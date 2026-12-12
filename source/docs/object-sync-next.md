@@ -1,6 +1,6 @@
 # Object sync: throws, breaking, contention and room changes
 
-Last reviewed 2026-12-11. Current status: COOP-REMAINING item 4.
+Last reviewed 2026-12-12. Current status: COOP-REMAINING item 4.
 
 This note covers the CPU-side object lifecycle added on top of the existing
 CARRY/PLACE prop stream, and lists exactly what the engine bridge still has to
@@ -125,7 +125,37 @@ All of it sits behind the existing props-sharing setting and the online check.
   live: a thrown pot that shatters removes the guest's copy.
 - Counters live in `sst_prop_lifecycle_stats`. The `[sst-props]` trace line is
   unchanged.
-- Fixture: `tests/prop_bridge_lifecycle_test.c`, modes 1 to 9.
+- Fixtures: `tests/prop_bridge_lifecycle_test.c`, modes 1 to 10, and
+  `tests/prop_bridge_carry_events_test.c`, modes 1 to 14 (see the audit below).
+
+## Carry endings other than a put-down (audit 2026-12-12, engine 0110)
+
+Every path was checked on three sides: the carrier's ledger, the host arbiter and the observers'
+bridge. Fixtures: `tests/prop_bridge_carry_events_test.c` (actual bridge, modes 1 to 14) and
+`client/tests/carry_events_test.c` (ledger, host and receivers together).
+
+| Path | What ends the carry for peers | Status |
+|---|---|---|
+| Loading zone, warp, save-statue or sky transition | DROP before SCENE; the host also releases on SCENE | Covered; a warp ran live on 2026-12-11 |
+| Same-area respawn or reload (void-out, Continue) | DROP before SCENE. New in 0110: the game thread sends it too if it sees the new player instance first | CPU |
+| Defeat | DROP on the tick health reaches 0 (0092) | Live 2026-12-11 |
+| Natural release in play (bomb blast, knockback, ledge grab, water) | The same PLACE, THROW or BREAK as a put-down or throw, from the actor callback | CPU; needs a live check that each of these really releases the object |
+| Cutscene/event, item pouch, map, pause | Nothing is sent. Peers park the object when the last CARRY is 1.5 s old; the host hold goes stale at the same time | Expiry only, by design: a DROP on pause entry would flicker the object on every short menu |
+| Pause ends, still holding | CARRY resumes. If a teammate lifted the parked object meanwhile, the host revokes the resumed carrier (native put-down) | CPU |
+| Object released or gone during a pause | PLACE (or BREAK if the actor is gone) on the first tick after the pause | CPU |
+| Event ends in another area | Exactly one DROP, from the paused tick or the render thread | CPU |
+| Boss/trial latch or a failed discovery while holding | **Fixed in 0110.** These wipe the bindings but not the ledger, so a release inside the window was never announced. After the next complete discovery the ledger hands each held key back to its actor (`prop_reclaim`): the CARRY continues or the release goes out. If the actor is gone, one DROP. If a teammate owns the object by then, the old claim ends silently | CPU |
+| Thrower disconnects, leaves or stalls mid-flight | **Fixed in 0110.** Observers used to leave the object at its last flight sample. A THROW now keeps the pre-lift floor, so a DROP, a roster exit or stream expiry parks it there, which is also what the host tells late arrivals. PLACE and BREAK endings are unchanged | CPU; needs a live check |
+| Carrier disconnects while holding | The host releases; observers retire the sender and park | Live 2026-12-10 |
+
+Known limits, left as they are:
+
+- A BREAK sent as the breaker dies or enters an event can be refused by the host (only DROP skips
+  the health and event checks). Peers then keep the object at rest. It is not retried.
+- A paused carrier with the lower ID that resumes within 250 ms of a teammate's lift wins the
+  ordinary contest rule and the teammate is revoked.
+- When a held actor is gone after a pause, the bridge can't tell a break from an event that
+  consumed the object and sends BREAK. After a binding wipe it sends DROP, because nothing was observed.
 
 ## Native reads and writes still needed
 
