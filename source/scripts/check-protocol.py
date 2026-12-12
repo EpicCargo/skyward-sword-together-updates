@@ -575,7 +575,7 @@ def extract(root):
     for f in re.finditer(r'\bu(16|32)\(', m.group(1)):
         reply = reply + Size(int(f.group(1)) // 8)
     add('body.UDP_SCENE.reply', reply, relay.where(m.start()))
-    m = relay.search(r'randomBytes\((\d+)\)', 'the UDP_OFFER token')
+    m = relay.search(r'token\s*=\s*crypto\.randomBytes\((\d+)\)', 'the UDP_OFFER token')
     add('body.UDP_OFFER', m.group(1), relay.where(m.start()))
     m = relay.search(r'const FATAL = \{(.*?)\};', 'the FATAL reasons', re.S)
     relay_errors = {e.group(1): e.group(2) for e in re.finditer(r"\[T\.(\w+)\]:\s*'([^']*)'", m.group(1))}
