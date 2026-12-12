@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+import unittest.mock
 import zipfile
 
 
@@ -177,6 +178,33 @@ class MakePlaytestTests(unittest.TestCase):
                 self.assertEqual(archive.read(prefix + name), (self.output / name).read_bytes())
         leftovers = [p.name for p in self.output.parent.iterdir() if "partial" in p.name]
         self.assertEqual(leftovers, [])
+
+    def test_same_inputs_give_the_same_zip_bytes(self):
+        results = []
+        for run, stamp in enumerate((1_700_000_000, 1_800_000_000)):
+            for path in list(self.ci.rglob("*")) + list(self.previous.rglob("*")):
+                os.utime(path, (stamp, stamp))
+            output = self.root / ("run%d" % run) / self.output.name
+            env = {k: v for k, v in os.environ.items() if k != "SOURCE_DATE_EPOCH"}
+            with unittest.mock.patch.dict(os.environ, env, clear=True):
+                code, out, err = self.run_tool("--zip", output=output)
+            self.assertEqual(code, 0, err)
+            results.append(json.loads(out))
+        self.assertEqual(results[0]["zip_sha256"], results[1]["zip_sha256"])
+        manifest = json.loads((Path(results[0]["output"]) / playtest.MANIFEST_NAME).read_text())
+        self.assertNotIn("created_utc", manifest)
+        with zipfile.ZipFile(results[0]["zip"]) as archive:
+            for info in archive.infolist():
+                self.assertEqual(info.date_time, (1980, 1, 1, 0, 0, 0))
+
+    def test_source_date_epoch_dates_the_manifest_and_zip(self):
+        with unittest.mock.patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "1767225600"}):
+            code, out, err = self.run_tool("--zip")
+        self.assertEqual(code, 0, err)
+        manifest = json.loads((self.output / playtest.MANIFEST_NAME).read_text())
+        self.assertEqual(manifest["created_utc"], "2026-01-01T00:00:00Z")
+        with zipfile.ZipFile(json.loads(out)["zip"]) as archive:
+            self.assertEqual({i.date_time for i in archive.infolist()}, {(2026, 1, 1, 0, 0, 0)})
 
     def test_rejects_ci_hash_mismatch_without_leaving_output(self):
         self.put("ci/ARTIFACT-SHA256.json", json.dumps({"skyrecomp.exe": "0" * 64}).encode())
