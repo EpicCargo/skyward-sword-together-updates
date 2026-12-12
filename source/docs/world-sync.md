@@ -263,8 +263,8 @@ the pickups' scene flags, so no item is granted on a receiver. Two groups:
 | Flags | What the shared flag really is | Verdict | Change |
 | --- | --- | --- | --- |
 | 476, then 477 | 476 = cage collected. 477 = handed to Beedle, a reserved personal pack (5 crystals) that reaches teammates only when the holder finishes. | Possible lost reward: holder leaves for good, teammates have 476, no cage and no pack. | Hold, opt-in. |
-| 324, then 325/661 | 324 = Scrapper picked the propeller up. Scrapper carries it, not the player. | Probably the same state as a vanilla save after the pickup. Unproven. | Hold, opt-in. |
-| 677, then 187 | 677 = basin collected; Scrapper carries it (escort flags 743/744 are shared). | Probably the same state as a vanilla reload mid-escort. Unproven. | Hold, opt-in. |
+| 324, then 325/661 | 324 = Scrapper picked the propeller up. Scrapper carries it, not the player. | Probably the same state as a vanilla save after the pickup. Unproven. | Hold exists; use only if recipe 2 fails. |
+| 677, then 187 | 677 = basin collected; Scrapper carries it (escort flags 743/744 are shared). The TSV row says 677 selects layer 3 of Eldin Volcano, Digging Mitts Cave, FS Entrance and Volcano Summit Waterfall. | Probably the same state as a vanilla reload mid-escort. Unproven. | Hold exists; use only if recipe 3 fails. |
 | 64, then 65/85 | 64 = the Water Dragon asks. It is the quest start; no flag marks the scoop, and the water is personal bottle content. | No lock from flags: a teammate is in the vanilla "asked" state. A hold would hide the quest. | None. |
 | 750, 794, then 21/462 | 750 = robot text after the dig, 794 = tree-grown cutscene. Seedling and fruit are personal items. | Open, the most serious: if the dig spot is consumed for teammates, only the holder can plant. Needs the item IDs and the dig scene flag. | None. |
 
@@ -274,9 +274,16 @@ completion flags is set on that client (`sst_world_quest_release`; the gate sits
 gate sits). The collector announces only after finishing, so a holder who leaves mid-step leaves
 teammates on the uncollected state, and a late joiner never gets the flag without the result.
 A receiver with the hold keeps a flag from a sender without it pending, not lost. It does not
-hold scene flags: if the pickup itself is a shared scene switch, the item may still be gone for
-teammates, which is no worse than today. A room that already cached the flag still delivers it
-to clients without the hold. Start-up logs `SST_QUEST_HOLD=...: N quest-item flags held`.
+hold scene flags, so the pickup itself may still be gone for teammates. A room that already
+cached the flag still delivers it to clients without the hold. Start-up logs
+`SST_QUEST_HOLD=...: N quest-item flags held`.
+
+Only `476` is recommended for a trial: it is a side quest, and without the cage a teammate is no
+worse off than today. `324` and `677` are main-quest gates (661 and 677 are path gates) and the
+hold can make them worse: if the pickup's scene flag is shared and the holder leaves, a teammate
+has neither the flag nor the pickup, where today they at least have the flag. A held 677 also
+keeps teammates off Eldin layer 3 during the collector's escort, so they are in a different
+area. Enable `324` or `677` (or `all`) only after that case's hold-off recipe has failed.
 
 Live checks (two clients, `SST_TRACE=1`, copies of saves). Run each twice: hold off, then on.
 
@@ -284,9 +291,11 @@ Live checks (two clients, `SST_TRACE=1`, copies of saves). Run each twice: hold 
    off: joiner logs `applied kind=0 id=476`. Joiner goes to the cage's island, then to Beedle at
    night. Pass (no fix needed): the joiner can collect a cage or Beedle accepts and pays (log
    `[sst-quest]` or native crystals). Fail: no cage and Beedle does nothing. Then repeat with
-   `SST_QUEST_HOLD=476` on both: pass means no `applied ... id=476` on the joiner, the cage is
-   still there, and after the hand-over the other client logs `[sst-quest] granted flag=477`
-   and then `applied kind=0 id=476`. If the cage is gone even with the hold, its scene flag is
+   `SST_QUEST_HOLD=476` on both, from fresh copies: host collects and quits. Pass: no
+   `applied ... id=476` on the joiner and the cage is still there. The joiner collects it and
+   hands it to Beedle, the host rejoins (it still has its own 476 and cage) and logs
+   `[sst-quest] granted flag=477`; a third save without 476 logs that and then
+   `applied kind=0 id=476`. If the cage is gone even with the hold, its scene flag is
    shared too and must be excluded next (note the stage and the cage's position).
 2. **Propeller.** Host has Scrapper pick it up, then quits. Joiner (has 324) goes to Skyloft and
    talks to Jakamar. Pass: 325/661 play and the windmill turns. Fail: Scrapper or the propeller
