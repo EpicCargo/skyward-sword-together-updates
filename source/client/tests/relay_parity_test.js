@@ -1272,6 +1272,119 @@ async function relayMidPass(tagged, inFlags, learned = false) {
     await new Promise(r => server.close(() => r()));
   }
 }
+// sst_host.c catchup() walks the live cache slot by slot, so a chest or flag learned after a pass
+// began is replayed by it when it lies ahead of the cursor (within the turn) and not when it lies
+// behind it. The relay pass is a sorted key array: without a new request it must still pick up
+// keys learned ahead of its cursor, before the turn's WORLD_DONE.
+async function relayPassLearns(inFlags) {
+  const { server, rooms } = createRelay({ log: () => {} });
+  const sock = new MemorySocket();
+  try {
+    server.emit('connection', sock);
+    const hello = Buffer.alloc(2); hello.writeUInt16LE(PROTO);
+    sock.emit('data', frame(HELLO, hello, strBuf('A'), strBuf(ROOM), strBuf(TEAM), Buffer.alloc(16, 1)));
+    sock.read();
+    const r = rooms.get(ROOM), chests = new Map(), flags = new Map(), CHESTS = 5388;
+    for (let i = 0; i < CHESTS; i += 2) chests.set(i, 2);
+    for (let k = 0; k < 16 * 65536; k += 97) flags.set(k, k % 255 + 1);
+    r.chests.set(TEAM, chests); r.teams.set(TEAM, flags);
+    const seen = { chests: new Map(), flags: new Map(), done: [] };
+    const take = frames => {
+      for (const f of frames) {
+        if (f.type === CHEST) { const i = f.body.readUInt16LE(2); seen.chests.set(i, (seen.chests.get(i) || 0) + 1); }
+        else if (f.type === FLAG) { const k = f.body[2] << 16 | f.body.readUInt16LE(3); seen.flags.set(k, (seen.flags.get(k) || 0) + 1); }
+        else if (f.type === WORLD_DONE) { seen.done.push(f.body.readUInt32LE(0)); seen.flagsBeforeDone = new Set(seen.flags.keys()); }
+      }
+    };
+    sock.writableLength = TX_MAX / 2 - (inFlags ? 11 * (CHESTS / 2) + 4800 : 1100);
+    sock.emit('data', frame(WORLD_REQUEST, Buffer.from([1, 0, 0, 0])));
+    take(sock.read());
+    assert.ok(!seen.done.length && (inFlags ? seen.flags.size > 0 && seen.flags.size < flags.size : seen.chests.size > 1 && !seen.flags.size), 'request 1 did not stall');
+    const last = inFlags ? Math.max(...seen.flags.keys()) : Math.max(...seen.chests.keys());
+    // Learned with no new request: right after the last key sent, far ahead, and behind the cursor.
+    const ahead = [last + 1, inFlags ? 16 * 65536 - 3 : CHESTS - 1], behind = inFlags ? 5 : 1;
+    const cache = inFlags ? flags : chests;
+    for (const k of [...ahead, behind]) cache.set(k, inFlags ? k % 255 + 1 : 3);
+    if (!inFlags) flags.set(16 * 65536 - 3, 7); // the flag pass has not begun: all of it is ahead
+    sock.emit('drain'); // the reader took everything: the pass resumes
+    for (let rounds = 0; rounds < 100000; rounds++) {
+      const frames = sock.read(4096);
+      take(frames);
+      if (!frames.length && !sock.chunks.length) break;
+      sock.emit('drain');
+    }
+    take(sock.read());
+    const got = inFlags ? seen.flags : seen.chests;
+    for (const k of ahead) assert.strictEqual(got.get(k), 1, `${inFlags ? 'flag' : 'chest'} ${k} learned ahead of the cursor replayed ${got.get(k) || 0} times`);
+    assert.ok(!got.has(behind), `${inFlags ? 'flag' : 'chest'} ${behind} behind the cursor was replayed (the host does not)`);
+    assert.ok([...seen.chests.values(), ...seen.flags.values()].every(n => n === 1), 'a key replayed twice');
+    assert.deepStrictEqual(seen.done, [1]);
+    for (const k of inFlags ? ahead : [16 * 65536 - 3]) assert.ok(seen.flagsBeforeDone.has(k), `WORLD_DONE before learned flag ${k}`);
+  } finally {
+    sock.destroy();
+    await new Promise(r => server.close(() => r()));
+  }
+}
+// The same in an extended turn: request 1 stalls in the flags, tagged request 2 extends the pass
+// to one full turn from that cursor (c0), and after it wraps the keys change ahead of the cursor
+// (one learned, one cleared) and behind the turn's end (one learned at c0 + 1). Twin of
+// host_catchup_test pass_learns_wrapped.
+async function relayPassLearnsWrapped() {
+  const { server, rooms } = createRelay({ log: () => {} });
+  const sock = new MemorySocket();
+  try {
+    server.emit('connection', sock);
+    const hello = Buffer.alloc(2); hello.writeUInt16LE(PROTO);
+    sock.emit('data', frame(HELLO, hello, strBuf('A'), strBuf(ROOM), strBuf(TEAM), Buffer.alloc(16, 1)));
+    sock.read();
+    const r = rooms.get(ROOM), chests = new Map(), flags = new Map(), CHESTS = 5388;
+    for (let i = 0; i < CHESTS; i++) chests.set(i, 2);
+    for (let k = 0; k < 16 * 65536; k += 97) flags.set(k, k % 255 + 1);
+    r.chests.set(TEAM, chests); r.teams.set(TEAM, flags);
+    let seen = { flags: new Map(), done: [], last: -1 };
+    const take = frames => {
+      for (const f of frames) {
+        if (f.type === FLAG) { const k = f.body[2] << 16 | f.body.readUInt16LE(3); seen.flags.set(k, (seen.flags.get(k) || 0) + 1); seen.last = k; }
+        else if (f.type === WORLD_DONE) { seen.done.push(f.body.readUInt32LE(0)); seen.flagsBeforeDone = new Set(seen.flags.keys()); }
+      }
+    };
+    sock.writableLength = TX_MAX / 2 - (11 * CHESTS + 4800);
+    sock.emit('data', frame(WORLD_REQUEST, Buffer.from([1, 0, 0, 0])));
+    // Each drain below adds only ~2 KB behind filler, so the cursor stays close to what was read.
+    const slow = () => { take(sock.read()); sock.writableLength += TX_MAX / 2 - 2000; sock.emit('drain'); };
+    for (let rounds = 0; rounds < 100000 && seen.last < 97 * 5000; rounds++) slow();
+    take(sock.read());
+    const c0 = seen.last + 1;
+    assert.ok(c0 > 97 * 1000 && c0 < 15 * 65536 && !seen.done.length, `request 1 did not stall mid-flags (cursor ${c0})`);
+    seen = { flags: new Map(), done: [], last: -1 };
+    sock.emit('data', frame(WORLD_REQUEST, Buffer.from([2, 0, 0, 0])));
+    // Drain until the turn has wrapped and passed a few thousand keys, then take all that is queued.
+    for (let rounds = 0; rounds < 100000 && !(seen.last >= 0 && seen.last < 97 * 2000); rounds++) slow();
+    take(sock.read());
+    const cur = seen.last + 1;
+    assert.ok(cur > 0 && cur + 2 * 97 < c0 && !seen.done.length, `the turn did not stall after wrapping (cursor ${cur}, end ${c0})`);
+    const learned = cur, pastEnd = c0 + 1, cleared = Math.ceil((cur + 1) / 97) * 97;
+    assert.ok(flags.has(cleared) && !flags.has(learned) && !flags.has(pastEnd), 'test keys');
+    flags.set(learned, learned % 255 + 1); flags.set(pastEnd, pastEnd % 255 + 1); flags.delete(cleared); flags.sorted = null;
+    sock.emit('drain');
+    for (let rounds = 0; rounds < 100000; rounds++) {
+      const frames = sock.read(4096);
+      take(frames);
+      if (!frames.length && !sock.chunks.length) break;
+      sock.emit('drain');
+    }
+    take(sock.read());
+    assert.strictEqual(seen.flags.get(learned), 1, `flag ${learned} learned ahead of the wrapped cursor replayed ${seen.flags.get(learned) || 0} times`);
+    assert.ok(!seen.flags.has(pastEnd), `flag ${pastEnd} past the turn's end was replayed (the host does not)`);
+    assert.ok(!seen.flags.has(cleared), `cleared flag ${cleared} was replayed`);
+    assert.ok([...seen.flags.values()].every(n => n === 1), 'a flag replayed twice');
+    assert.deepStrictEqual(seen.done, [2]);
+    assert.ok(seen.flagsBeforeDone.has(learned) && seen.flagsBeforeDone.size === flags.size - 1, `WORLD_DONE 2 after ${seen.flagsBeforeDone.size} of ${flags.size - 1} flags of its turn`);
+  } finally {
+    sock.destroy();
+    await new Promise(r => server.close(() => r()));
+  }
+}
 async function s_burst(c, frames) { for (const f of frames) c.sock.write(f); await ping(c); }
 
 function rejectedHello(port, body, type = HELLO) {
@@ -1407,6 +1520,13 @@ async function versionGate(backend) {
     try { await relayMidPass(tagged, inFlags, learned); console.log(`relay mid-pass ok: ${what} replays every chest and flag once`); }
     catch (e) { failures++; console.error(`RELAY MID-PASS FAIL (${what}): ${e.message}`); }
   }
+  for (const inFlags of [false, true]) {
+    const what = `${inFlags ? 'flag' : 'chest'} pass`;
+    try { await relayPassLearns(inFlags); console.log(`relay pass learns ok: keys learned ahead of the ${what} cursor are replayed once`); }
+    catch (e) { failures++; console.error(`RELAY PASS LEARNS FAIL (${what}): ${e.message}`); }
+  }
+  try { await relayPassLearnsWrapped(); console.log('relay pass learns ok: an extended, wrapped turn replays keys learned ahead of its cursor, not past its end'); }
+  catch (e) { failures++; console.error(`RELAY PASS LEARNS WRAPPED FAIL: ${e.message}`); }
   try { await relayMidPassClose(); console.log('relay mid-pass close ok: a requester leaving mid-pass gets nothing more'); }
   catch (e) { failures++; console.error(`RELAY MID-PASS CLOSE FAIL: ${e.message}`); }
   try { await relaySlowReader(); console.log('relay slow reader ok: released at 128 KiB, seat freed, large replay paced to WORLD_DONE'); }
