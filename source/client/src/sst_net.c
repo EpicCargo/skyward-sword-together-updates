@@ -1350,8 +1350,11 @@ static void *net_main(void *arg) {
     return NULL;
 }
 
+static atomic_uint join_serial;
+uint32_t sst_net_join_serial(void) { return join_serial; }
 void sst_net_start(const SstConfig *c) {
     sst_net_stop();
+    join_serial++;
     if (!c || !c->port || !c->host[0] || !memchr(c->host,0,sizeof c->host)) {
         sst_net_set_offline_error(SST_FAIL_ADDRESS,"Invalid host address or port");return;
     }

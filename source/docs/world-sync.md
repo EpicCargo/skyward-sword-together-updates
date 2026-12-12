@@ -332,6 +332,57 @@ first backs up the current save, then copies the backed-up regular save files in
 through verified temporary files (see docs/playing.md); `unsaved-world.bin` is a memory capture, not
 a loadable save file and is never restored.
 
+## Save binding (opt-in, CPU-tested 2026-12-12, not yet live-tested)
+
+By default team progress follows the player: load a different save file while connected and the
+team's progress is written into that file too (after that file's own backup). The save binding
+stops that. It is **off by default**. Turn it on with the Multiplayer tab option "Only share
+progress with the save file I joined with" (`sst_save_bind = 1` in the settings file) or with
+`SST_SAVE_BIND=1`. With it off nothing described here runs.
+
+- **Bind.** The session binds to the save file in play when you join. If you join on the title
+  screen, it binds to the first file you load.
+- **Same file.** Quitting to the title screen and loading the bound file again keeps sharing, with
+  or without saving first. Link drops and automatic reconnects keep the binding.
+- **Different file.** Loading another file pauses story, scene and item progress sharing for you,
+  in both directions: nothing is sampled, sent, applied or queued for offline catch-up, and
+  team-state recovery, area reload and catch-up are refused. It behaves like "Share story and
+  permanent world progress" switched off. Pickups also stay local: yours are not claimed and a
+  teammate's collected pickup is not removed (its receipt is not written). Enemy damage and
+  carried props keep syncing; they write no progress. Teammates are not affected.
+- **Notice.** An in-game notice and a line in the Multiplayer tab say: "World sync paused: this is
+  not the save file you joined with. Load that file again, or disconnect and join again to share
+  with this one." A "resumed" notice follows when sharing returns. The notice only shows while
+  connected and repeats after a link drop if the pause is still on.
+- **Resume.** Load the bound file again (the team state is requested again), or disconnect and
+  join again, which binds to the file now in play. Turning the option off also lifts the pause.
+
+How the file is identified. The game keeps every slot in one file, `save_0/wiiking2.sav`. After a
+load the bridge reads that file (read-only) and finds where the current file's in-memory image
+(the first buffer of the pre-sync world capture) sits inside it, by comparing 32-byte chunks. That
+position is the identity: saving rewrites a slot in place, so the same slot always gives the same
+position. At least 85% of the chunks that are not one repeated byte must match. The lookup runs
+once per load, never on the title screen, is retried every five seconds while the file is not
+identified, and logs a `[sst-save-bind]` line with the match counts.
+
+Limits:
+
+- A file that is on no slot yet (a new game before its first save) cannot be identified. If
+  nothing is bound yet the guard stays open until the first save. If a file is already bound, the
+  unidentified file pauses sharing. The same applies when you join after long unsaved play.
+- The identity is the slot. Erasing the bound slot and starting a new game in it counts as the
+  same file once saved.
+- Two slots with identical contents (a file-select copy) cannot be told apart until one of them is
+  played and saved; the bound slot is assumed.
+- If the save image cannot be matched at all (unreadable file or an unexpected layout), nothing
+  binds and sharing continues as if the option were off. The log line says "not identified".
+- The binding lives in the running game. Restarting the game and joining again binds anew.
+
+Tests: `save_bind_test` (same-file reload, different file, rejoin rebinds, default off, unknown
+files, copied slots) and `notice_test` (`test_save_bind_notice`). **Needs a live check:** that the
+in-memory image matches `wiiking2.sav` right after a load, with two different slots, and that a
+new game started while bound is not mistaken for the bound slot.
+
 ## Current limits
 
 - This is set-only progress sharing. Resettable puzzle state, movable blocks, enemy AI/targeting,

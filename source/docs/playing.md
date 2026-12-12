@@ -280,7 +280,10 @@ deletes nothing: files in your save folder that the backup does not have are kep
 removed. It refuses backups and save folders that are links (symlinks or junctions).
 
 Rejoining a session shares the team's progress into the restored save again. Progress also carries
-into a different save file loaded while connected.
+into a different save file loaded while connected. To stop that, turn on "Only share progress with
+the save file I joined with" in the Multiplayer tab (off by default). Loading another file then
+pauses progress sharing for you, with an in-game notice, until you load the first file again or
+disconnect and join again.
 
 <!-- Sources: docs/world-sync.md "Recovery controls" (backup path, atomic .partial-* staging, newest
 twenty plus oldest, failed backup blocks and retries, unsaved-world.bin is a memory capture);
