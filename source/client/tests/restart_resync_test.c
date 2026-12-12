@@ -25,10 +25,10 @@ typedef struct {
     struct { uint8_t kind; uint16_t bit; } offline[OFFLINE_MAX];
     unsigned offline_n;
     unsigned applied;
-} Player;
+} RPlayer;
 
 static Host *h;
-static Player P[PLAYERS];
+static RPlayer P[PLAYERS];
 static uint16_t next_id = 1;
 static uint32_t next_cookie = 1;
 
@@ -39,7 +39,7 @@ static void host_up(void) {
     free(h);
     h = calloc(1, sizeof *h); assert(h);
     h->udp = SST_INVALID_SOCKET;
-    for (unsigned i = 0; i < CONNECTIONS; i++) { h->peer[i].fd = SST_INVALID_SOCKET; h->peer[i].catchup = -1; }
+    for (unsigned i = 0; i < CONNECTIONS; i++) { h->peer[i].fd = SST_INVALID_SOCKET; }
 }
 // The host process exits (quit and re-host): every connection ends, its caches are gone.
 static void host_restart(void) {
@@ -56,7 +56,7 @@ static void reset(void) {
     host_up();
 }
 
-static void send_flag(Player *p, unsigned kind, unsigned b) {
+static void send_flag(RPlayer *p, unsigned kind, unsigned b) {
     if (!p->peer) { // sst_net_send_flag while offline: coalesced queue, flushed on WELCOME
         for (unsigned i = 0; i < p->offline_n; i++) if (p->offline[i].kind == kind && p->offline[i].bit == b) return;
         assert(p->offline_n < OFFLINE_MAX);
@@ -67,13 +67,13 @@ static void send_flag(Player *p, unsigned kind, unsigned b) {
     receive_frame(h, p->peer, FLAG, body, sizeof body);
 }
 static void send_chest(const SstChestReward *r, void *user) {
-    Player *p = user;
+    RPlayer *p = user;
     if (!p->peer) return; // sst_net_send_chest drops offline claims; the announce on connect covers them
     uint8_t body[4] = {(uint8_t)r->index, (uint8_t)(r->index >> 8), (uint8_t)r->item, (uint8_t)(r->item >> 8)};
     receive_frame(h, p->peer, CHEST, body, sizeof body);
 }
 // sst_world_announce, with this player's send path.
-static void announce(Player *p) {
+static void announce(RPlayer *p) {
     for (unsigned k = 0; k < SST_WORLD_KINDS; k++)
         for (unsigned b = 0; b < SST_WORLD_BITS; b++)
             if (bit(p->world.known[k], b)) send_flag(p, k, b);
@@ -81,12 +81,12 @@ static void announce(Player *p) {
 }
 
 // The player sets a native bit (story/item/scene progress) during gameplay.
-static void progress(Player *p, unsigned kind, unsigned b) {
+static void progress(RPlayer *p, unsigned kind, unsigned b) {
     set(p->native[kind], b);
     if (sst_world_learn(&p->world, kind, b)) send_flag(p, kind, b);
 }
 // The player opens a reward container: their own native grant and receipt, then the claim.
-static void open_reward(Player *p, unsigned index, uint16_t item) {
+static void open_reward(RPlayer *p, unsigned index, uint16_t item) {
     SstChestReward r = {.index = (uint16_t)index, .item = item};
     assert(sst_chest_valid(&r));
     assert(!p->receipt[index]);
@@ -94,13 +94,13 @@ static void open_reward(Player *p, unsigned index, uint16_t item) {
     if (sst_chest_learn(&p->chests, &r)) send_chest(&r, p);
 }
 
-static void connect_player(Player *p) {
+static void connect_player(RPlayer *p) {
     assert(!p->peer);
     Peer *slot = NULL;
     for (unsigned i = 0; i < CONNECTIONS && !slot; i++) if (h->peer[i].fd == SST_INVALID_SOCKET) slot = &h->peer[i];
     assert(slot);
     memset(slot, 0, sizeof *slot);
-    slot->fd = 1; slot->catchup = -1; slot->id = next_id++; slot->last_rx = sst_now_ms();
+    slot->fd = 1; slot->id = next_id++; slot->last_rx = sst_now_ms();
     snprintf(slot->name, sizeof slot->name, "%s", p->name);
     snprintf(slot->team, sizeof slot->team, "team");
     snprintf(slot->scene.stage, sizeof slot->scene.stage, "F001r");
@@ -115,14 +115,14 @@ static void connect_player(Player *p) {
     announce(p);
 }
 // A guest that loses its link while the host keeps running.
-static void disconnect_player(Player *p) {
+static void disconnect_player(RPlayer *p) {
     assert(p->peer);
     memset(p->peer, 0, sizeof *p->peer);
-    p->peer->fd = SST_INVALID_SOCKET; p->peer->catchup = -1;
+    p->peer->fd = SST_INVALID_SOCKET;
     p->peer = NULL;
 }
 
-static bool deliver(Player *p) {
+static bool deliver(RPlayer *p) {
     Peer *q = p->peer;
     if (!q) return false;
     catchup(h, q);
@@ -154,7 +154,7 @@ static bool deliver(Player *p) {
 }
 // The bridge's apply pass (an ordinary gameplay tick): pending flags the save lacks are set once;
 // proven rewards without a personal receipt are granted once and record that receipt.
-static void tick(Player *p) {
+static void tick(RPlayer *p) {
     for (unsigned k = 0; k < SST_WORLD_KINDS; k++)
         for (unsigned b = 0; b < SST_WORLD_BITS; b++) {
             if (!sst_world_pending(&p->world, k, b)) continue;
