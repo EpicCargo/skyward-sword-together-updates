@@ -41,6 +41,13 @@ class NonFiniteFeed(Base):
                 self.assertIn('valid SST update list',app.status['error'])
                 status,body=self.status_reply(app);self.assertEqual(status,200);strict(body)
 
+    def test_deeply_nested_feed_value_keeps_status_working(self):
+        deep=b'['*3000+b']'*3000
+        (self.base/'feed.json').write_bytes(b'{"schema":1,"app":"'+m.APP_ID.encode()+b'","release":{"id":"v2","sequence":2,"protocol":47,"x":'+deep+b'}}')
+        app=self.app()
+        with mock.patch.object(app,'check_summary',return_value='ok'):app.run('check')
+        status,body=self.status_reply(app);self.assertEqual(status,200);strict(body)
+
     def test_status_never_emits_non_finite_numbers(self):
         app=self.app();app.feed={'release':{'id':'v2','x':float('nan'),'y':[float('inf'),{'z':-float('inf')}]}}
         status,body=self.status_reply(app);self.assertEqual(status,200)
@@ -73,6 +80,21 @@ class DamagedState(Base):
         update.assert_called_once();self.assertEqual(app.state,{'active':None,'previous':None})
         kept=self.kept();self.assertEqual(len(kept),1);self.assertEqual(kept[0].read_bytes(),b'[')
         self.assertIn(kept[0].name,app.status['error'])
+
+    def test_failed_action_after_recovery_still_says_why(self):
+        app=m.Launcher(self.root,target_platform='linux-x86_64')
+        (self.root/'launcher-state.json').write_bytes(b'[')
+        with mock.patch.object(app,'running_processes',return_value=False),self.assertRaises(m.UpdateError):app.run('play')
+        self.assertIn('installed-version record',app.status['error']);self.assertIn('Install an SST release first',app.status['error'])
+
+    def test_record_that_cannot_be_renamed_is_copied_once(self):
+        (self.root/'launcher-state.json').write_bytes(b'[')
+        with mock.patch.object(m.os,'rename',side_effect=PermissionError(1,'locked')):
+            app=m.Launcher(self.root,target_platform='linux-x86_64')
+            with mock.patch.object(app,'running_processes',return_value=False),mock.patch.object(app,'update'):
+                app.run('update');app.run('update')
+        self.assertEqual([p.read_bytes() for p in self.kept()],[b'['])
+        self.assertIsNone(app.status['error'])
 
     def test_two_damaged_files_are_both_kept(self):
         for blob in (b'[',b'7'):

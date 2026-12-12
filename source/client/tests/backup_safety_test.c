@@ -369,6 +369,12 @@ static void test_empty_save_folder_fails_and_prunes_nothing(void) {
         count(dir, &after, &staging); CHECK(after == before && staging == 0);
         CHECK(exists(p));
     }
+    // SST's own scene journal alone is not a save.
+    snprintf(sub, sizeof sub, "%s/sst-scenes-v1.bin", empty); put(sub, "HIST", 4);
+    why[0] = 0;
+    CHECK(!sst_backup_saves(empty, dir, 1, out, sizeof out, why, sizeof why) && strstr(why, "no save files"));
+    count(dir, &after, &staging); CHECK(after == before && staging == 0);
+    CHECK(exists(p));
     wipe(empty);
 }
 

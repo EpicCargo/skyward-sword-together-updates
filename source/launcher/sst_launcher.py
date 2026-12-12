@@ -238,6 +238,12 @@ def finite_json(value):
     if isinstance(value,(list,tuple)):return [finite_json(v) for v in value]
     return value
 
+def finite_dumps(data, **kw):
+    """json.dumps that never writes NaN/Infinity: only a reply that holds one is scrubbed (deeply nested
+    data stays on the C encoder's path)."""
+    try:return json.dumps(data,allow_nan=False,**kw)
+    except ValueError:return json.dumps(finite_json(data),allow_nan=False,**kw)
+
 def clean_state(data):
     """launcher-state.json: active/previous are None or a record whose id is a valid release id."""
     if not isinstance(data,dict):raise UpdateError('launcher-state.json is damaged.')
@@ -684,7 +690,10 @@ class Launcher:
             if target.exists():continue
             try:retry_locked(os.rename,path,target);kept=target.name
             except OSError:
-                with contextlib.suppress(OSError):shutil.copyfile(path,target);kept=target.name
+                with contextlib.suppress(OSError):
+                    shutil.copyfile(path,target);kept=target.name
+                    # The copy is kept: reset the record so the next action does not copy it again.
+                    atomic_json(path,{'active':None,'previous':None})
             break
         self.state={'active':None,'previous':None}
         self.log_event(f'launcher-state.json was damaged; kept as {kept}' if kept else 'launcher-state.json was damaged and could not be kept')
@@ -1583,6 +1592,7 @@ class Launcher:
     def run(self, action):
         if not self.operation.acquire(False):raise UpdateError('Another launcher action is already running.')
         with self.mutex:self.status.update(busy=True,error=None,progress=0)
+        note=''
         try:
             with self.install_lock():
                 if self.online and action in {'update','update-play','rollback','setup'}:raise UpdateError('Leave the online room before updating or changing the SST version.')
@@ -1600,6 +1610,7 @@ class Launcher:
             self.log_event(f'Action {action}: {self.status.get("message","")}')
         except Exception as exc:
             text=user_message(exc)
+            if note:text=f'{note} {text}'  # the reason the install record is gone stays visible
             with self.mutex:self.status['error']=text;self.status['message']=text
             self.log_event(f'Action {action} failed: {text}')
             if isinstance(exc,OSError):raise UpdateError(text) from exc
@@ -1646,7 +1657,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with contextlib.suppress(Exception):self.server.app.log_event(f'Local API error: {type(exc).__name__}')
             with contextlib.suppress(Exception):self.send(500,{'error':'The launcher hit an internal error. Save diagnostics and report it.'})
     def send(self,status,data,kind='application/json'):
-        raw=data if isinstance(data,bytes) else json.dumps(finite_json(data),allow_nan=False).encode();self.send_response(status)
+        raw=data if isinstance(data,bytes) else finite_dumps(data).encode();self.send_response(status)
         self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(raw)));self.send_header('Cache-Control','no-store')
         self.send_header('X-Content-Type-Options','nosniff');self.send_header('X-Frame-Options','DENY');self.end_headers();self.wfile.write(raw)
     def authorized(self):
@@ -1866,7 +1877,7 @@ def main():
     if args.cli:
         if args.cli!='status':app.run(args.cli)
         if args.wait_game and app.game:app.game.wait()
-        print(json.dumps(app.snapshot(),indent=2));return
+        print(finite_dumps(app.snapshot(),indent=2));return
     if not args.no_browser and Path(__file__).resolve().parent==app.root.resolve():
         try:
             if not app.running_processes():

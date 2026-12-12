@@ -334,7 +334,7 @@ files, including `wiiking2.sav`, and records both in-memory world buffers as `un
 diagnosis, all in one atomic step: files are copied into a hidden `.partial-*` folder, flushed to disk
 and only then renamed, so an interrupted backup (crash, power loss, full disk) never looks complete and
 is removed by the next backup. A save file that changes during the copy fails the backup. A slot
-directory with no save files fails the backup ("no save files in ..."): an empty backup would count
+directory with no save files (SST's own `sst-*` files do not count) fails the backup ("no save files in ..."): an empty backup would count
 toward retention and prune real ones. The newest
 twenty backups are retained plus the oldest one, so the copy from before the first co-op session is
 never pruned; the backup just made is never pruned even if the clock moved backwards. The baseline's

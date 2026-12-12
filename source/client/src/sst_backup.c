@@ -300,10 +300,11 @@ bool sst_backup_saves_extra(const char *save_dir, const char *backup_root, int k
         CopyResult r = copy_file(src, dst, &st);
         if (r == COPY_CHANGED) ok = fail(why, why_size, "%s changed during backup; retrying", src);
         else if (r != COPY_OK) ok = fail(why, why_size, "copy %s failed: %s", src, strerror(errno));
-        else copied++;
+        else if (strncmp(e->d_name, "sst-", 4)) copied++; // SST's own sidecars (scene journal) are not saves
     }
     closedir(d);
-    // An empty backup protects nothing, yet it would count toward retention and prune real ones.
+    // A backup without a game save protects nothing, yet it would count toward retention and prune
+    // real ones. SST's own sst-* sidecars are copied but do not count.
     if (ok && !copied) ok = fail(why, why_size, "no save files in %s", save_dir);
     if (ok && extra_name) {
         char dst[PATH_CAP];
