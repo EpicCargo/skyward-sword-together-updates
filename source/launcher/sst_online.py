@@ -82,7 +82,7 @@ class OnlineSession:
 
     def _backend(self, code):
         if self.helper is None or not self.helper.is_file():
-            raise TransportError("Install an online-enabled SST runtime before hosting")
+            raise TransportError("Update SST to a version with online rooms before hosting")
         ready = queue.Queue(maxsize=1)
         self.process = subprocess.Popen(
             [str(self.helper), "--room", code, "--port", "0", "--bind", "127.0.0.1"],
@@ -119,7 +119,7 @@ class OnlineSession:
             if self.tunnel:
                 raise TransportError("Leave the current online room first")
             if self.helper is None or not self.helper.is_file():
-                raise TransportError("Install an online-enabled SST runtime before hosting")
+                raise TransportError("Update SST to a version with online rooms before hosting")
             try:
                 room = create_room(self.service, self.ca)
                 self.code = room["code"]

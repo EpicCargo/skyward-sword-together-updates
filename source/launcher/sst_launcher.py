@@ -6,7 +6,7 @@ import socket, ssl, stat, subprocess, sys, tempfile, threading, time, urllib.err
 from pathlib import Path, PurePosixPath
 
 APP_ID = 'skyward-sword-together'
-LAUNCHER_VERSION = 8
+LAUNCHER_VERSION = 9
 MAX_JSON = 8 * 1024 * 1024
 MAX_ARCHIVE = 512 * 1024 * 1024
 MAX_EXPANDED = 3 * 1024 * 1024 * 1024
@@ -54,6 +54,12 @@ def direct_field(value, label):
 
 def recent_key(entry):
     return entry['kind']+':'+(entry.get('code') or entry.get('address'))
+
+# Which fold-out sections of the launcher page are open. The page gets a new port (origin) on every
+# start, so browser storage alone would forget this; only these ids and booleans are ever kept.
+UI_SECTIONS=('recent-box','direct-box','problem-box','restore-box','settings')
+def clean_ui_open(value):
+    return {k:v for k,v in value.items() if k in UI_SECTIONS and isinstance(v,bool)} if isinstance(value,dict) else {}
 
 def clean_recent(items, now=None):
     """Keep only well-formed entries, newest first, without duplicates; labels are rebuilt."""
@@ -134,9 +140,9 @@ def location(value: str, base: str|None=None) -> str:
         elif base:value=str(Path(base).parent/value)
     u=urllib.parse.urlparse(value)
     if base and urllib.parse.urlparse(base).scheme in {'https','http'} and u.scheme not in {'https','http'}:
-        raise UpdateError('Online channels cannot read local update files.')
+        raise UpdateError('An online update address cannot read update files from this PC.')
     if base and urllib.parse.urlparse(base).scheme=='https' and u.scheme=='http':
-        raise UpdateError('An HTTPS update channel cannot name plain HTTP downloads.')
+        raise UpdateError('An HTTPS update address cannot name plain HTTP downloads.')
     if os.name=='nt' and len(value)>2 and value[0].isalpha() and value[1]==':' and value[2] in '/\\':return str(Path(value).absolute())
     if u.scheme in {'https','file'}:return value
     if u.scheme=='http' and u.hostname in {'127.0.0.1','localhost','::1'}:return value
@@ -160,13 +166,13 @@ class _HttpsRedirects(urllib.request.HTTPRedirectHandler):
         if urllib.parse.urlparse(req.full_url).scheme=='https' and urllib.parse.urlparse(newurl).scheme!='https':
             fp.close();raise UpdateError('An update redirected away from HTTPS.')
         if self.pinned and not pinned_url_ok(newurl):
-            fp.close();raise UpdateError('An update from the official channel redirected away from GitHub.')
+            fp.close();raise UpdateError('An update from the official update server redirected away from GitHub.')
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 def open_source(value: str, ca_file: Path|None=None, timeout=45, channel: str|None=None):
     # channel: the feed this file was named by. The default feed and everything it names are host-pinned.
     u=urllib.parse.urlparse(value);pinned=DEFAULT_FEED in (value,channel)
-    if pinned and not pinned_url_ok(value):raise UpdateError('The official update channel may only download from GitHub over HTTPS.')
+    if pinned and not pinned_url_ok(value):raise UpdateError('The official update server may only download from GitHub over https://.')
     if not u.scheme or (os.name=='nt' and re.match(r'^[A-Za-z]:[\\/]',value)):
         return Path(value).open('rb')
     ctx=ssl.create_default_context(cafile=str(ca_file) if ca_file and ca_file.exists() else None)
@@ -175,7 +181,7 @@ def open_source(value: str, ca_file: Path|None=None, timeout=45, channel: str|No
     response=urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx),redirects).open(request,timeout=timeout)
     final=urllib.parse.urlparse(response.geturl())
     if u.scheme=='https' and final.scheme!='https': response.close();raise UpdateError('An update redirected away from HTTPS.')
-    if pinned and not pinned_url_ok(response.geturl()): response.close();raise UpdateError('An update from the official channel redirected away from GitHub.')
+    if pinned and not pinned_url_ok(response.geturl()): response.close();raise UpdateError('An update from the official update server redirected away from GitHub.')
     return response
 
 def fetch_json(value: str, ca_file=None, expected=None, timeout=45, channel=None):
@@ -183,15 +189,15 @@ def fetch_json(value: str, ca_file=None, expected=None, timeout=45, channel=None
     # they must still become UpdateError so check() can fall back to the installed build.
     try:
         with open_source(value,ca_file,timeout,channel) as f: raw=f.read(MAX_JSON+1)
-    except http.client.HTTPException as exc: raise UpdateError('The update channel did not answer over HTTP.') from exc
+    except http.client.HTTPException as exc: raise UpdateError('The update server did not answer.') from exc
     if len(raw)>MAX_JSON: raise UpdateError('Update metadata is too large.')
     if expected and hashlib.sha256(raw).hexdigest()!=expected: raise UpdateError('Update metadata checksum mismatch.')
     try: return json.loads(raw)
-    except (ValueError,RecursionError) as exc: raise UpdateError('The update channel did not return valid metadata.') from exc
+    except (ValueError,RecursionError) as exc: raise UpdateError('The update server did not send a valid SST update list.') from exc
 
 def validate_manifest(data):
     if not isinstance(data,dict) or data.get('schema')!=1 or data.get('app')!=APP_ID or not isinstance(data.get('files'),dict):
-        raise UpdateError('This is not an SST runtime manifest.')
+        raise UpdateError('This is not an SST update file list.')
     files=data['files'];seen=set();total=0
     if not 1<=len(files)<=30000: raise UpdateError('Unexpected update file count.')
     for name,meta in files.items():
@@ -502,7 +508,7 @@ class Launcher:
         self.online=None
         self._online_lock=threading.RLock();self._online_epoch=0;self._closing=False
         self.config.setdefault('room_service',DEFAULT_ROOM_SERVICE)
-        self.config['recent']=clean_recent(self.config.get('recent'))
+        self.config['recent']=clean_recent(self.config.get('recent'));self.config['ui_open']=clean_ui_open(self.config.get('ui_open'))
         self._config_lock=threading.RLock();self._check_lock=threading.Lock()
 
     def report(self,message,progress=None):
@@ -513,7 +519,7 @@ class Launcher:
     def snapshot(self):
         with self.mutex: result=dict(self.status)
         result.update({'app':APP_ID,'launcher_version':LAUNCHER_VERSION,'platform':self.platform,'active':self.state.get('active'),
-                       'previous':self.state.get('previous'),'config':{k:v for k,v in self.config.items() if k!='recent'},'recent':self.recent_sessions(),'running':bool(self.game and self.game.poll() is None),
+                       'previous':self.state.get('previous'),'config':{k:v for k,v in self.config.items() if k not in ('recent','ui_open')},'recent':self.recent_sessions(),'ui_open':dict(self.config.get('ui_open') or {}),'running':bool(self.game and self.game.poll() is None),
                        'latest':self.feed.get('release') if self.feed else None})
         online=self.online
         result['online']=online.snapshot() if online else {'state':'offline','code':'','role':''}
@@ -549,7 +555,7 @@ class Launcher:
                 if name=='room_service':
                     if value:
                         parsed=urllib.parse.urlsplit(value)
-                        if parsed.scheme not in {'https','http'} or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment or (parsed.scheme=='http' and parsed.hostname not in {'127.0.0.1','localhost','::1'}):raise UpdateError('Use an HTTPS room service. Development HTTP is loopback only.')
+                        if parsed.scheme not in {'https','http'} or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment or (parsed.scheme=='http' and parsed.hostname not in {'127.0.0.1','localhost','::1'}):raise UpdateError('The room server address must start with https:// (http:// works only for a server on this PC).')
                 elif name=='feed':location(value)
                 elif value:value=str(Path(value).expanduser().absolute())
                 candidate[name]=value
@@ -557,7 +563,7 @@ class Launcher:
         for key in ['data_dir','game_dir']:
             if candidate.get(key):
                 chosen=Path(candidate[key]).resolve()
-                if any(chosen.is_relative_to((self.root/folder).resolve()) for folder in ['versions','cache','launcher-runtime']):raise UpdateError('Game files and saves must stay outside managed runtime folders.')
+                if any(chosen.is_relative_to((self.root/folder).resolve()) for folder in ['versions','cache','launcher-runtime']):raise UpdateError('Game files and saves must stay outside the launcher\'s own versions, cache and launcher-runtime folders.')
         atomic_json(self.root/'launcher-config.json',candidate)
         self.config=candidate
 
@@ -574,6 +580,15 @@ class Launcher:
             candidate=dict(self.config);candidate['recent']=clean_recent(items)
             atomic_json(self.root/'launcher-config.json',candidate)
             self.config=candidate
+
+    def set_ui_open(self, section, is_open):
+        """Remember one fold-out section's state. Allowed while the game runs or an update is busy."""
+        if section not in UI_SECTIONS or not isinstance(is_open,bool):raise UpdateError('Invalid page section.')
+        with self._config_lock:
+            candidate=dict(self.config);candidate['ui_open']={**clean_ui_open(self.config.get('ui_open')),section:is_open}
+            atomic_json(self.root/'launcher-config.json',candidate)
+            self.config=candidate
+        return dict(candidate['ui_open'])
 
     def remember_session(self, kind, value):
         """Put a joined room code or a tested direct address first. Never fails the join itself."""
@@ -593,7 +608,7 @@ class Launcher:
 
     def network_checker(self):
         name='sst-network-check.exe' if self.platform.startswith('windows') else 'sst-network-check'
-        missing='This SST runtime has no verified connection checker. Update SST, then try again.'
+        missing='This SST version has no verified connection checker. Update SST, then try again.'
         try:folder=self.active_dir()
         except UpdateError:raise UpdateError('Install an SST release first with Update & Play.') from None
         manifest=read_json(folder/'installed-manifest.json',{})
@@ -645,7 +660,7 @@ class Launcher:
 
     def _channel(self, source):
         data=fetch_json(source,self.ca)
-        if not isinstance(data,dict) or data.get('schema')!=1 or data.get('app')!=APP_ID or not isinstance(data.get('release'),dict):raise UpdateError('This channel is not for Skyward Sword Together.')
+        if not isinstance(data,dict) or data.get('schema')!=1 or data.get('app')!=APP_ID or not isinstance(data.get('release'),dict):raise UpdateError('This update address is not for Skyward Sword Together.')
         release=data['release'];rid=release.get('id','')
         if not release_id_ok(rid):raise UpdateError('Invalid release identifier.')
         if type(release.get('sequence'))!=int or type(release.get('protocol'))!=int:raise UpdateError('Invalid release version.')
@@ -951,7 +966,7 @@ class Launcher:
         manifest=read_json(self.active_dir()/'installed-manifest.json',{})
         for name in ['__init__.py','sst_online.py','sst_online_transport.py']:
             path=folder/name;expected=manifest.get('files',{}).get('online/'+name,{})
-            if not path.is_file() or path.is_symlink() or digest(path)!=expected.get('sha256'):raise UpdateError('Update to an online-enabled SST runtime before joining.')
+            if not path.is_file() or path.is_symlink() or digest(path)!=expected.get('sha256'):raise UpdateError('Update SST to a version with online rooms before joining.')
         for name in list(sys.modules):
             if name=='_sst_online_runtime' or name.startswith('_sst_online_runtime.'):del sys.modules[name]
         spec=importlib.util.spec_from_file_location('_sst_online_runtime',folder/'__init__.py',submodule_search_locations=[str(folder)])
@@ -1334,7 +1349,7 @@ class Launcher:
         manifest=read_json(self.active_dir()/'installed-manifest.json',{})
         expected=manifest.get('files',{}).get(helper.name,{})
         if helper.is_symlink() or not helper.is_file() or helper.stat().st_size!=expected.get('size') or digest(helper)!=expected.get('sha256'):
-            raise UpdateError('Update to an online-enabled SST runtime before hosting.')
+            raise UpdateError('Update SST to a version with online rooms before hosting.')
         # Launcher4 installed every companion as0644. Repair this exact verified
         # helper when a Launcher5 upgrade reuses an already installed runtime.
         if self.platform.startswith('linux') and os.name!='nt':helper.chmod(0o755)
@@ -1345,7 +1360,7 @@ class Launcher:
         with self.mutex:self.status.update(busy=True,error=None,progress=0)
         try:
             with self.install_lock():
-                if self.online and action in {'update','update-play','rollback','setup'}:raise UpdateError('Leave the online room before updating or changing the runtime.')
+                if self.online and action in {'update','update-play','rollback','setup'}:raise UpdateError('Leave the online room before updating or changing the SST version.')
                 self.state=read_json(self.root/'launcher-state.json',self.state)
                 if action=='check':self.report(self.check_summary(self.check()),100)
                 elif action in {'update','update-play'}:
@@ -1441,13 +1456,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     try:self.server.app.online_action(action,code)
                     except Exception:pass
                 threading.Thread(target=online_work,daemon=True).start();self.send(202,{'ok':True})
-            elif self.path in ('/api/network-check','/api/recent'):
+            elif self.path in ('/api/network-check','/api/recent','/api/ui'):
                 # Answered in place: a refused test must not overwrite the launcher's own status line.
                 try:
                     if self.path=='/api/network-check':
                         fields=[data.get(k,'') for k in ('address','room','team')]
                         if not all(isinstance(v,str) for v in fields):raise UpdateError('Invalid connection test.')
                         self.send(200,self.server.app.network_check(*fields))
+                    elif self.path=='/api/ui':self.send(200,{'ui_open':self.server.app.set_ui_open(data.get('section'),data.get('open'))})
                     elif data.get('action')=='forget' and isinstance(data.get('id'),str):self.send(200,{'recent':self.server.app.forget_session(data['id'])})
                     elif data.get('action')=='clear':self.send(200,{'recent':self.server.app.forget_session(None)})
                     else:raise UpdateError('Invalid recent sessions action.')
@@ -1539,7 +1555,7 @@ pre.check{white-space:pre-wrap;overflow-wrap:anywhere;background:#101b22;border:
 <script>
 const token=new URLSearchParams(location.hash.slice(1)).get('token')||'';let populated=false;const $=x=>document.getElementById(x);
 const FIELDS=['game_dir','data_dir','feed','setup_jobs','room_service'];const fields=()=>Object.fromEntries(FIELDS.map(k=>[k,$(k).value]));
-const BUSY='Update in progress. Please wait until it finishes.',RUNNING='Game is running. Close the game to use this.';
+const BUSY='Please wait: an update or another launcher task is still running (see the status at the top).',RUNNING='Game is running. Close the game to use this.';
 async function api(path,body){const r=await fetch('/api/'+path,{method:body?'POST':'GET',headers:{'Authorization':'Bearer '+token,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});const d=await r.json();if(!r.ok)throw Error(d.error||'Request failed');return d}
 function error(e){$('message').textContent=e.message;$('message').className='error'}
 function say(id,text){const el=$(id);el.textContent=text||'';el.hidden=!text}
@@ -1547,7 +1563,15 @@ const errorBox=el=>{const s=el.closest('[data-errors]');return s?s.dataset.error
 function fail(el,e){const id=errorBox(el);if(id)say(id,e.message);else error(e)}
 function clearFor(el){const id=errorBox(el);if(id)say(id,'')}
 function setOff(b,reason){b.disabled=!!reason;if(reason)b.title=reason;else b.removeAttribute('title')}
-for(const d of document.querySelectorAll('details[data-remember]')){let v=null;try{v=localStorage.getItem('sst.open.'+d.id)}catch(e){}if(v!==null)d.open=v==='1';d.addEventListener('toggle',()=>{try{localStorage.setItem('sst.open.'+d.id,d.open?'1':'0')}catch(e){}})}
+// Fold-out sections remember their state in the launcher settings (the port changes on every start,
+// so browser storage is only a fallback). known[] holds the last state set or saved, so applying a
+// remembered state is not saved back (toggle events arrive later, after the change).
+const known={},folds=[...document.querySelectorAll('details[data-remember]')];
+function setFold(d,v){known[d.id]=v;d.open=v}
+for(const d of folds){let v=null;try{v=localStorage.getItem('sst.open.'+d.id)}catch(e){}if(v!==null)setFold(d,v==='1');d.addEventListener('toggle',()=>{if(known[d.id]===d.open)return;known[d.id]=d.open;try{localStorage.setItem('sst.open.'+d.id,d.open?'1':'0')}catch(e){}api('ui',{section:d.id,open:d.open}).catch(()=>{})})}
+// Update, play and room actions finish in the background; their failure arrives as the status error
+// and is also shown beside the button that started it.
+let lastBox='',mirrored=false;function started(b){if(lastBox)say(lastBox,'');lastBox=errorBox(b);mirrored=false}
 async function refresh(){try{const d=await api('status');
 $('version').textContent=d.active?'SST '+d.active.id:'SST not installed yet';$('protocol').textContent=d.active?'Co-op protocol '+d.active.protocol:'Testing build';$('launcher').textContent='Launcher '+d.launcher_version;
 $('message').textContent=d.message;$('message').className=d.error?'error':'';$('progress').value=d.progress;
@@ -1557,19 +1581,20 @@ const online=d.online||{},onlineWhy=d.busy?BUSY:d.running?'Game is running. Clos
 document.querySelectorAll('[data-online]').forEach(b=>setOff(b,b.dataset.online==='leave'?(d.busy?BUSY:''):onlineWhy));say('online-reason',onlineWhy);
 $('online-status').textContent=online.state==='error'?online.message:online.code?('Room code '+online.code+' · '+(online.message||online.state)):(d.config.room_service?'Ready to host or join a room.':'Online rooms are not set up yet.');
 renderRecent(d,onlineWhy);
-if(!populated){for(const k of FIELDS)$(k).value=d.config[k]||'';populated=true;if(!d.config.game_dir)$('settings').open=true}}catch(e){error(e)}}
-document.querySelectorAll('[data-action]').forEach(b=>b.addEventListener('click',async()=>{clearFor(b);try{await api('config',fields());await api('action',{action:b.dataset.action});setTimeout(refresh,100)}catch(e){fail(b,e)}}));
+if(lastBox&&!d.busy){if(d.error){say(lastBox,d.error);mirrored=true}else if(mirrored){say(lastBox,'');mirrored=false}}
+if(!populated){for(const k of FIELDS)$(k).value=d.config[k]||'';populated=true;const saved=d.ui_open||{};for(const f of folds)if(typeof saved[f.id]==='boolean')setFold(f,saved[f.id]);if(!d.config.game_dir)setFold($('settings'),true)}}catch(e){error(e)}}
+document.querySelectorAll('[data-action]').forEach(b=>b.addEventListener('click',async()=>{started(b);try{await api('config',fields());await api('action',{action:b.dataset.action});setTimeout(refresh,100)}catch(e){fail(b,e)}}));
 $('save').addEventListener('click',async()=>{const b=$('save');clearFor(b);try{await api('config',fields());$('message').textContent='Settings saved.';$('message').className=''}catch(e){fail(b,e)}});
 for(const [id,key]of[['browse-game','game_dir'],['browse-data','data_dir']])$(id).addEventListener('click',async()=>{const b=$(id);clearFor(b);try{const d=await api('browse',{});if(d.path){$(key).value=d.path;await api('config',{[key]:d.path})}}catch(e){fail(b,e)}});
 const code=$('room-code');
-async function onlineAction(b){clearFor(b);code.removeAttribute('aria-invalid');try{if(b.dataset.online!=='leave')await api('config',fields());await api('online',{action:b.dataset.online,code:code.value.trim().toUpperCase()});setTimeout(refresh,100)}catch(e){fail(b,e);if(b.dataset.online==='join'){code.setAttribute('aria-invalid','true');code.focus()}}}
+async function onlineAction(b){started(b);code.removeAttribute('aria-invalid');try{if(b.dataset.online!=='leave')await api('config',fields());await api('online',{action:b.dataset.online,code:code.value.trim().toUpperCase()});setTimeout(refresh,100)}catch(e){fail(b,e);if(b.dataset.online==='join'){code.setAttribute('aria-invalid','true');code.focus()}}}
 document.querySelectorAll('[data-online]').forEach(b=>b.addEventListener('click',()=>onlineAction(b)));
 code.addEventListener('input',()=>code.removeAttribute('aria-invalid'));
 code.addEventListener('keydown',e=>{const j=document.querySelector('[data-online="join"]');if(e.key==='Enter'&&!j.disabled){e.preventDefault();j.click()}});
 for(const id of['direct-address','direct-room','direct-team'])$(id).addEventListener('keydown',e=>{if(e.key==='Enter'&&!$('net-check').disabled){e.preventDefault();$('net-check').click()}});
 let recentShown='';const ago=s=>s<90?'just now':s<5400?Math.round(s/60)+' min ago':s<172800?Math.round(s/3600)+' hours ago':Math.round(s/86400)+' days ago';
 function renderRecent(d,offWhy){const list=d.recent||[];const key=JSON.stringify(list.map(e=>[e.id,Math.floor(e.age/60),e.expired]))+offWhy;if(key===recentShown)return;recentShown=key;const body=$('recent').tBodies[0];body.replaceChildren();$('recent').hidden=!list.length;$('recent-clear').hidden=!list.length;$('recent-empty').hidden=!!list.length;
-for(const e of list){const tr=document.createElement('tr'),l=document.createElement('td'),a=document.createElement('td'),c=document.createElement('td');l.textContent=e.label;a.textContent=e.kind==='room'?'Joined '+ago(e.age)+(e.expired?' · expired (room codes last 6 hours)':' · room codes last 6 hours'):'Connection tested '+ago(e.age);const go=document.createElement('button');
+for(const e of list){const tr=document.createElement('tr'),l=document.createElement('td'),a=document.createElement('td'),c=document.createElement('td');l.textContent=e.kind==='room'?'Room code '+e.code:e.label;a.textContent=e.kind==='room'?'Joined '+ago(e.age)+(e.expired?' · expired (room codes last 6 hours)':' · room codes last 6 hours'):'Connection tested '+ago(e.age);const go=document.createElement('button');
 if(e.kind==='room'){go.textContent='Join again';setOff(go,e.expired?'This room code has expired. Ask the host for a new one.':offWhy);go.addEventListener('click',()=>{code.value=e.code;document.querySelector('[data-online="join"]').click()})}
 else{go.textContent='Use again';go.addEventListener('click',()=>{$('direct-box').open=true;$('direct-address').value=e.address;$('direct-room').focus();$('net-check-result').className='muted';$('net-check-result').textContent='Address filled in. Enter the room name and team name, then click Test connection.'})}
 const f=document.createElement('button');f.textContent='Forget';f.setAttribute('aria-label','Forget '+e.label);f.addEventListener('click',async()=>{say('recent-error','');try{await api('recent',{action:'forget',id:e.id});recentShown='';refresh()}catch(x){say('recent-error',x.message)}});c.append(go,' ',f);tr.append(l,a,c);body.append(tr)}}

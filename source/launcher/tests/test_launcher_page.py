@@ -143,6 +143,50 @@ class ServedHtml(unittest.TestCase):
             with self.subTest(js=text):self.assertNotIn(text,self.t.script)
         self.assertIn("'Room code '",self.t.script)
 
+class SectionState(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.app=m.Launcher(Path(self.tmp.name)/'app',target_platform='linux-x86_64')
+        self.server=m.Server(('127.0.0.1',0),self.app);threading.Thread(target=self.server.serve_forever,daemon=True).start()
+    def tearDown(self):self.server.shutdown();self.server.server_close();self.tmp.cleanup()
+    def call(self,body,headers=None):
+        port=self.server.server_port;h={'Host':f'127.0.0.1:{port}','Authorization':'Bearer '+self.server.token,'Content-Type':'application/json',**(headers or {})}
+        raw=json.dumps(body).encode();c=http.client.HTTPConnection('127.0.0.1',port,timeout=10)
+        try:
+            c.putrequest('POST','/api/ui',skip_host=True)
+            for k,v in {**h,'Content-Length':str(len(raw))}.items():c.putheader(k,v)
+            c.endheaders(raw);r=c.getresponse();return r.status,json.loads(r.read())
+        finally:c.close()
+
+    def test_saved_in_launcher_settings_and_reported_outside_config(self):
+        self.assertEqual(self.call({'section':'restore-box','open':True}),(200,{'ui_open':{'restore-box':True}}))
+        self.assertEqual(self.call({'section':'settings','open':False})[1],{'ui_open':{'restore-box':True,'settings':False}})
+        saved=json.loads((self.app.root/'launcher-config.json').read_text());self.assertEqual(saved['ui_open'],{'restore-box':True,'settings':False})
+        snap=self.app.snapshot();self.assertEqual(snap['ui_open'],{'restore-box':True,'settings':False});self.assertNotIn('ui_open',snap['config'])
+        again=m.Launcher(self.app.root,target_platform='linux-x86_64');self.assertEqual(again.snapshot()['ui_open'],{'restore-box':True,'settings':False})
+
+    def test_rejects_unknown_sections_and_values_without_touching_status(self):
+        before=dict(self.app.status)
+        for body in [{'section':'evil','open':True},{'section':'settings','open':'yes'},{'section':['settings'],'open':True},{}]:
+            with self.subTest(body=body):self.assertEqual(self.call(body)[0],400)
+        self.assertEqual(self.app.status,before);self.assertEqual(self.app.snapshot()['ui_open'],{})
+
+    def test_tampered_settings_are_cleaned(self):
+        m.atomic_json(self.app.root/'launcher-config.json',{'ui_open':{'settings':True,'x':True,'direct-box':'1'}})
+        self.assertEqual(m.Launcher(self.app.root,target_platform='linux-x86_64').snapshot()['ui_open'],{'settings':True})
+        m.atomic_json(self.app.root/'launcher-config.json',{'ui_open':['settings']})
+        self.assertEqual(m.Launcher(self.app.root,target_platform='linux-x86_64').snapshot()['ui_open'],{})
+
+    def test_works_while_game_runs_or_busy_and_settings_save_keeps_it(self):
+        self.app.status['busy']=True;self.app.running_processes=lambda:True
+        self.assertEqual(self.call({'section':'direct-box','open':True})[0],200)
+        self.app.status['busy']=False;self.app.running_processes=lambda:False
+        self.app.save_config({'setup_jobs':2});self.assertEqual(self.app.snapshot()['ui_open'],{'direct-box':True})
+
+    def test_requires_token_host_and_origin(self):
+        for headers in [{'Authorization':'Bearer wrong'},{'Host':'evil.example'},{'Origin':'http://evil.example'}]:
+            with self.subTest(headers=headers):self.assertEqual(self.call({'section':'settings','open':True},headers)[0],403)
+        self.assertEqual(self.app.snapshot()['ui_open'],{})
+
 # ---- Node run of the page script against a stub DOM ---------------------------------------------
 HARNESS=r'''
 const fs=require('fs'),vm=require('vm');
@@ -176,17 +220,17 @@ const body=new El('body',{});const els=[];
 for(const n of input.nodes){const e=new El(n.tag,n.attrs);els.push(e);(n.parent===null?body:els[n.parent]).append(e)}
 for(const e of els)if(e.tagName==='SELECT'){const o=e.children.find(c=>c instanceof El&&c.tagName==='OPTION');if(o&&!e.value)e.value=o.attrs.value}
 const doc={body,activeElement:null,getElementById:i=>body.all().find(e=>e.id===i)||null,querySelectorAll:s=>body.all().filter(e=>matches(e,s)),querySelector:s=>body.all().find(e=>matches(e,s))||null,createElement:t=>new El(t,{})};
-const responses=input.responses||{};
+const responses=input.responses||{};let statusCalls=0;
 async function fetchStub(url,opts){const path=url.replace('/api/','');const b=opts.body?JSON.parse(opts.body):null;calls.push({path,method:opts.method,body:b,auth:opts.headers.Authorization});
-  let r=path==='status'?[200,input.status]:responses[path]||[200,{ok:true}];return{ok:r[0]<400,status:r[0],json:async()=>r[1]}}
+  let r=path==='status'?[200,input.statuses[Math.min(statusCalls++,input.statuses.length-1)]]:responses[path]||[200,{ok:true}];return{ok:r[0]<400,status:r[0],json:async()=>r[1]}}
 const ctx={document:doc,fetch:fetchStub,location:{hash:'#token=T0K'},URLSearchParams,JSON,Object,Math,Error,String,Promise,
   localStorage:{getItem:k=>k in storage?storage[k]:null,setItem:(k,v)=>{storage[k]=String(v)}},
   setTimeout:()=>0,setInterval:()=>0,confirm:()=>true,console};
 vm.createContext(ctx);
 const flush=async()=>{for(let i=0;i<20;i++)await new Promise(r=>setImmediate(r))};
 (async()=>{let thrown=null;try{vm.runInContext(input.script,ctx)}catch(e){thrown=String(e)}await flush();
-  for(const step of input.steps||[]){const el=step.sel?doc.querySelector(step.sel):doc.getElementById(step.id);
-    if(step.set)el.value=step.set;if(step.click)el.click();if(step.key)el.dispatch('keydown',{key:step.key});if(step.toggle!==undefined)el.open=step.toggle;await flush()}
+  for(const step of input.steps||[]){const el=step.sel?doc.querySelector(step.sel):step.id?doc.getElementById(step.id):null;
+    if(step.set)el.value=step.set;if(step.click)el.click();if(step.key)el.dispatch('keydown',{key:step.key});if(step.toggle!==undefined)el.open=step.toggle;if(step.refresh)ctx.refresh();await flush()}
   const out={};for(const e of body.all()){const k=e.id||(e.attrs['data-action']&&'action:'+e.attrs['data-action'])||(e.attrs['data-online']&&'online:'+e.attrs['data-online']);
     if(k)out[k]={text:e.textContent,hidden:e.hidden,disabled:e.disabled,title:e.title,cls:e.className,open:e.open,value:e.value,attrs:e.attrs}}
   const rows=id=>{const t=doc.getElementById(id);return t?t.tBodies[0].children.map(tr=>tr.children.map(td=>({text:td.textContent,buttons:td.children.filter(c=>c instanceof El).map(b=>({text:b.textContent,disabled:b.disabled,title:b.title}))}))):[]};
@@ -220,8 +264,8 @@ class PageScript(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):cls.tmp.cleanup()
     def run_page(self,st,steps=(),responses=None,storage=None):
-        payload=json.dumps({'nodes':self.nodes,'script':self.script,'status':st,'steps':list(steps),'responses':responses or {},'storage':storage or {}})
-        p=subprocess.run(['nice','-n','19',shutil.which('node'),str(self.harness)],input=payload,capture_output=True,text=True,timeout=60)
+        payload=json.dumps({'nodes':self.nodes,'script':self.script,'statuses':st if isinstance(st,list) else [st],'steps':list(steps),'responses':responses or {},'storage':storage or {}})
+        p=subprocess.run([shutil.which('node'),str(self.harness)],input=payload,capture_output=True,text=True,timeout=60)
         self.assertEqual(p.returncode,0,p.stderr);r=json.loads(p.stdout)
         self.assertIsNone(r['thrown']);self.assertEqual(r['htmlWrites'],[]);return r
 
@@ -244,8 +288,8 @@ class PageScript(unittest.TestCase):
     def test_busy_disables_with_reason(self):
         r=self.run_page(status(busy=True,message='Downloading… 40%',progress=40));e=r['els']
         for k in ['action:update-play','action:play','online:host','online:join','online:leave']:
-            with self.subTest(k=k):self.assertTrue(e[k]['disabled']);self.assertIn('Update in progress',e[k]['title'])
-        self.assertIn('Update in progress',e['play-reason']['text']);self.assertEqual(e['message']['text'],'Downloading… 40%')
+            with self.subTest(k=k):self.assertTrue(e[k]['disabled']);self.assertIn('Please wait',e[k]['title'])
+        self.assertIn('Please wait',e['play-reason']['text']);self.assertEqual(e['message']['text'],'Downloading… 40%')
 
     def test_no_room_server_explains_and_opens_settings_without_game_folder(self):
         r=self.run_page(status(config={'room_service':'','game_dir':''}));e=r['els']
@@ -254,11 +298,12 @@ class PageScript(unittest.TestCase):
 
     def test_server_text_is_rendered_as_text(self):
         st=status(message=EVIL,online={'state':'hosting','code':'K7QM3X','message':EVIL},
-                  recent=[{'id':'room:K7QM3X','kind':'room','label':EVIL,'code':'K7QM3X','age':120,'expired':False},
-                          {'id':'direct:h:1','kind':'direct','label':'h:1','address':'h:1','age':7200,'expired':False}])
+                  recent=[{'id':'room:K7QM3X','kind':'room','label':'Room K7QM3X','code':'K7QM3X','age':120,'expired':False},
+                          {'id':'direct:h:1','kind':'direct','label':EVIL,'address':'h:1','age':7200,'expired':False},
+                          {'id':'room:OLD234','kind':'room','label':'Room OLD234','code':'OLD234','age':30000,'expired':True}])
         r=self.run_page(st);e=r['els']
         self.assertEqual(e['message']['text'],EVIL);self.assertEqual(e['online-status']['text'],'Room code K7QM3X · '+EVIL)
-        self.assertEqual(r['recent'][0][0]['text'],EVIL);self.assertEqual(r['recent'][0][1]['text'],'Joined 2 min ago · room codes last 6 hours')
+        self.assertEqual(r['recent'][0][0]['text'],'Room code K7QM3X');self.assertEqual(r['recent'][1][0]['text'],EVIL);self.assertTrue(r['recent'][2][2]['buttons'][0]['disabled']);self.assertIn('expired',r['recent'][2][2]['buttons'][0]['title']);self.assertEqual(r['recent'][0][1]['text'],'Joined 2 min ago · room codes last 6 hours')
         self.assertEqual(r['recent'][1][1]['text'],'Connection tested 2 hours ago');self.assertTrue(e['recent-empty']['hidden'])
 
     def test_join_error_shows_beside_room_code(self):
@@ -286,7 +331,27 @@ class PageScript(unittest.TestCase):
         r=self.run_page(status(),storage={'sst.open.direct-box':'1','sst.open.settings':'0'},steps=[{'id':'problem-box','toggle':True},{'id':'direct-box','toggle':False}])
         e=r['els'];self.assertTrue(e['problem-box']['open']);self.assertFalse(e['direct-box']['open']);self.assertFalse(e['settings']['open'])
         self.assertEqual(r['storage'],{'sst.open.direct-box':'0','sst.open.settings':'0','sst.open.problem-box':'1'})
+        # Only the player's own toggles are saved to the launcher, never the remembered state being applied.
+        self.assertEqual([c['body'] for c in r['calls'] if c['path']=='ui'],[{'section':'problem-box','open':True},{'section':'direct-box','open':False}])
         r=self.run_page(status(),storage={'sst.open.direct-box':'1'});self.assertTrue(r['els']['direct-box']['open'])
+
+    def test_launcher_saved_sections_win_over_browser_storage(self):
+        r=self.run_page(status(ui_open={'restore-box':True,'direct-box':False}),storage={'sst.open.direct-box':'1'})
+        e=r['els'];self.assertTrue(e['restore-box']['open']);self.assertFalse(e['direct-box']['open'])
+        self.assertNotIn('ui',[c['path'] for c in r['calls']])
+        # No game folder yet: settings opens, but that is not saved as the player's choice.
+        r=self.run_page(status(ui_open={'settings':False},config={'game_dir':''}));self.assertTrue(r['els']['settings']['open'])
+        self.assertNotIn('ui',[c['path'] for c in r['calls']])
+
+    def test_background_failure_shows_beside_the_button_that_started_it(self):
+        busy=status(busy=True,message='Rolling back…');failed=status(message='No previous version to go back to.',error='No previous version to go back to.')
+        r=self.run_page([status(),busy,failed,status(message='Ready.')],steps=[{'sel':'[data-action="rollback"]','click':True},{'refresh':True},{'refresh':True}])
+        e=r['els'];self.assertEqual(e['settings-error']['text'],'No previous version to go back to.');self.assertFalse(e['settings-error']['hidden'])
+        self.assertTrue(e['play-error']['hidden']);self.assertEqual(e['message']['cls'],'error')
+        r=self.run_page([status(),failed,status(message='Ready.')],steps=[{'sel':'[data-online="host"]','click':True},{'refresh':True},{'refresh':True}])
+        self.assertTrue(r['els']['online-error']['hidden'],'cleared once the error is gone')
+        # An error from before the page loaded stays only at the top.
+        r=self.run_page(failed);self.assertTrue(r['els']['settings-error']['hidden']);self.assertTrue(r['els']['play-error']['hidden'])
 
     def test_network_check_and_backups_render_as_text(self):
         responses={'network-check':[200,{'ok':False,'address':EVIL,'lines':['FAIL: '+EVIL],'hint':EVIL}],
