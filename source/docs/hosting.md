@@ -167,6 +167,57 @@ network. For example:
 `node server/relay.js --max-connections 64 --max-per-ip 8 7623`. The startup line prints the
 limits in force; `node server/relay.js --help` lists every option.
 
+### Keeping team progress across relay restarts
+
+By default the relay keeps each Team's shared progress (story flags, chest claims and pickup
+receipts) in memory only, so a crash, update or reboot loses a long campaign's shared progress and
+a late joiner can no longer catch up. Give it a directory to keep that progress on disk:
+
+```sh
+node server/relay.js --state-dir /var/lib/sst-relay 7623
+SST_RELAY_STATE_DIR=D:\sst-relay-state node server/relay.js
+```
+
+| Option | Environment variable | Default | Meaning |
+| --- | --- | --- | --- |
+| `--state-dir DIR` | `SST_RELAY_STATE_DIR` | off | directory for team files (created if missing) |
+| `--state-interval SEC` | `SST_RELAY_STATE_INTERVAL` | 5 | a changed team is written at most this often |
+| `--state-days N` | `SST_RELAY_STATE_DAYS` | 30 | a team file unused for N days is deleted (0: never) |
+| `--state-max-files N` | `SST_RELAY_STATE_MAX_FILES` | 10000 | at most N team files (0: no cap) |
+| `--state-max-mb N` | `SST_RELAY_STATE_MAX_MB` | 256 | at most N MiB of team files (0: no cap) |
+
+- **What is kept.** One JSON file per Room and Team holds the merged flags, chest claims, pickup
+  receipts and the pickup epoch counter. Poses, names, session tokens and addresses are never written.
+  The file name is a SHA-256 hash of the Room and Team, so a Room name never becomes a path. The file
+  also stores both names, and a file whose names do not match its hash is rejected.
+- **When it is written.** A changed Team is written at most once per interval. It is also written
+  at once when its last player leaves, and on Ctrl+C, `SIGTERM` or `SIGHUP`. A crash loses at most
+  the last interval. Each write goes to a temporary file, is flushed with fsync, then renamed over
+  the old file, so a crash mid-write leaves the previous file intact. Leftover temporary files are
+  removed at startup. A Team that only joined and looked around, with no flags, chests or receipts,
+  gets no file.
+- **When it is read.** A Team is read the first time one of its players joins and the relay holds
+  nothing for it in memory: after a restart, or after it dropped out of the 64 idle Teams kept in
+  memory. The file is validated strictly: exact fields and version, matching names, every flag and
+  chest checked as the wire handlers check it, receipts checked like live pickup claims, and a size
+  limit of 8 MiB (or the `--state-max-mb` cap if lower). A corrupt, truncated, oversized or foreign
+  file is ignored with a `state: ignored ...` log line, and the Team starts empty. The next save
+  replaces it.
+- **Same answers as without a restart.** Flags still OR-merge exactly as before, and a late
+  joiner's world replay is identical to one from a relay that never restarted. Pickup receipts are
+  written but not revived on load: the relay ends an area's receipts when the last teammate leaves
+  it, so a Team with nobody connected holds none on a relay that never restarted either. Only the
+  saved epoch counter continues, so new areas get the epochs they would have had. A crash inside
+  the write interval, or a Team with no file, restarts from the last saved counter.
+- **Failed writes.** A write that fails (a locked file, a full disk) is logged and retried after the
+  interval. A Team whose state is over the size limit is logged and not written.
+- **Housekeeping.** Expiry and the caps run at startup, hourly and after each write. They remove
+  the oldest files first and never touch a Team with a connected player. Files the relay did not
+  write (any name other than `<64 hex>.json`) are left alone.
+
+Back the directory up like any save data. Deleting a Team's file while the relay is stopped
+resets that Team's shared progress on the relay; each player's own save is not affected.
+
 
 The Multiplayer tab includes host/relay round trip, last-packet age and send-queue size for
 connection diagnosis. Paused map/inventory screens hold recovery until they close. If a recovery
