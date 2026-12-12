@@ -823,7 +823,7 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
         failure=SST_FAIL_REJECTED;sst_debug_log(SST_DBG_NET,"host rejected join");
         // A full session clears when a slot frees, including the host reaping a restarted
         // or crashed client's previous socket. Keep auto-reconnect retrying; other rejections
-        // (protocol, room, team, malformed traffic) stay final.
+        // (protocol, room, team, host removal or lock, malformed traffic) stay final.
         if (!strncmp(reason, "Session full", 12)) rejected_retry = true;
         else status = SST_FAILED;
         failure_serial++; netdiag_note_locked();
@@ -1423,6 +1423,11 @@ const char *sst_net_diag_hint(const SstNetDiag *d) {
     if (d->session_full)
         return d->auto_reconnect ? "The session already has 4 players, the most co-op supports. Retrying until a player leaves."
                                  : "The session already has 4 players, the most co-op supports. Join again after a player leaves.";
+    // Host controls (sst_host.h): final rejections that no build, Room or Team change fixes.
+    if (d->failure == SST_FAIL_REJECTED && !strncmp(d->last_error, "Removed by the host", 19))
+        return "The host removed you from the session. Not reconnecting automatically; ask the host before joining again.";
+    if (d->failure == SST_FAIL_REJECTED && !strncmp(d->last_error, "Session locked by the host", 26))
+        return "The host locked the session to new players. Ask the host to unlock it, then join again.";
     return sst_net_failure_hint(d->failure);
 }
 

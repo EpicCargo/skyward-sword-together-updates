@@ -53,6 +53,8 @@ typedef struct {
     uint64_t motion_spill_at, motion_spill_key, motion_spill_probe; // budget-starved MOTION sent to this peer over TCP
     bool motion_spill_probing;
     uint64_t pose_spill_at[CONNECTIONS]; // per sender slot: last budget-starved POSE sent over TCP
+    uint64_t joined_at, kick_at; // WELCOME time of this connection; when the host removed it
+    bool kicked;
 } Peer;
 typedef struct {
     uint8_t session[16];
@@ -71,12 +73,29 @@ typedef struct {
     uint16_t chests[SST_CHESTS];
     SstPickupHost pickups;
     SstPropArbiter props; // optional object arbitration; never persisted or flag-cached
+    // Host controls (worker-owned copies of the requests in `control`).
+    bool locked;
+    uint8_t admitted[CONNECTIONS][16]; // sessions joined when the lock was set, minus removed ones
+    unsigned admitted_n;
+    struct { uint8_t session[16]; uint64_t at; } removed[CONNECTIONS]; // refused for SST_HOST_KICK_HOLD_MS
+    unsigned next_removed;
 } Host;
 static Host *host;
 static pthread_t worker;
 static atomic_bool running;
 static uint16_t bound_port;
 static char bound_address[INET_ADDRSTRLEN];
+_Static_assert(SST_HOST_TEXT == SST_STR, "host roster strings match the wire limit");
+// UI-thread requests and the worker's published roster. The worker never holds this while
+// touching sockets; the UI never touches Host.
+static pthread_mutex_t control = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    bool locked;
+    struct { uint16_t id; char reason[SST_STR]; } kick[CONNECTIONS];
+    unsigned kicks;
+    SstHostPlayer roster[CONNECTIONS];
+    size_t roster_n;
+} ctl; // guarded by control
 #ifdef SST_HOST_TEST_HOOKS
 // Test-only seam: jump the ID counter to exercise wraparound without 65535 joins.
 static atomic_uint test_next_id;
@@ -413,6 +432,18 @@ static void hello(Host *h, Peer *p, const uint8_t *b, size_t n) {
         fail(p, "Room does not match the host");
         return;
     }
+    // Host controls come before the same-session replacement below, which drops the old socket.
+    uint64_t now = sst_now_ms();
+    for (int i = 0; i < CONNECTIONS; i++)
+        if (h->removed[i].at && now - h->removed[i].at < SST_HOST_KICK_HOLD_MS && !memcmp(h->removed[i].session, b + off, 16)) {
+            fail(p, SST_HOST_KICK_TEXT);
+            return;
+        }
+    if (h->locked) {
+        bool admitted = false;
+        for (unsigned i = 0; i < h->admitted_n && !admitted; i++) admitted = !memcmp(h->admitted[i], b + off, 16);
+        if (!admitted) { fail(p, SST_HOST_LOCKED_TEXT); return; }
+    }
     memcpy(p->session, b + off, 16);
     int count = 0;
     for (int i = 0; i < CONNECTIONS; i++) {
@@ -460,6 +491,7 @@ static void hello(Host *h, Peer *p, const uint8_t *b, size_t n) {
         identity->id = p->id;
     }
     Packet w = {0};
+    p->joined_at = now;
     sst_debug_log(SST_DBG_HOST,"welcomed player %u (%d already joined)",p->id,count);
     u16(&w, p->id);
     u8(&w, count);
@@ -770,6 +802,55 @@ static void catchup(Host *h, Peer *p) {
         }
     }
 }
+// Applies UI requests at the top of each poll: lock state first, then removals.
+static void apply_controls(Host *h) {
+    struct { uint16_t id; char reason[SST_STR]; } kick[CONNECTIONS];
+    pthread_mutex_lock(&control);
+    bool locked = ctl.locked; unsigned kicks = ctl.kicks;
+    memcpy(kick, ctl.kick, sizeof kick); ctl.kicks = 0;
+    pthread_mutex_unlock(&control);
+    if (locked != h->locked) {
+        h->locked = locked; h->admitted_n = 0;
+        for (int i = 0; locked && i < CONNECTIONS; i++) {
+            Peer *p = &h->peer[i];
+            if (p->id && p->fd != SST_INVALID_SOCKET && !p->closing) memcpy(h->admitted[h->admitted_n++], p->session, 16);
+        }
+        sst_debug_log(SST_DBG_HOST,"host %s new joins (%u admitted)",locked?"locked":"unlocked",h->admitted_n);
+    }
+    uint64_t now = sst_now_ms();
+    for (unsigned k = 0; k < kicks; k++) {
+        Peer *p = peer_by_id(h, kick[k].id);
+        if (!p) continue;
+        char why[2 * SST_STR];
+        if (kick[k].reason[0]) snprintf(why, sizeof why, "%s: %s", SST_HOST_KICK_TEXT, kick[k].reason);
+        else snprintf(why, sizeof why, "%s", SST_HOST_KICK_TEXT);
+        sst_debug_log(SST_DBG_HOST,"host removed player %u",p->id);
+        fail(p, why); // str() keeps the prefix whole: the reason is cut first
+        p->kicked = true; p->kick_at = now;
+        memcpy(h->removed[h->next_removed].session, p->session, 16);
+        h->removed[h->next_removed].at = now ? now : 1;
+        h->next_removed = (h->next_removed + 1) % CONNECTIONS;
+        for (unsigned i = 0; i < h->admitted_n; i++)
+            if (!memcmp(h->admitted[i], p->session, 16)) { memcpy(h->admitted[i], h->admitted[--h->admitted_n], 16); break; }
+    }
+}
+static void publish_roster(Host *h) {
+    SstHostPlayer roster[CONNECTIONS]; size_t n = 0;
+    for (int i = 0; i < CONNECTIONS; i++) {
+        const Peer *p = &h->peer[i];
+        if (!p->id || p->fd == SST_INVALID_SOCKET || p->closing) continue;
+        SstHostPlayer *r = &roster[n++];
+        memset(r, 0, sizeof *r);
+        r->id = p->id; r->room = p->scene.room; r->layer = p->scene.layer;
+        r->connected_ms = p->joined_at; // converted to an age by sst_host_players
+        snprintf(r->name, sizeof r->name, "%s", p->name);
+        snprintf(r->team, sizeof r->team, "%s", p->team);
+        snprintf(r->stage, sizeof r->stage, "%s", p->scene.stage);
+    }
+    pthread_mutex_lock(&control);
+    memcpy(ctl.roster, roster, n * sizeof *roster); ctl.roster_n = n;
+    pthread_mutex_unlock(&control);
+}
 static void *serve(void *arg) {
     Host *h = arg;
     while (atomic_load(&running)) {
@@ -777,6 +858,7 @@ static void *serve(void *arg) {
         uint32_t jump = atomic_exchange(&test_next_id, 0);
         if (jump) h->next_id = (uint16_t)jump;
 #endif
+        apply_controls(h);
         SstPoll f[CONNECTIONS + 2] = {{h->listener, POLLIN, 0}};
         f[CONNECTIONS+1]=(SstPoll){h->udp,POLLIN,0};
         for (int i = 0; i < CONNECTIONS; i++) {
@@ -832,7 +914,10 @@ static void *serve(void *arg) {
                     memmove(p->rx, p->rx + 4 + len, p->rx_n);
                 }
             }
+            // A removed peer that does not drain its queue is dropped after 2 s, not 30 s; if its
+            // ERROR never left, its session is refused with the same final text on rejoin.
             if (p->fd != SST_INVALID_SOCKET && ((ev & (POLLERR | POLLHUP | POLLNVAL)) || (p->closing && !p->tx_n) ||
+                               (p->kicked && sst_now_ms() - p->kick_at > 2000) ||
                                sst_now_ms() - p->last_rx > (p->id ? 30000 : 5000)))
                 drop(h, p);
         }
@@ -858,6 +943,7 @@ static void *serve(void *arg) {
                 if (getpeername(fd,(void *)&p->tcp_address,&len)) p->tcp_address.sin_addr.s_addr=0;
             }
         }
+        publish_roster(h);
     }
     for (int i = 0; i < CONNECTIONS; i++)
         if (h->peer[i].fd != SST_INVALID_SOCKET)
@@ -915,6 +1001,9 @@ bool sst_host_start(uint16_t port, const char *room, char *why, size_t cap) {
         h->peer[i].fd = SST_INVALID_SOCKET;
     sst_utf8_copy(h->room, sizeof h->room, room ? room : ""); // same cut as the client's Room
     h->next_id = 1;
+    pthread_mutex_lock(&control);
+    memset(&ctl, 0, sizeof ctl); // a new session starts unlocked with no pending removals
+    pthread_mutex_unlock(&control);
     atomic_store(&running, true);
     int err = pthread_create(&worker, NULL, serve, h);
     if (err) {
@@ -957,6 +1046,9 @@ void sst_host_stop(void) {
     if (host->udp!=SST_INVALID_SOCKET) sst_socket_close(host->udp);
     free(host);
     host = NULL;
+    pthread_mutex_lock(&control);
+    memset(&ctl, 0, sizeof ctl);
+    pthread_mutex_unlock(&control);
     bound_port = 0;
     bound_address[0]=0;sst_debug_log(SST_DBG_HOST,"hosting stopped");
 }
@@ -964,3 +1056,36 @@ uint16_t sst_host_port(void) {
     return bound_port;
 }
 const char *sst_host_address(void) {return bound_address;}
+
+size_t sst_host_players(SstHostPlayer *out, size_t max) {
+    uint64_t now = sst_now_ms(); size_t n = 0;
+    pthread_mutex_lock(&control);
+    for (; out && n < max && n < ctl.roster_n; n++) {
+        out[n] = ctl.roster[n];
+        out[n].connected_ms = now >= ctl.roster[n].connected_ms ? now - ctl.roster[n].connected_ms : 0;
+    }
+    pthread_mutex_unlock(&control);
+    return n;
+}
+bool sst_host_kick(uint16_t id, const char *reason) {
+    bool ok = false;
+    pthread_mutex_lock(&control);
+    for (size_t i = 0; id && i < ctl.roster_n && !ok; i++) ok = ctl.roster[i].id == id;
+    if (ok && ctl.kicks < CONNECTIONS) {
+        ctl.kick[ctl.kicks].id = id;
+        snprintf(ctl.kick[ctl.kicks].reason, sizeof ctl.kick[0].reason, "%s", reason ? reason : "");
+        ctl.kicks++;
+        // Hide the player at once; the worker republishes within one poll.
+        for (size_t i = 0; i < ctl.roster_n; i++)
+            if (ctl.roster[i].id == id) { ctl.roster[i] = ctl.roster[--ctl.roster_n]; break; }
+    } else ok = false;
+    pthread_mutex_unlock(&control);
+    return ok;
+}
+void sst_host_lock(bool locked) {
+    pthread_mutex_lock(&control); ctl.locked = locked; pthread_mutex_unlock(&control);
+}
+bool sst_host_locked(void) {
+    pthread_mutex_lock(&control); bool locked = ctl.locked; pthread_mutex_unlock(&control);
+    return locked;
+}
