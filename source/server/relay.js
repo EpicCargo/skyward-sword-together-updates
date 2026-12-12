@@ -938,32 +938,41 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true, idleTimeoutMs
     const w = p.replay || (p.replay = { chests: null, snapshot: false, flags: null, cookie: null, doneLeft: 0 });
     // The key order is cached per team until a new key arrives: a flood of requests must not sort a
     // large cache once per request (it blocked the relay for seconds). pump() skips deleted keys.
+    syncReplay(p, w);
     w.chests = extendPass(w.chests, sortedKeys(chestCache(p)));
-    const before = w.flags;
     w.flags = extendPass(w.flags, sortedKeys(teamCache(p)));
     p.flagDefer = null; // a full flag turn sends every held-back key, merged
-    const f = w.flags, n = f.keys.length;
-    if (body.length === 4) {
-      w.cookie = Buffer.from(body); w.doneLeft = f.left; w.doneKey = n ? f.keys[f.at % n] : 0; w.doneMoved = false;
-    } else if (w.cookie && before && f.keys !== before.keys) {
-      // Keys learned (or quest flags cleared) since the token's turn began: recount what is left of
-      // it in the new array, up to the key it started at, so the marker is neither early nor lost.
-      const end = n ? lowerBound(f.keys, w.doneKey) % n : 0, d = n ? (end - f.at % n + n) % n : 0;
-      w.doneLeft = d || w.doneMoved ? d : n;
-    }
+    if (body.length === 4) { w.cookie = Buffer.from(body); w.doneLeft = w.flags.left; w.doneEnd = w.flags.cur; w.doneMoved = false; }
     w.snapshot = true;
     pump(p);
   }
-  // A pass is a sorted key array, a position (taken modulo its length) and the keys still owed.
-  // Extending an idle pass starts at the lowest key; a running one continues from the key it would
-  // send next, in the current array, which also holds the keys learned since it began.
+  // A pass is a sorted key array, a position in it (taken modulo its length), the keys still owed,
+  // and in key space the cursor (`cur`, past the last key sent) and where the turn ends (`end`).
+  // Extending an idle pass starts at the lowest key; a running one continues from its cursor for
+  // one full turn, like sst_host.c's slot cursor.
   function extendPass(pass, keys) {
-    let at = 0;
-    if (pass && pass.left) {
-      const next = pass.keys[pass.at % pass.keys.length];
-      at = keys === pass.keys ? pass.at % keys.length : lowerBound(keys, next);
-    }
-    return { keys, at, left: keys.length };
+    const cur = pass && pass.left ? pass.cur : 0;
+    return { keys, at: pass && pass.left ? pass.at % keys.length : 0, left: keys.length, cur, end: cur };
+  }
+  // sst_host.c walks the live cache, so a key learned (or cleared) after a pass began is sent (or
+  // skipped) when it lies ahead of the cursor within the turn. Moves a pass to the current key array
+  // with the same cursor and end, so it does too, and recounts what is left of the token's own turn.
+  function syncReplay(p, w) {
+    if (w.chests) w.chests = remapPass(w.chests, sortedKeys(chestCache(p)));
+    if (!w.flags) return;
+    const keys = sortedKeys(teamCache(p));
+    if (w.flags.keys === keys) return;
+    w.flags = remapPass(w.flags, keys);
+    if (w.cookie) w.doneLeft = span(keys, w.flags.cur, w.doneEnd, !w.doneMoved);
+  }
+  function remapPass(pass, keys) {
+    if (pass.keys === keys) return pass;
+    return { keys, at: lowerBound(keys, pass.cur), left: pass.left ? span(keys, pass.cur, pass.end, true) : 0, cur: pass.cur, end: pass.end };
+  }
+  // The keys in the circular key range [from, to); from === to is every key for a full turn, none otherwise.
+  function span(keys, from, to, full) {
+    const a = lowerBound(keys, from), b = lowerBound(keys, to);
+    return from < to ? b - a : from > to ? keys.length - a + b : full ? keys.length : 0;
   }
   function lowerBound(keys, key) {
     let at = 0, hi = keys.length;
@@ -972,12 +981,26 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true, idleTimeoutMs
   }
   function passNext(pass) {
     const key = pass.keys[pass.at++ % pass.keys.length];
-    pass.left--;
+    pass.left--; pass.cur = key + 1;
     return key;
   }
+  // A running pass moves to the current key array on every pump (syncReplay), so a key learned
+  // into a sorted cache is merged into a new array instead of re-sorting the whole cache: a
+  // shuffled 1M-key sort took about 250 ms, once per drain while a teammate kept learning flags.
   function sortedKeys(cache) {
-    if (!cache.sorted || cache.sorted.length !== cache.size) cache.sorted = [...cache.keys()].sort((a, b) => a - b);
+    const s = cache.sorted, add = cache.added;
+    cache.added = null;
+    if (s && add && s.length + add.length === cache.size) {
+      add.sort((a, b) => a - b);
+      const out = new Array(cache.size);
+      for (let i = 0, j = 0, o = 0; o < out.length; o++) out[o] = j >= add.length || (i < s.length && s[i] < add[j]) ? s[i++] : add[j++];
+      cache.sorted = out;
+    } else if (!s || s.length !== cache.size) cache.sorted = [...cache.keys()].sort((a, b) => a - b);
     return cache.sorted;
+  }
+  function cacheAdd(cache, key, value) {
+    if (cache.sorted && !cache.has(key)) (cache.added || (cache.added = [])).push(key);
+    cache.set(key, value);
   }
   // sst_host.c forward(): a live FLAG forward to a teammate whose queue is at least half full (or
   // who is still owed earlier ones) is deferred as a key range; pump() later sends every cached key
@@ -1009,6 +1032,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true, idleTimeoutMs
   }
   function pumpReplay(p) {
     const w = p.replay, s = p.sock;
+    syncReplay(p, w);
     const room = () => s.writableLength < TX_MAX / 2 && !s.writableEnded;
     const sys = { id: 0 };
     while (w.chests.left && room()) {
@@ -1423,7 +1447,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true, idleTimeoutMs
         // OR-merge into the team cache; rebroadcast the merged byte only when it gained bits.
         const prev = cache.get(key) ?? 0, merged = prev | value;
         if (merged === prev) break;
-        cache.set(key, merged);
+        cacheAdd(cache, key, merged);
         markDirty(p.room, p.team);
         const out = forwarded(T.FLAG, p, Buffer.from([kind, body[1], body[2], merged]));
         for (const o of others(p)) if (o.team === p.team) forwardFlag(o, key, out); // paced, see forwardFlag
@@ -1443,7 +1467,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true, idleTimeoutMs
         // Uncatalogued items are advisory (receivers grant their own native item), so the first claim
         // cannot poison the reward. A claim never retires or suppresses scene switches.
         if (!cache.has(index)) {
-          cache.set(index, item);
+          cacheAdd(cache, index, item);
           markDirty(p.room, p.team);
           // sst_chest_quest_flag depends on the location only, not on the item.
           if (index >= 4160 && questFlags.has(index - 4160) && teamCache(p).delete(index - 4160)) teamCache(p).sorted = null;

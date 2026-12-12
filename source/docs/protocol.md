@@ -749,6 +749,8 @@ again once progress resumes): a request in the middle of a pass extends the ches
 one full turn from their cursors, wrapping round, rather than restarting them. Only the latest
 token is acknowledged, after its own full flag turn; later untagged requests never hold it back,
 though each re-owes one chest turn (at most about 59 KB) before the flags continue.
+A chest or flag learned while a pass runs is replayed by it when it lies ahead of the cursor
+within the turn (before that turn's WORLD_DONE); one behind the cursor went out live.
 Live FLAG forwards are paced too: to a peer whose queue is at least half full, or that is still
 owed earlier held-back ones, a forward is not queued but its key widens that peer's held-back key
 range. Once no flag turn is running, every cached key in the range is sent by key as sender 0 with

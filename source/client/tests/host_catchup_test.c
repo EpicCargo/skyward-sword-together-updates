@@ -151,6 +151,78 @@ static void mid_pass_request(bool tagged, bool in_flags) {
     free(s.flag_seen); free(h);
 }
 
+// A chest or flag learned while a pass runs (no new request) is replayed by that pass when it lies
+// ahead of the cursor, before the turn's WORLD_DONE, and not when it lies behind it (it went out
+// live). Twin of relay_parity_test.js relayPassLearns, which holds the relay to the same rule.
+static void pass_learns(bool in_flags) {
+    Host *h = calloc(1, sizeof *h); assert(h); setup(h);
+    for (unsigned k = 0; k < sizeof h->flags; k += 97) h->flags[k] = (uint8_t)(k % 255 + 1);
+    for (unsigned i = 0; i < SST_CHESTS; i += 2) h->chests[i] = 2;
+    Peer *joiner = &h->peer[0];
+    Seen s = {.flag_seen = calloc(sizeof h->flags, 1)}; assert(s.flag_seen);
+    fill_queue(joiner, in_flags ? 11 * (SST_CHESTS / 2) + 400 * 12 : 11 * 100);
+    world_request(h, joiner, 1);
+    read_some(joiner, SIZE_MAX, &s);
+    assert(!s.done && (in_flags ? s.flags > 0 && joiner->flag_left : s.chests > 1 && joiner->chest_left && !s.flags));
+    unsigned last = 0;
+    if (in_flags) { for (unsigned k = 0; k < sizeof h->flags; k++) if (s.flag_seen[k]) last = k; }
+    else for (unsigned i = 0; i < SST_CHESTS; i++) if (s.chest_seen[i]) last = i;
+    unsigned ahead[2] = {last + 1, in_flags ? (unsigned)sizeof h->flags - 3 : SST_CHESTS - 1}, behind = in_flags ? 5 : 1;
+    for (unsigned j = 0; j < 3; j++) {
+        unsigned k = j < 2 ? ahead[j] : behind;
+        if (in_flags) h->flags[k] = (uint8_t)(k % 255 + 1); else h->chests[k] = 3;
+    }
+    unsigned far = (unsigned)sizeof h->flags - 3;
+    if (!in_flags) h->flags[far] = (uint8_t)(far % 255 + 1);
+    unsigned before_done = 0;
+    for (unsigned rounds = 0; rounds < 100000 && (joiner->chest_left || joiner->flag_left || joiner->tx_n); rounds++) {
+        catchup(h, joiner);
+        read_some(joiner, 4096, &s);
+        if (s.done && !before_done) before_done = 1 + (in_flags ? s.flag_seen[ahead[0]] && s.flag_seen[ahead[1]] : s.flag_seen[far]);
+    }
+    assert(s.done == 1 && s.done_cookie == 1 && before_done == 2 && !s.flag_repeats && !s.chest_repeats);
+    if (in_flags) assert(s.flag_seen[ahead[0]] && s.flag_seen[ahead[1]] && !s.flag_seen[behind]);
+    else assert(s.chest_seen[ahead[0]] == 1 && s.chest_seen[ahead[1]] == 1 && !s.chest_seen[behind] && s.flag_seen[far]);
+    free(s.flag_seen); free(h);
+}
+
+// The same in an extended turn: tagged request 2 lands mid-flags (cursor c0); after the turn wraps,
+// a key is learned at the cursor, one at c0 + 1 (past the turn's end) and one ahead is cleared.
+// Twin of relay_parity_test.js relayPassLearnsWrapped.
+static void pass_learns_wrapped(void) {
+    Host *h = calloc(1, sizeof *h); assert(h); setup(h);
+    unsigned flag_n = 0;
+    for (unsigned k = 0; k < sizeof h->flags; k += 97) { h->flags[k] = (uint8_t)(k % 255 + 1); flag_n++; }
+    for (unsigned i = 0; i < SST_CHESTS; i++) h->chests[i] = 2;
+    Peer *joiner = &h->peer[0];
+    Seen s = {.flag_seen = calloc(sizeof h->flags, 1)}; assert(s.flag_seen);
+    world_request(h, joiner, 1);
+    for (unsigned rounds = 0; rounds < 100000 && !(s.flags && joiner->flag_at > 97 * 5000); rounds++) {
+        read_some(joiner, 2048, &s); catchup(h, joiner);
+    }
+    read_some(joiner, SIZE_MAX, &s); // the game discards everything queued so far
+    unsigned c0 = joiner->flag_at;
+    assert(joiner->flag_left && c0 < 15 * 65536 && !s.done);
+    reset_seen(&s);
+    world_request(h, joiner, 2);
+    for (unsigned rounds = 0; rounds < 100000 && !(joiner->flag_left && joiner->flag_at < 97 * 2000 && s.flags); rounds++) {
+        read_some(joiner, 2048, &s); catchup(h, joiner);
+    }
+    unsigned cur = joiner->flag_at, learned = cur, past_end = c0 + 1, cleared = (cur + 97) / 97 * 97;
+    assert(cur > 0 && cur + 2 * 97 < c0 && !s.done && !h->flags[learned] && !h->flags[past_end] && h->flags[cleared]);
+    h->flags[learned] = (uint8_t)(learned % 255 + 1); h->flags[past_end] = (uint8_t)(past_end % 255 + 1); h->flags[cleared] = 0;
+    unsigned before_done = 0;
+    for (unsigned rounds = 0; rounds < 100000 && (joiner->chest_left || joiner->flag_left || joiner->tx_n); rounds++) {
+        read_some(joiner, 4096, &s); catchup(h, joiner);
+        if (s.done && !before_done) before_done = s.flags + 1;
+    }
+    read_some(joiner, SIZE_MAX, &s);
+    assert(s.done == 1 && s.done_cookie == 2 && !s.flag_repeats);
+    assert(s.flag_seen[learned] && !s.flag_seen[past_end] && !s.flag_seen[cleared]);
+    assert(s.flags == flag_n && before_done == flag_n + 1); // every flag of the turn: +learned, -cleared
+    free(s.flag_seen); free(h);
+}
+
 static unsigned tcp_poses(Peer *to, uint16_t from) {
     unsigned n = 0;
     for (size_t off = 0; off + 5 <= to->tx_n; off += 4 + rd32(to->tx + off))
@@ -229,6 +301,8 @@ static void paced_flag_forwards(void) {
 int main(void) {
     maximal_catchup();
     for (unsigned m = 0; m < 4; m++) mid_pass_request(m & 1, m & 2);
+    for (unsigned m = 0; m < 2; m++) pass_learns(m);
+    pass_learns_wrapped();
     pose_spill_rate();
     paced_flag_forwards();
     puts("host catch-up PASS: a maximal world replay with a mid-replay request stays within the send queue and loses nothing; a request mid-pass gets every chest and flag once; starved POSE spills are rate limited per sender");
