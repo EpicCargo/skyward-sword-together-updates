@@ -99,6 +99,9 @@ session alive.
 Both movement directions use small token buckets: initially about 6 kB/s per peer, up to 24 kB/s,
 with a quarter-second burst. Missing probe replies halve the client's budget (floor 1.5 kB/s);
 successful probes grow it by 500 B/s. The host adapts its recipient budget from reliable feedback.
+A host recipient bucket carries every UDP sender in the recipient's area (its share), so it refills
+at the learned rate times the share and caps credit at a quarter-second of that; feedback clamps
+credit to the same shared cap, so a READY reply never trims the bucket to one sender's burst.
 The client retains at most one pose and 256 enemy samples, coalesces by actor and gives the pose
 priority, limits poses to 10 Hz at the lowest budgets and rotates the enemy send order so later
 actors are not starved. Fresh unsent updates remain in the fixed queue until budget is available; each actor retains only its latest sample, and samples expire after 500 ms without observation. Age comparison tolerates a producer timestamp just newer than the network poll and 32-bit clock wrap. The cursor advances after successful sends, independently of producer timing and empty network polls. Excess distinct actors beyond the bridge limit drop instead of accumulating or spilling into TCP. While UDP stays active but the budget cannot fit MOTION above the pose reserve (always the case at the 1.5 kB/s floor), the client and the host (per recipient) send at most one MOTION per 100 ms over TCP, rotating through actors, so the elected owner keeps its incumbency and followers keep receiving corrections. A budget-starved POSE likewise spills to TCP at most once per 100 ms: per sender on the client, and per sender and recipient on the host (the reliable 10 Hz TCP pose copy is not a spill). The host processes

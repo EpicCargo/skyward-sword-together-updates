@@ -512,7 +512,7 @@ static void receive_frame(Host *h, Peer *p, unsigned type, const uint8_t *b, siz
             uint32_t probe=rd32(b);
             p->udp_ready=probe && (int32_t)(p->udp_probe-probe)>=0 && p->udp_probe-probe<4 &&
                 sst_now_ms()-p->udp_at<SST_UDP_TIMEOUT;
-            sst_udp_feedback(&p->udp_budget,p->udp_ready);
+            sst_udp_feedback_share(&p->udp_budget,p->udp_ready,udp_share(h,p));
         }
         break;
     case SST_UDP_SCENE:
