@@ -111,6 +111,7 @@ typedef struct {
     bool sync_props;
     bool sync_pickups;
     bool show_notices; // on-screen co-op link/teammate notices (SST_NO_NOTICES=1 also hides them)
+    bool hide_peers_in_events; // opt-in, default off: hide teammates during my cutscenes and dialogue
 } SstSettings;
 
 extern SstSettings g_sst;
@@ -136,6 +137,9 @@ void sst_frame(uint64_t frame);
 
 // settings.c integration: keys start with "sst_".
 bool sst_settings_load(const char *key, const char *val);
+// Opt-in teammate hiding during the local player's scripted events: the saved setting or
+// SST_HIDE_PEERS_IN_EVENTS=1 (any value other than empty or "0"). Default off.
+bool sst_game_hide_peers_in_events(void);
 void sst_settings_save(FILE *f);
 
 #ifdef __cplusplus

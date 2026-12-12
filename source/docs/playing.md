@@ -218,6 +218,32 @@ engine-patches/0091-In-game-co-op-notices-link-lost-reconnecting-restore.patch);
 docs/hosting.md failure table (Room/Team and protocol mismatch are final); COOP-REMAINING.md priority 6
 ("not yet seen live"). -->
 
+## Hiding teammates during your cutscenes
+
+By default teammates stay visible during your cutscenes and NPC dialogue. To hide them, tick
+**Hide teammates during my cutscenes** in **ESC -> Multiplayer**, or start the game with
+`SST_HIDE_PEERS_IN_EVENTS=1`. Either one turns it on.
+
+- It only changes your screen. Teammates still see you, and nothing else about the session changes.
+- Teammates disappear at once when your cutscene or dialogue starts and come back on the first frame
+  after it ends. There is no fade.
+- It also hides them during NPC dialogue. The game does not yet tell us which events are cutscenes
+  and which are dialogue, so there is no cutscene-only choice yet.
+- The map, inventory and Silent Realm trials do not hide teammates.
+- If the game stops reporting the event, for example during a loading screen or a disconnect,
+  teammates come back within half a second. A teammate can never stay hidden after the event.
+- A pot a hidden teammate is carrying goes back to where it last rested until they reappear.
+
+Not yet tried in a live session.
+
+<!-- Sources: client/src/sst_remote.h (sst_remote_set_event_hide, SST_REMOTE_EVENT_HIDE_MS 500, filter
+in sst_remote_network_sample); client/src/sst_game.c (sst_game_hide_peers_in_events,
+sst_hide_peers_in_events setting); engine-patches/0114 (engine/runtime/hle/sst_world.c reports
+event && !trial each tick (fail-open read) and false on offline/loading ticks; SST_TRACE "[sst-event]" words; carried pot of an undrawn carrier parks at its rest pose in
+engine/runtime/hle/sst_prop_bridge.h prop_display_pose caller for a
+future cutscene/dialogue split; engine/runtime/ui/multiplayer_tab.mm checkbox);
+client/tests/remote_frame_test.c event_hide, client/tests/unit.c test_settings. -->
+
 ## Save safety
 
 - **Automatic backup.** Before the first shared progress is written into your save in a game

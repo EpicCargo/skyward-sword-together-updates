@@ -282,12 +282,68 @@ static void long_local_stall_resumes_fresh(void) {
     }
     assert(last>=b-1);
 }
+// Opt-in event hiding, before any frame lifecycle: labels-only legacy sampling keeps the
+// display snapshot (guest-thread consumers) warm while the renderer gets no peers.
+static void legacy_event_hide(void) {
+    start();SstRemote out[SST_MAX_PLAYERS];SstPose pose;
+    now_ms+=34;observation(10);assert(sst_remote_network_sample(&scene,out,SST_MAX_PLAYERS)==1);
+    sst_remote_set_event_hide(true);
+    now_ms+=34;observation(20);
+    assert(sst_remote_network_sample(&scene,out,SST_MAX_PLAYERS)==0);
+    assert(sst_remote_displayed(&scene,2,player.presence_generation,&pose));
+    sst_remote_set_event_hide(false);
+    now_ms+=34;observation(30);assert(sst_remote_network_sample(&scene,out,SST_MAX_PLAYERS)==1);
+}
+// Frame lifecycle: snap-hide during the local event, back on the first frame after it ends, and a
+// stale report (no tick after a scene load, crash of the hook, disconnect) never keeps peers hidden.
+static void event_hide(void) {
+    start();uint64_t frame=900;SstRemote out[SST_MAX_PLAYERS];SstPose pose;
+    for(int i=0;i<10;i++){now_ms+=34;observation((float)i*5);sst_remote_frame(&scene,frame++);}
+    assert(!sst_remote_event_hidden());
+    float before=one().pose.pos[0];
+    // Event begins: the game tick reports hide every tick while it lasts.
+    sst_remote_set_event_hide(true);assert(sst_remote_event_hidden());
+    for(int i=10;i<40;i++) {
+        now_ms+=34;observation((float)i*5);sst_remote_set_event_hide(true);sst_remote_frame(&scene,frame++);
+        assert(sst_remote_network_sample(&scene,out,SST_MAX_PLAYERS)==0);
+        // Guest-thread snapshot keeps running (prop/pickup logic does not see a departure).
+        assert(sst_remote_displayed(&scene,2,player.presence_generation,&pose));
+    }
+    // Event ends: visible on the very next sample, already interpolated forward (no stale pop).
+    sst_remote_set_event_hide(false);
+    SstRemote back=one();assert(back.pose.pos[0]>before+100);
+    // Stale report: the tick stopped updating mid-event (loading screen); shown again after the TTL.
+    sst_remote_set_event_hide(true);
+    now_ms+=SST_REMOTE_EVENT_HIDE_MS;observation(300);sst_remote_frame(&scene,frame++);
+    assert(sst_remote_network_sample(&scene,out,SST_MAX_PLAYERS)==0);
+    now_ms+=1;observation(305);sst_remote_frame(&scene,frame++);
+    assert(!sst_remote_event_hidden() && sst_remote_network_sample(&scene,out,SST_MAX_PLAYERS)==1);
+    // A backwards clock never counts as a fresh hide.
+    sst_remote_set_event_hide(true);now_ms-=10;assert(!sst_remote_event_hidden());now_ms+=10;
+    // Scene change mid-event, then the event ends in the new room: peers there show at once.
+    SstScene next=scene;next.room++;
+    sst_remote_set_event_hide(true);player.scene=next;now_ms+=34;observation(400);
+    sst_remote_frame(&next,frame++);assert(sst_remote_network_sample(&next,out,SST_MAX_PLAYERS)==0);
+    sst_remote_set_event_hide(false);now_ms+=34;observation(410);sst_remote_frame(&next,frame++);
+    assert(sst_remote_network_sample(&next,out,SST_MAX_PLAYERS)==1);
+    player.scene=scene;
+    // Disconnect mid-event, reconnect after it: nothing hidden or resurrected from the old link.
+    sst_remote_set_event_hide(true);status=SST_OFFLINE;sst_remote_frame(&scene,frame++);
+    assert(sst_remote_network_sample(&scene,out,SST_MAX_PLAYERS)==0);
+    status=SST_ONLINE;generation++;sst_remote_set_event_hide(false);
+    now_ms+=34;observation(500);sst_remote_frame(&scene,frame++);
+    assert(one().pose.pos[0]==500);
+    sst_remote_reset();
+}
 int main(void) {
-    legacy_capture_free_interval();frame_driven_carrier();identities_and_resets();
+    legacy_capture_free_interval();legacy_event_hide();sst_remote_set_event_hide(false);
+    frame_driven_carrier();identities_and_resets();
     actual_carry_receipts();
     latest_source_revokes_delayed_carry();
     void_out_revokes_carry_and_snaps();
     long_local_stall_resumes_fresh();
+    event_hide();
+    puts("remote frame: opt-in event hide snaps out, restores on event end, TTL, scene change and reconnect PASS");
     puts("remote frame: carrier stays interpolated without labels/body; frame reuse, TTL, source expiry and identities PASS");
     return 0;
 }

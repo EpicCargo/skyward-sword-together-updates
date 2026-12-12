@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <pthread.h>
+#include <stdatomic.h>
 typedef struct {
     uint16_t id;
     uint32_t presence_generation;
@@ -173,8 +174,24 @@ void sst_remote_frame(const SstScene *local, uint64_t frame) {
     frame_at=sst_now_ms(); frame_ready=true;
 }
 
+static atomic_bool event_hide;
+static _Atomic uint64_t event_hide_at;
+void sst_remote_set_event_hide(bool hide) {
+    atomic_store(&event_hide_at, sst_now_ms()); atomic_store(&event_hide, hide);
+}
+bool sst_remote_event_hidden(void) {
+    if (!atomic_load(&event_hide)) return false;
+    uint64_t at = atomic_load(&event_hide_at), now = sst_now_ms();
+    return now >= at && now - at <= SST_REMOTE_EVENT_HIDE_MS;
+}
+
 int sst_remote_network_sample(const SstScene *local, SstRemote *out, int cap) {
     if (!out || cap <= 0) return 0;
+    // After sampling (legacy) / from the frame snapshot, so interpolation stays warm while hidden.
+    if (sst_remote_event_hidden()) {
+        if (!frame_mode) network_sample(local, out, cap);
+        return 0;
+    }
     if (cap > SST_MAX_PLAYERS) cap=SST_MAX_PLAYERS;
     if (!frame_mode) return network_sample(local,out,cap);
     uint64_t now=sst_now_ms(); uint32_t gen=sst_net_generation();

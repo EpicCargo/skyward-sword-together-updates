@@ -42,6 +42,16 @@ void sst_remote_carry_drawn(const SstScene *scene, const SstRemote *source,
                            const SstPose *rendered);
 bool sst_remote_carry_displayed(const SstScene *scene, uint16_t id, uint32_t presence,
                               SstPose *out);
+// Opt-in "hide teammates during my cutscenes" (SST_HIDE_PEERS_IN_EVENTS / Multiplayer tab).
+// The game tick reports hide = opt-in && local scripted event (cutscene or NPC dialogue; not the
+// map/inventory pause or a trial stage), and false on every tick it cannot read Link. While set
+// and fresh, sst_remote_network_sample returns no peers (bodies and labels snap out); the pose
+// buffers keep running, so peers snap back on the first frame after it clears. A report older
+// than SST_REMOTE_EVENT_HIDE_MS counts as cleared, so a missed update never keeps peers hidden.
+// Any thread (atomics). Guest-thread state (sst_remote_displayed, carry receipts) is unchanged.
+#define SST_REMOTE_EVENT_HIDE_MS 500
+void sst_remote_set_event_hide(bool hide);
+bool sst_remote_event_hidden(void);
 #ifdef __cplusplus
 }
 #endif
