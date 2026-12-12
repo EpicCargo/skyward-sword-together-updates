@@ -1,4 +1,4 @@
-From 1d36d5769a22dde6df4a6c9630ff8d63e4de0a78 Mon Sep 17 00:00:00 2001
+From b985b1a77088174f646c42b5a459d44f72bb310d Mon Sep 17 00:00:00 2001
 From: SST continuation <sst-continuation@localhost>
 Date: Sat, 12 Dec 2026 01:52:52 -0500
 Subject: [PATCH] Prop bridge: announce releases after a binding wipe; re-rest
@@ -10,11 +10,11 @@ Observers: a THROW keeps the pre-lift floor, so a stream that ends with no PLACE
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
 ---
- runtime/hle/sst_prop_bridge.h | 58 +++++++++++++++++++++++++++++++++--
- 1 file changed, 55 insertions(+), 3 deletions(-)
+ runtime/hle/sst_prop_bridge.h | 60 +++++++++++++++++++++++++++++++++--
+ 1 file changed, 57 insertions(+), 3 deletions(-)
 
 diff --git a/runtime/hle/sst_prop_bridge.h b/runtime/hle/sst_prop_bridge.h
-index 2ce11af..6db71d9 100644
+index 2ce11af..66dc72d 100644
 --- a/runtime/hle/sst_prop_bridge.h
 +++ b/runtime/hle/sst_prop_bridge.h
 @@ -41,7 +41,7 @@ struct {uint64_t received,carry_denied,carried_presented,placed_presented,last_s
@@ -26,7 +26,7 @@ index 2ce11af..6db71d9 100644
      sst_prop_lifecycle_stats;
  
  // Sender ledger (docs/object-sync-next.md, wiring step 1). A new transport session never
-@@ -328,6 +328,51 @@ static bool prop_roster(const SstScene *scene) {
+@@ -328,6 +328,53 @@ static bool prop_roster(const SstScene *scene) {
      return sst_props_roster(&props_bridge.state, live, live_count);
  }
  
@@ -43,18 +43,20 @@ index 2ce11af..6db71d9 100644
 +    for (unsigned i = 0; i < SST_PROP_LOCAL; i++) {
 +        SstPropLocalTrack *t = &ledger->tracks[i];
 +        if (!t->used || t->revoked || (t->last.phase != SST_PROP_CARRY && t->last.phase != SST_PROP_THROW)) continue;
-+        // Someone else's accepted stream or a host snapshot owns this key now (the host let them
-+        // lift it once our CARRY went stale): the old claim just ends, with nothing to announce.
-+        SstProp current;
-+        if (sst_props_get_any(&props_bridge.state, &t->key, sst_now_ms(), &current) && current.from != sst_net_my_id()) {
-+            memset(t, 0, sizeof *t); continue;
-+        }
 +        PropBinding *b = NULL;
 +        for (unsigned j = 0; j < SST_PROPS && !b; j++)
 +            if (props_bridge.bindings[j].seen && sst_prop_key_equal(&props_bridge.bindings[j].key, &t->key))
 +                b = &props_bridge.bindings[j];
++        // Still followed by its actor callback. A contested lift is in this state too: the claim
++        // must stay until the host's REVOKE arrives, even with the winner's CARRY already accepted.
++        if (b && (b->local_held || b->local_placed)) continue;
++        // Unfollowed, and someone else's accepted stream or a host snapshot owns this key now (the
++        // host let them lift it once our CARRY went stale): the old claim ends, nothing to announce.
++        SstProp current;
++        if (sst_props_get_any(&props_bridge.state, &t->key, sst_now_ms(), &current) && current.from != sst_net_my_id()) {
++            memset(t, 0, sizeof *t); continue;
++        }
 +        if (b) {
-+            if (b->local_held || b->local_placed) continue; // already followed
 +            b->local_held = true; b->last_sent = t->last; b->has_last = true;
 +            sst_prop_lifecycle_stats.reclaimed++;
 +            if (ENV("SST_TRACE")) LOG("[sst-prop] reclaim id=%u seq=%u\n", t->key.placed_id, t->last.sequence);
@@ -78,7 +80,7 @@ index 2ce11af..6db71d9 100644
  static void prop_tick(SstLocal l, uint32_t load, bool allowed, bool pause) {
      pthread_mutex_lock(&props_bridge.mu);
      uint32_t gen = sst_net_generation();
-@@ -344,6 +389,8 @@ static void prop_tick(SstLocal l, uint32_t load, bool allowed, bool pause) {
+@@ -344,6 +391,8 @@ static void prop_tick(SstLocal l, uint32_t load, bool allowed, bool pause) {
      }
      if (props_bridge.load != load ||
          !sst_world_same_area(&props_bridge.scene, &l.scene)) {
@@ -87,7 +89,7 @@ index 2ce11af..6db71d9 100644
          prop_clear(); props_bridge.scene = l.scene; props_bridge.load = load;
          props_bridge.generation = gen;
      } else if (props_bridge.generation != gen) {
-@@ -364,6 +411,7 @@ static void prop_tick(SstLocal l, uint32_t load, bool allowed, bool pause) {
+@@ -364,6 +413,7 @@ static void prop_tick(SstLocal l, uint32_t load, bool allowed, bool pause) {
          // carry's cleanup for its exact, independently validated actor callback.
          prop_suspend(); goto done;
      }
@@ -95,7 +97,7 @@ index 2ce11af..6db71d9 100644
      // Before the roster refresh: a DROP/BREAK is typically followed at once by its sender's
      // SCENE, and the refreshed roster would retire that sender before its last event lands.
      // A queued CARRY older than an accepted DROP then loses to the sequence watermark.
-@@ -713,12 +761,16 @@ static void prop_execute(Cpu *c, GuestFn original) {
+@@ -713,12 +763,16 @@ static void prop_execute(Cpu *c, GuestFn original) {
                      sst_prop_presentation_stats.placed_presented++;
                      // A packet's PLACE may still be a release transition. It is
                      // not a stationary native observation for future restoration.
