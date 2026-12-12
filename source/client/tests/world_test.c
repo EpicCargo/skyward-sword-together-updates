@@ -347,6 +347,16 @@ int main(void) {
     assert(!sst_world_song(185) && !sst_world_song(194) && !sst_world_song(65535));
     SstWorld w = {0};
     assert(sst_world_receive(&w,SST_WORLD_STORY,22,1)); // bridge holds until personal Hylia reward is ready
+    {   // The gate's two halves (item 180, story 209) never travel as generic flags: only the shared Hylia
+        // trial reward carries them, so a receiver can pass the gate only after that transaction.
+        SstWorld gate = {0}; unsigned hylia = SST_CONTAINER_CHESTS + 209;
+        SstChestReward stone = {.index = hylia, .item = 180}, wrong = {.index = hylia, .item = 68};
+        assert(sst_world_flag_allowed(SST_WORLD_STORY, 22) && !sst_world_flag_allowed(SST_WORLD_STORY, 209));
+        assert(!sst_world_receive(&gate, SST_WORLD_STORY, 209, 1) && !sst_world_learn(&gate, SST_WORLD_STORY, 209));
+        assert(!sst_world_flag_allowed(SST_WORLD_ITEM, 180) && !sst_world_receive(&gate, SST_WORLD_ITEM, 180, 1));
+        assert(sst_chest_trial_flag(hylia) == 209 && sst_chest_trial_item(hylia) == 180);
+        assert(sst_chest_valid(&stone) && !sst_chest_valid(&wrong));
+    }
     assert(sst_world_receive(&w, SST_WORLD_STORY, 1195, 1));
     assert(sst_world_pending(&w, SST_WORLD_STORY, 1195));
     assert(!sst_world_learn(&w, SST_WORLD_STORY, 1195)); // remote state cannot echo

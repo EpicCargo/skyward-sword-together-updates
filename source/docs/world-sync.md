@@ -114,7 +114,14 @@ lands in ID order through the native StoryflagManager setter, after the one-time
 `backup()`. Only these per-ID gates exist:
 
 - 120 waits for the full personal key-piece counter.
-- 22 waits for personal Hylia completion (item 180) and Stone of Trials ownership (story 209).
+- 22 waits for Stone of Trials ownership (item 180) and personal Hylia completion (story 209). Both
+  halves arrive together through the team-shared Hylia trial reward (`grant_trial`, reward index
+  `SST_CONTAINER_CHESTS + 209`, item 180), never as a generic flag. A sender whose 209 is set also
+  repairs its own item 180 and announces that reward, so `storyflag 209 1` on the host counts as a
+  finished Hylia trial for the whole team and a following `storyflag 22 1` then applies on the joiner.
+  That is the designed order, not a leak (live run 2026-12-12, harness `story_gate_22`: joiner logged
+  `[sst-trial] granted flag=209 item=180` before `applied kind=0 id=22`). To see the hold live, set
+  22 first (no apply for 10 s), then 209 (trial line, then the 22 apply).
 - The `reserved-reward` IDs travel only with their personal reward transactions.
 - The `local` IDs never travel (see the later-game audit below).
 
@@ -138,7 +145,8 @@ Live checks. Host: a late-game save. Joiner: a fresh file. Run with `SST_TRACE=1
    52/69 early. Pass: the joiner's own boss fight and post-boss sequence (Skyview Spring, return
    to Faron) complete without a hang, and they can leave Faron. Note whether the Machi/Kikwi Elder
    scene still plays.
-4. **Sky Keep gate.** 22 must not apply until the joiner owns item 180 and story 209 (existing gate).
+4. **Sky Keep gate.** 22 must not apply until the joiner owns item 180 and story 209 (existing gate);
+   the joiner's `[sst-trial] granted flag=209 item=180` line must come before its 22 apply.
 5. **Reload safety.** Save and reload after the burst. Pass: the same IDs remain set and no applied
    line repeats for them.
 
