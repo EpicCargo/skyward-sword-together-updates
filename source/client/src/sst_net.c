@@ -1342,7 +1342,7 @@ const char *sst_net_failure_hint(SstNetFailure f) {
 SstNetDiag sst_net_diag(void) {
     SstNetDiag d={0};uint64_t now=sst_now_ms();pthread_mutex_lock(&mu);
     d.status=status;d.phase=phase;d.failure=failure;
-    sst_utf8_copy(d.host,sizeof d.host,cfg.host);d.port=cfg.port;d.protocol=SST_PROTO;
+    snprintf(d.host,sizeof d.host,"%s",cfg.host);d.port=cfg.port;d.protocol=SST_PROTO;
     d.my_id=status==SST_ONLINE?my_id:0;d.auto_reconnect=cfg.auto_reconnect;d.use_udp=cfg.use_udp;
     sst_utf8_copy(d.last_error,sizeof d.last_error,last_error);
     d.attempts=attempts;d.consecutive_failures=consecutive_failures;d.handshakes=handshakes;
