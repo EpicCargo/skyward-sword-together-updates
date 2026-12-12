@@ -104,7 +104,8 @@ def clean_state(data):
     if not isinstance(data,dict):raise UpdateError('launcher-state.json is damaged.')
     for key in ('active','previous'):
         value=data.get(key)
-        if value is not None and not (isinstance(value,dict) and isinstance(value.get('id'),str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,95}',value['id'])):raise UpdateError('launcher-state.json is damaged.')
+        if value is not None and not (isinstance(value,dict) and isinstance(value.get('id'),str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,95}',value['id'])
+                                      and all(type(value.get(n,0)) is int for n in ('sequence','protocol'))):raise UpdateError('launcher-state.json is damaged.')
     return data
 
 def safe_name(name: str) -> str:
@@ -1047,7 +1048,7 @@ class Launcher:
 
     def guard_candidates(self):
         here=Path(__file__).resolve().parent;found=[]
-        with contextlib.suppress(UpdateError,OSError):
+        with contextlib.suppress(UpdateError,OSError,AttributeError,TypeError):  # damaged manifest: not a candidate
             folder=self.active_dir();manifest=read_json(folder/'installed-manifest.json',{})
             path=folder/'online/package_guard.py';expected=manifest.get('files',{}).get('online/package_guard.py',{}) if isinstance(manifest,dict) else {}
             if path.is_file() and not path.is_symlink() and digest(path)==expected.get('sha256'):found.append(path)
@@ -1060,7 +1061,8 @@ class Launcher:
 
     def build_diagnostics(self, known_secrets=()):
         """Return (zip bytes, member names). Only named logs and records are read, never a folder walk."""
-        state=read_json(self.root/'launcher-state.json',self.state) or {}
+        try:state=read_json(self.root/'launcher-state.json',self.state) or {}
+        except UpdateError:state=self.state  # a damaged record is exactly when a bug report is needed
         if not isinstance(state,dict):state={}
         active=state.get('active') if isinstance(state.get('active'),dict) else None
         tokens=set(known_secrets)

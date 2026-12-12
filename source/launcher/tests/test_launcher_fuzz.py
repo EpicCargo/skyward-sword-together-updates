@@ -29,11 +29,11 @@ BASES={'/api/config':{'feed':'updates/sst-updates.json','game_dir':'','data_dir'
        '/api/online':{'action':'leave','code':''},'/api/network-check':{'address':'203.0.113.5:7623','room':'r','team':'t'},
        '/api/recent':{'action':'forget','id':'room:K7QM3X'},'/api/unknown':{}}
 
-def fuzz_iterations(default):
-    """Fixed count by default; in long mode, as many as fit the per-test share of SECONDS."""
+def fuzz_iterations(default,share):
+    """Fixed count by default; in long mode, as many as fit this test's share of SECONDS."""
     if not SECONDS:
         yield from range(default);return
-    end=time.monotonic()+SECONDS/4;i=0
+    end=time.monotonic()+SECONDS*share;i=0
     while time.monotonic()<end:yield i;i+=1
 
 def weird_string(rng):
@@ -130,7 +130,7 @@ class FuzzBase(unittest.TestCase):
         for p in self.patches:p.start()
         self.release.set()  # actions finish at once unless a test holds them
         self.server=m.Server(('127.0.0.1',0),self.app);self.port=self.server.server_port
-        self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start()
+        self.thread=threading.Thread(target=self.server.serve_forever,kwargs={'poll_interval':.02},daemon=True);self.thread.start()
     def tearDown(self):
         self.release.set();self.server.shutdown();self.server.server_close()
         for p in reversed(self.patches):p.stop()
@@ -176,7 +176,7 @@ class FuzzBase(unittest.TestCase):
 
 class JsonFuzz(FuzzBase):
     def test_mutated_json_every_endpoint(self):
-        for i in fuzz_iterations(700):
+        for i in fuzz_iterations(700,.5):
             rng=random.Random(SEED*1000003+i);where=f'seed={SEED} iter={i}'
             self.idle();before=self.persisted()
             if rng.random()<.15:
@@ -210,7 +210,7 @@ class JsonFuzz(FuzzBase):
 class HeaderFuzz(FuzzBase):
     def test_header_and_framing_mutations(self):
         good=self.headers();body=json.dumps({'action':'clear'}).encode()
-        for i in fuzz_iterations(250):
+        for i in fuzz_iterations(250,.3):
             rng=random.Random(SEED*7919+i);where=f'seed={SEED} iter={i}'
             items=list(good.items());cl=str(len(body));extra=[];payload=body;use_cl=True
             kind=rng.randrange(10)
@@ -301,10 +301,11 @@ class AuthFuzz(FuzzBase):
         for t in tokens:cases.append({'Authorization':t})
         for h in hosts:cases.append({'Host':h})
         for o in origins:cases.append({'Origin':o})
-        for _ in range(40):
-            cases.append({'Authorization':rng.choice(tokens),'Host':rng.choice(hosts+[f'127.0.0.1:{port}']),'Origin':rng.choice(origins+[None])})
+        def random_cases():  # generated one at a time: long mode must not build a huge list
+            for _ in fuzz_iterations(40,.2):
+                yield {'Authorization':rng.choice(tokens),'Host':rng.choice(hosts+[f'127.0.0.1:{port}']),'Origin':rng.choice(origins+[None])}
         before=self.persisted();calls=len(self.calls)
-        for over in cases:
+        for over in __import__('itertools').chain(cases,random_cases()):
             for path in GET_PATHS[1:3]:
                 status,head,body=self.request('GET',path,headers=self.headers(**over))
                 self.assertEqual(status,403,(path,over));self.check_reply(status,head,body,over)
@@ -357,7 +358,7 @@ CONFIG_BLOBS=[b'',b'\x00\xff\xfe',b'{',b'{"feed":',b'null',b'[]',b'"text"',b'123
               b'{"recent":{"kind":"room"},"data_dir":"a\\u0000b","feed":"'+b'x'*5000+b'"}',
               b'{"extra":NaN,"data_dir":"/tmp/sst-fuzz-ok"}',b'{"recent":[{"kind":"direct","address":"'+b'a'*100000+b'","time":5}]}']
 STATE_BLOBS=[b'',b'{',b'null',b'[]',b'7',b'{"active":"v1"}',b'{"active":{"id":5}}',b'{"active":{"id":"../../etc"}}',b'{"active":[],"previous":{}}',
-             b'{"active":{"id":"v1"},"previous":"x"}',b'['*100000,b'{"active":{"id":"v1","sequence":"x"}}']
+             b'{"active":{"id":"v1"},"previous":"x"}',b'['*100000,b'{"active":{"id":"v1","sequence":"x"}}',b'{"active":{"id":"v1","sequence":NaN,"protocol":Infinity}}']
 MANIFEST_BLOBS=[b'',b'{',b'null',b'[]',b'[1]',b'"x"',b'{"files":[]}',b'{"schema":1,"app":"skyward-sword-together","files":{"../x":{"sha256":"0","size":-1}},"entrypoint":5}',
                 b'{"files":{"sst-network-check":"x"}}',b'{"files":{"sst-network-check":{"size":"1","sha256":null}}}',b'['*100000]
 
@@ -395,9 +396,9 @@ class StartupCorruption(unittest.TestCase):
                 app=self.launcher()
                 with mock.patch.object(app,'running_processes',return_value=False),mock.patch.object(app,'check',side_effect=AssertionError('must not get here')):
                     for action in ('update','rollback','play'):
-                        if blob==b'{"active":{"id":"v1","sequence":"x"}}':continue  # well-formed record: not damaged
                         with self.assertRaises(m.UpdateError,msg=action):app.run(action)
                         self.assertFalse(app.status['busy'])
+                    app.build_diagnostics()  # diagnostics must still work when the state is damaged
                 (self.root/'launcher-state.json').unlink()
 
     def test_damaged_installed_manifest(self):
@@ -410,7 +411,8 @@ class StartupCorruption(unittest.TestCase):
                     self.assertFalse(app.installed_ok())
                     for call in (lambda:app.network_check('203.0.113.5'),lambda:app.run('play'),app.verify_entrypoint,lambda:app.online_action('host')):
                         with self.assertRaises(m.UpdateError):call()
-                    app.build_diagnostics();m.Launcher.remove_runtime(folder)
+                    app.build_diagnostics();app.guard_candidates();app.save_diagnostics(self.tmp.name)
+                    m.Launcher.remove_runtime(folder)
                     self.assertTrue((folder/'sst-network-check').exists())
 
     def test_damaged_session_file_still_starts_the_server(self):
@@ -443,6 +445,12 @@ class Unexpected(FuzzBase):
             status,head,body=self.request('POST','/api/config',b'{}')
         self.assertEqual(status,500);self.assertNotIn(b'secret detail',body)
         self.assertNotIn('secret detail',str(self.app.status));self.alive('after POST 500')
+
+    def test_quit_with_a_bad_body_is_a_400_and_keeps_serving(self):
+        for raw in (b'[]',b'['*16000,b'\xff',b'"x"'):
+            status,head,body=self.request('POST','/api/quit',raw)
+            self.assertEqual(status,400,raw[:10]);self.check_reply(status,head,body,raw[:10])
+        self.assertFalse(self.app._closing);self.alive('after bad quit')
 
     def test_unhashable_action_is_a_400(self):
         # Regression: `[] in {...}` raised TypeError for /api/action and /api/online; the client got no reply.
