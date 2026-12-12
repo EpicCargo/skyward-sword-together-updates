@@ -113,7 +113,8 @@ remain unverified. See [Windows setup and internet testing](windows-testing.md) 
 
 **Host & Play** in the launcher creates an online room and shows a six-character code such as `K7QM3X`.
 Friends type it under **Join & Play**. Codes use letters and the digits 2-9, never 0, 1, I or O.
-Case, spaces and a dash are ignored. No router setup is needed. The host PC still runs the game's host.
+Case, spaces and dashes are ignored, and so are full-width (IME) letters and the invisible characters
+some chat apps add when you copy a code. No router setup is needed. The host PC still runs the game's host.
 A room ends when the host leaves or 6 hours after it was created; then the host creates a new one.
 Joined codes appear under **Recent sessions** with their age for one-click **Join again**; the
 launcher keeps only the code and join time in its own settings (`launcher-config.json`).

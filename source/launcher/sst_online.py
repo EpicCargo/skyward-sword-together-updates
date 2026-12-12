@@ -6,6 +6,7 @@ import queue
 import stat
 import subprocess
 import threading
+import unicodedata
 
 SST_PROTO = 47  # must equal SST_PROTO in client/src/sst_net.h (session helper startup check)
 
@@ -13,6 +14,18 @@ if __package__:
     from .sst_online_transport import HostTunnel, GuestTunnel, create_room, probe_room, TransportError, _code
 else:
     from sst_online_transport import HostTunnel, GuestTunnel, create_room, probe_room, TransportError, _code
+
+
+def normalize_code(text):
+    """A typed or pasted room code as the relay spells it, or "" for a non-string.
+
+    NFKC folds full-width IME input to ASCII. Spaces, dashes (and the minus sign) and
+    invisible format characters such as zero-width spaces from chat apps are dropped.
+    """
+    if not isinstance(text, str):
+        return ""
+    return "".join(c for c in unicodedata.normalize("NFKC", text)
+                   if c != "\u2212" and unicodedata.category(c) not in {"Zs", "Zl", "Zp", "Cc", "Cf", "Pd"}).upper()
 
 
 class OnlineSession:
@@ -136,7 +149,7 @@ class OnlineSession:
 
     def join(self, code):
         if isinstance(code, str):
-            code = "".join(code.split()).replace("-", "").upper()
+            code = normalize_code(code)
         if not isinstance(code, str) or len(code) != 6:
             raise TransportError("Enter the 6-character room code from the host")
         try:

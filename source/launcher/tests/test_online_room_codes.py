@@ -186,11 +186,27 @@ class JoinCodeEntry(unittest.TestCase):
                 session.join(typed); self.assertEqual(session.code, "ABC234"); session.close()
         self.assertEqual(calls, ["ABC234"] * 3)
 
+    def test_codes_typed_or_pasted_with_unicode_lookalikes_still_join(self):
+        # Full-width IME input, no-break spaces, zero-width characters and typographic
+        # dashes from chat apps are the same code; the error must not blame the alphabet.
+        calls = []
+        with mock.patch.object(online, "probe_room", side_effect=lambda *a, **k: calls.append(a[1])), \
+             mock.patch.object(online, "GuestTunnel", Tunnel):
+            for typed in ("\uff41\uff42\uff43\uff12\uff13\uff14", "ABC\u3000234", "ABC\u00a0234", "ABC\u200b234",
+                          "\ufeffABC234", "ABC\u2013234", "ABC\u2010234", "ABC\u2212234", "ABC\u2011234"):
+                with self.subTest(typed=typed):
+                    session = online.OnlineSession("https://example.invalid")
+                    session.join(typed); self.assertEqual(session.code, "ABC234"); session.close()
+        self.assertEqual(len(calls), 9)
+        self.assertEqual(online.normalize_code("ABC\u2013234"), "ABC234")
+        self.assertEqual(online.normalize_code(None), "")
+
     def test_malformed_codes_explain_the_alphabet_without_network(self):
         with mock.patch.object(online, "probe_room") as probe, mock.patch.object(online, "GuestTunnel") as tunnel:
             for typed, text in [("ABC10O", "never 0, 1, I or O"), ("ABCI23", "never 0, 1, I or O"),
                                 ("ABC23", "6-character"), ("ABC2345", "6-character"), ("", "6-character"),
-                                ("ABC23!", "never 0")]:
+                                ("ABC23!", "never 0"), ("\uff21\uff22\uff23\uff11\uff12\uff13", "never 0, 1, I or O"),
+                                ("ABC\u200b23", "6-character")]:
                 with self.subTest(typed=typed):
                     with self.assertRaisesRegex(online.TransportError, re.escape(text)):
                         online.OnlineSession("https://example.invalid").join(typed)
