@@ -66,6 +66,10 @@ def linux_release(binary:Path,out:Path,rid:str,project:Path):
     if any(path.is_symlink() or not path.is_file() for path in online.values()):
         raise UpdateError('The Linux online helper and all three companion modules are required regular files.')
     mapping={'skyrecomp':binary,**online}
+    # Optional: the launcher's Test connection button runs this checksum-verified checker.
+    # `make build/sst-network-check` and the test build's `network_check` come from the same source.
+    for checker in (project/'client/build/sst-network-check',project/'client/build/network_check'):
+        if checker.is_file() and not checker.is_symlink():mapping['sst-network-check']=checker;break
     # Checksum-verified copy for the launcher's Save diagnostics guard.
     guard=project/'scripts/package_guard.py'
     if guard.is_file() and not guard.is_symlink():mapping['online/package_guard.py']=guard
