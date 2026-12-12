@@ -631,28 +631,40 @@ test("a guest socket keeps the single-channel message limit", async t => {
 const POSE = new Uint8Array(41).fill(7), SKELETON = new Uint8Array(1030).fill(9);
 function closeTo(frame) { const body = unwrap(frame).body; return body[0] === 3 ? new DataView(body.buffer, body.byteOffset).getUint32(1, true) : 0; }
 
-test("four players: a host ACK stall with TCP movement from three guests keeps the room", async t => {
-  const f = await hosted(), guests = [await guest(f), await guest(f), await guest(f)];
+test("four players: TCP movement, a late joiner's catch-up and a host ACK stall keep the room", async t => {
+  const f = await hosted(), guests = [await guest(f), await guest(f)];
   let wall = Date.now(); t.mock.method(Date, "now", () => wall);
-  // The host bridge ACKs after a 120 ms round trip, except that nothing comes back for 5 s:
-  // e.g. its uplink busy with a late joiner's catch-up (ACKs share the bridge's one TLS stream)
-  // or a Wi-Fi stall. Before per-guest shares, 3 x 45 frames/s filled the shared 512 credits
-  // in under 4 s and revoked the room for everyone (one guest alone took 11 s).
-  const sent = [], start = wall, stall = [start + 1000, start + 6000], opened = f.host.sent.length;
-  let peak = 0;
+  // Round trips are 120 ms. Nothing reaches the host for 5 s (a one-way stall toward the host:
+  // its bridge ACKs only what it reads; a stalled host uplink instead aborts the bridge's 1 s TLS
+  // send). Before per-guest shares, 3 x 45 frames/s filled the shared 512 credits in under 4 s
+  // and revoked the room for everyone (one guest alone took 11 s).
+  const sent = [], replay = [], start = wall, stall = [start + 1000, start + 6000];
+  let peak = 0, late, seen = f.host.sent.length;
+  const collect = () => { while (seen < f.host.sent.length) sent.push({ frame: f.host.sent[seen++], at: wall, acked: false }); };
   for (let tick = 0; tick < 240; tick++) {
     wall = start + Math.round(tick * 1000 / 30);
+    if (tick === 15) {
+      // The late joiner's catch-up flows host -> guest: its bridge reads the native host's paced
+      // replay (flags, chests, receipts, poses) in reads of at most 32 KiB.
+      collect(); late = await guest(f); guests.push(late); seen++; // guest() ACKed its OPEN
+      const before = f.host.attachment.credits.length;
+      for (const size of [MAX_DATA, MAX_DATA, MAX_DATA, 8192]) await f.room.webSocketMessage(f.host, mux(2, late.attachment.channel, new Uint8Array(size)));
+      assert.equal(f.host.attachment.credits.length, before); // the replay uses the joiner's own credits
+      for (const frame of late.sent) replay.push({ frame, at: wall });
+    }
     for (const g of guests) {
       await f.room.webSocketMessage(g, POSE.slice().buffer);
       if (tick % 2 === 0) await f.room.webSocketMessage(g, SKELETON.slice().buffer);
     }
-    while (opened + sent.length < f.host.sent.length) sent.push({ frame: f.host.sent[opened + sent.length], at: wall, acked: false });
+    while (replay.length && replay[0].at + 120 <= wall) await ack(f, late, replay.shift().frame);
+    collect();
     peak = Math.max(peak, f.host.attachment.credits.length / 14);
     if (wall >= stall[0] && wall < stall[1]) continue;
     for (const entry of sent) if (!entry.acked && entry.at + 120 <= wall) { entry.acked = true; await ack(f, f.host, entry.frame); }
   }
   assert.equal(f.room.meta.revoked, false); assert.equal(f.host.readyState, 1);
   for (const g of guests) { assert.equal(g.readyState, 1); assert.deepEqual(g.closes, []); }
+  assert.equal(late.attachment.pending, 0);
   assert.ok(peak > 512, `the stall held ${peak} frames`); // more than the old shared limit
   for (const entry of sent) if (!entry.acked) await ack(f, f.host, entry.frame);
   assert.equal(f.host.attachment.pending, 0);
@@ -694,15 +706,18 @@ test("a lone guest keeps 512 host frames, later joiners keep a guaranteed share 
   assert.equal(b.readyState, 1); assert.equal(c.readyState, 1); assert.equal(f.room.meta.revoked, false);
   // Leave/rejoin cycles while the host ACKs nothing: departed channels still count, so the list
   // stays bounded and only control frames can reach the reserve.
-  for (let round = 0; round < 6; round++) {
+  let rounds = 0;
+  for (; rounds < 20 && !f.room.meta.revoked; rounds++) {
     reset();
     const peer = await connect(f, "join"); if (peer.response.status !== 101) break;
     await fill(peer.socket, 300);
+    if (rounds < 6) { assert.equal(b.readyState, 1); assert.equal(c.readyState, 1); assert.equal(f.room.meta.revoked, false); }
     await f.room.webSocketClose(peer.socket);
     assert.ok(f.host.attachment.credits.length / 14 <= 1024);
   }
-  assert.equal(f.ctx.sockets.length, 10); // all six rejoins were admitted
-  assert.equal(b.readyState, 1); assert.equal(c.readyState, 1); assert.equal(f.room.meta.revoked, false);
+  // The host never ACKed: once the control reserve is spent too, the room closes (bounded, not stuck).
+  assert.ok(rounds > 6 && rounds < 20, `${rounds} rounds`); assert.equal(f.room.meta.revoked, true);
+  assert.ok(f.host.attachment.credits.length / 14 <= 1024);
   assert.ok(serialize(f.host.attachment).length <= 16384);
 });
 
