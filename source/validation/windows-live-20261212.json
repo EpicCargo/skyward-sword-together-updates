@@ -5,7 +5,9 @@
   "runs": [
     "20261212T145505",
     "20261212T151841",
-    "20261212T152734"
+    "20261212T152734",
+    "20261212T174731",
+    "20261212T184605"
   ],
   "results": {
     "story_transport": {
@@ -35,6 +37,22 @@
       "story_local_never": "pass",
       "story_gate_22": "pass",
       "story_transport": "29 of 30 pass; 293 no longer applies on the guest, confirming the new 'local' policy for 293 (Pumm chain fix); harness list updated"
+    }
+  },
+  "build_c39f739": {
+    "build": "c39f739 (CI windows-runtime, swarm wave 4: engine 0116-0117), ARTIFACT-SHA256 verified",
+    "client_estimate_mib": 3900,
+    "results": {
+      "notices": "pass (rerun; first run failed only the harness screenshot-count check: one host capture missing, all gameplay checks passed)",
+      "carry": "pass",
+      "death_carry": "pass",
+      "memory-ab": "pass",
+      "udp-blocked": "pass",
+      "carry_warp": "pass",
+      "story_skykeep": "pass",
+      "story_transport": "pass",
+      "story_local_never": "pass",
+      "story_gate_22": "pass"
     }
   }
 }

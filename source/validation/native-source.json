@@ -401,7 +401,7 @@
     "engine/tools/test_queue_guard.c": "602efd8c62d1cb4fda2997bf32765396dd3684578488c3d3d8536fc5edb51913",
     "engine/tools/test_shader_program_size.c": "036108fce6734b9cccef5ac2ea96c35ec27bcad026d4966077a174317d403ac9",
     "engine/tools/test_texture_cbuf.c": "5d7ed9578e3783ca6e74cf85419fbfe30014aa78bfaed6885fe4de087adad9cb",
-    "server/relay.js": "ab1b7bcc77613cd6243193d640749993ee4cd271c9f4b4b548f3059aba6ee756",
+    "server/relay.js": "473307613df6525985f58c498ceb7011a07841efc2900fe2226183892d3e33c5",
     "server/reward-catalogue.json": "1c15b806d7fdf86710291a36f84d27b8ae06e7ad3eb48ff80f931c8122e6afd1",
     "tests/bindless_gpu_test.c": "b4c99f3c684484763afa6981fd1cb552dc961edfa9ba5e7f4a066687ada3327c",
     "tests/prop_bridge_roster_test.c": "6d1b9703c0034d10b51e653b9b0ac5afdfa74f9a5986d599f30f85342f328966",
