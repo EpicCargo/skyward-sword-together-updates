@@ -22,6 +22,24 @@ their own save"); COOP-REMAINING.md priority 1 ("A real two-PC internet session 
    update server is offline. **Go back to previous version** (under **Game folder & settings**)
    returns to the previous build; it never restores or deletes saves.
 
+### If the first start fails
+
+The launcher says what went wrong in one sentence. The usual causes:
+
+- **Not allowed to write here:** SST is in Program Files, a read-only folder, or still inside the
+  ZIP. Move the whole SST folder to a short folder you own, such as `C:\Games\SST`.
+- **Path too long for Windows:** the update would need paths over 260 characters. Move SST to a
+  short folder. The launcher checks this before it downloads anything.
+- **OneDrive:** a launcher inside OneDrive says so on start. OneDrive can lock or offload files
+  while it syncs; pause it or move SST outside OneDrive.
+- **Another program is using a file / quarantined:** antivirus is scanning or removed an SST file.
+  The launcher retries short locks. Otherwise add the SST folder as an antivirus exclusion and
+  press **Update & Play** to repair.
+- **Game folder:** the message names the fix, for example "one folder deeper" or "you chose the
+  exefs folder". The folder must hold `exefs/main` and `romfs.bin`.
+- **Closed right away / Windows component missing:** install the Microsoft Visual C++ 2015-2022
+  Redistributable (x64), pending Windows updates and a current graphics driver.
+
 Everyone must run the same build. A different build is refused with
 `Update the mod: protocol mismatch (you N, host M)`.
 
