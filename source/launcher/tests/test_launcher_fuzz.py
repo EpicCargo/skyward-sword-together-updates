@@ -392,17 +392,21 @@ class StartupCorruption(unittest.TestCase):
                     app.save_config({'setup_jobs':2})  # saving repairs the file
                 self.assertEqual(json.loads((self.root/'launcher-config.json').read_text())['setup_jobs'],2)
 
-    def test_damaged_state_gives_defaults_and_refuses_updates(self):
+    def test_damaged_state_is_kept_aside_and_launcher_starts_fresh(self):
         for blob in STATE_BLOBS:
             with self.subTest(blob=blob[:60]):
                 (self.root/'launcher-state.json').write_bytes(blob)
                 app=self.launcher()
-                with mock.patch.object(app,'running_processes',return_value=False),mock.patch.object(app,'check',side_effect=AssertionError('must not get here')):
-                    for action in ('update','rollback','play'):
+                self.assertEqual(app.state,{'active':None,'previous':None})
+                kept=[p for p in self.root.iterdir() if p.name.startswith('launcher-state.json.damaged')]
+                self.assertEqual([p.read_bytes() for p in kept],[blob])
+                with mock.patch.object(app,'running_processes',return_value=False),mock.patch.object(app,'update') as update:
+                    for action in ('rollback','play'):  # nothing installed: a plain refusal, no crash
                         with self.assertRaises(m.UpdateError,msg=action):app.run(action)
                         self.assertFalse(app.status['busy'])
-                    app.build_diagnostics()  # diagnostics must still work when the state is damaged
-                (self.root/'launcher-state.json').unlink()
+                    app.run('update');update.assert_called_once()  # Update & Play is not blocked
+                    app.build_diagnostics()
+                for p in kept:p.unlink()
 
     def test_damaged_installed_manifest(self):
         (self.root/'launcher-state.json').write_text(json.dumps({'active':{'id':'v1','sequence':1,'protocol':1},'previous':None}))

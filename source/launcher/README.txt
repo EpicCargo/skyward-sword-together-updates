@@ -58,6 +58,10 @@ automatically. The old runtime remains available for rollback. Rollback never al
 or restores game saves. Keep the same runtime build/protocol as your friends.
 Play without updating is available when the update server is offline. Room-code play uses
 the configured SST online service; an update-channel outage does not erase saves.
+If launcher-state.json (the installed-version record) is damaged, the launcher moves it to
+launcher-state.json.damaged-<time>, starts with no install record and says so once; Update &
+Play then installs the latest build again. A record that is only locked is left alone. Update
+lists with NaN/Infinity or out-of-range numbers are rejected.
 
 Publisher (after an SST batch has passed native verification)
 One command builds the feed, full packages, small patch and fresh launcher bundles,

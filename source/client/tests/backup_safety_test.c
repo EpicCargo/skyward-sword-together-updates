@@ -347,6 +347,36 @@ static void test_too_many_backups_in_one_second(void) {
     count(dir, &complete, &staging); CHECK(complete == 100 && staging == 0);
 }
 
+// A save folder with no save files yet (a new player before the first save) is a successful no-op:
+// no backup folder, out is "", why says "nothing to back up yet", and nothing is pruned, so an empty
+// backup can never push out real ones. Same with the extra capture and with only SST's own sidecar.
+static void test_empty_save_folder_is_a_no_op(void) {
+    char out[1024], why[256], dir[700], empty[700], p[1200], sub[800];
+    snprintf(dir, sizeof dir, "%s/empty-source", root);
+    snprintf(empty, sizeof empty, "%s/empty-save", root); CHECK(!mkdir(empty, 0755));
+    snprintf(sub, sizeof sub, "%s/only-a-folder", empty); CHECK(!mkdir(sub, 0755)); // folders are not save files
+    for (int i = 0; i < 3; i++) CHECK(sst_backup_saves(saves, dir, 1, out, sizeof out, why, sizeof why));
+    int before, after, staging;
+    count(dir, &before, &staging); CHECK(before == 2 && staging == 0); // baseline + newest
+    snprintf(p, sizeof p, "%s", out);
+    for (int shape = 0; shape < 3; shape++) {
+        if (shape == 2) { snprintf(sub, sizeof sub, "%s/sst-scenes-v1.bin", empty); put(sub, "HIST", 4); }
+        why[0] = 0; snprintf(out, sizeof out, "stale");
+        bool ok = shape == 1 ? sst_backup_saves_extra(empty, dir, 1, "unsaved-world.bin", "W", 1, out, sizeof out, why, sizeof why)
+                             : sst_backup_saves(empty, dir, 1, out, sizeof out, why, sizeof why);
+        CHECK(ok);
+        CHECK(strstr(why, "nothing to back up yet") != NULL);
+        CHECK(!out[0]);
+        count(dir, &after, &staging); CHECK(after == before && staging == 0);
+        CHECK(exists(p));
+    }
+    // The first real save is backed up normally afterwards.
+    snprintf(sub, sizeof sub, "%s/wiiking2.sav", empty); put(sub, "FIRST", 5);
+    CHECK(sst_backup_saves(empty, dir, 1, out, sizeof out, why, sizeof why) && out[0]);
+    snprintf(sub, sizeof sub, "%s/wiiking2.sav", out); CHECK(same(sub, "FIRST", 5));
+    wipe(empty);
+}
+
 static void test_save_is_never_modified(void) {
     char out[1024], why[256], p[700];
     snprintf(p, sizeof p, "%s/wiiking2.sav", saves);
@@ -378,6 +408,7 @@ int main(void) {
     test_odd_entries();
     test_invalid_extra_names();
     test_too_many_backups_in_one_second();
+    test_empty_save_folder_is_a_no_op();
     test_save_is_never_modified();
 
     wipe(root);

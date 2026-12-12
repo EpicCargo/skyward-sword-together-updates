@@ -283,6 +283,7 @@ bool sst_backup_saves_extra(const char *save_dir, const char *backup_root, int k
 
     struct dirent *e;
     bool ok = true;
+    size_t copied = 0;
     while (ok && (e = readdir(d))) {
         char src[PATH_CAP], dst[PATH_CAP];
         if (!join(src, sizeof src, save_dir, e->d_name)) {
@@ -299,8 +300,19 @@ bool sst_backup_saves_extra(const char *save_dir, const char *backup_root, int k
         CopyResult r = copy_file(src, dst, &st);
         if (r == COPY_CHANGED) ok = fail(why, why_size, "%s changed during backup; retrying", src);
         else if (r != COPY_OK) ok = fail(why, why_size, "copy %s failed: %s", src, strerror(errno));
+        else if (strncmp(e->d_name, "sst-", 4)) copied++; // SST's own sidecars (scene journal) are not saves
     }
     closedir(d);
+    // No game save yet (a new player before the first save): there is nothing to protect, so succeed
+    // without making a backup. An empty one would count toward retention and prune real ones, so no
+    // folder is created and nothing is pruned; out is "" and why says so. SST's own sst-* sidecars do
+    // not count as saves.
+    if (ok && !copied) {
+        remove_tree(staging);
+        if (out && out_size) out[0] = 0;
+        fail(why, why_size, "nothing to back up yet: no save files in %s", save_dir);
+        return true;
+    }
     if (ok && extra_name) {
         char dst[PATH_CAP];
         if (!join(dst, sizeof dst, staging, extra_name) || !write_file(dst, extra, extra_size))

@@ -11,6 +11,8 @@
 // <backup_root>/.baseline, so a later backup named by a wrong clock cannot take its place.
 // keep <= 0 disables pruning.
 // Failure (missing source, disk full, name too long, ...) leaves every existing backup untouched.
+// A source with no save files (SST's sst-* sidecars do not count) succeeds without a backup: out is
+// "", why reads "nothing to back up yet ...", no folder is made and nothing is pruned.
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>

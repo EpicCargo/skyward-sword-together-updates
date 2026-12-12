@@ -256,7 +256,8 @@ client/tests/remote_frame_test.c event_hide, client/tests/unit.c test_settings. 
 - **Automatic backup.** Before the first shared progress is written into your save in a game
   session, SST copies your save folder to
   `<Save and settings folder>/sst-backups/save_0/YYYYmmdd-HHMMSS/`. If the backup fails, sharing
-  waits and retries; your save is not touched.
+  waits and retries; your save is not touched. A new player with no save yet is not held up: there is
+  nothing to back up, so no backup is made and sharing goes ahead.
 - **The pre-co-op copy is kept forever.** The newest 20 backups are kept, plus the oldest one, which
   is your save from before your first co-op session.
 - **Launcher rollback never changes saves.**

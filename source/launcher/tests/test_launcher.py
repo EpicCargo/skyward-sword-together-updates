@@ -23,6 +23,18 @@ class LauncherTests(unittest.TestCase):
     def test_full_install_preserves_private_data(self):
         self.release();self.app.run('update');self.assertEqual(self.app.state['active']['id'],'v1');self.assertEqual((self.data/'save.sav').read_bytes(),b'personal save');self.assertEqual((self.app.active_dir()/'compiler/header.h').read_bytes(),b'SDK')
 
+    def test_damaged_state_record_reinstalls_over_existing_runtime(self):
+        self.release();self.app.run('update')
+        (self.app.root/'launcher-state.json').write_bytes(b'{"active":')
+        app=m.Launcher(self.app.root,target_platform='linux-x86_64');app.running_processes=lambda:False
+        app.config['feed']=str(self.releases/'feed.json');app.config['data_dir']=str(self.data)
+        self.assertIsNone(app.state['active']);self.assertIn('damaged',app.status['message'])
+        app.run('update')
+        self.assertEqual(app.state['active']['id'],'v1');self.assertTrue(app.installed_ok());app.verify_entrypoint()
+        self.assertEqual(json.loads((app.root/'launcher-state.json').read_text())['active']['id'],'v1')
+        self.assertEqual((self.data/'save.sav').read_bytes(),b'personal save')
+        self.assertEqual([p.read_bytes() for p in app.root.glob('launcher-state.json.damaged-*')],[b'{"active":'])
+
     @unittest.skipIf(os.name=='nt','POSIX runtime modes')
     def test_online_helper_executable_after_update_and_bundle_seed(self):
         import build_bundle
