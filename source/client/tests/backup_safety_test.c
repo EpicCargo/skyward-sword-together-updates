@@ -208,6 +208,123 @@ static void test_paths(void) {
     CHECK(!sst_backup_saves("/nonexistent/sst", backups, 2, NULL, 0, NULL, 0));
 }
 
+// Creates <base>/aaa.../aaa... (components of at most 200 bytes) exactly `length` bytes long.
+static void long_dir(char *out, size_t cap, const char *base, size_t length) {
+    int written = snprintf(out, cap, "%s", base);
+    if (written < 0 || (size_t)written + 2 > length || length >= cap) exit(2);
+    size_t n = (size_t)written;
+    while (n < length) {
+        size_t part = length - n - 1; // bytes after the separator
+        if (part > 200) part = part - 200 >= 2 ? 200 : part - 2; // never leave a bare "/"
+        out[n++] = '/'; memset(out + n, 'p', part); n += part; out[n] = 0;
+        CHECK(!mkdir(out, 0755) || errno == EEXIST);
+    }
+    CHECK(strlen(out) == length);
+}
+
+// Every path that would not fit the internal 2048-byte buffer is refused with a reason, and no
+// staging folder or partial backup is ever left behind.
+static void test_path_limits_fail_closed(void) {
+    char out[1024], why[256], base[700], dir[2100], p[4300];
+    int complete, staging;
+    snprintf(base, sizeof base, "%s/limits", root); CHECK(!mkdir(base, 0755));
+    // Root fits, root/YYYYmmdd-HHMMSS does not.
+    long_dir(dir, sizeof dir, base, 2040);
+    why[0] = 0;
+    CHECK(!sst_backup_saves(saves, dir, 2, out, sizeof out, why, sizeof why));
+    CHECK(strstr(why, "backup path too long") != NULL);
+    count(dir, &complete, &staging); CHECK(complete == 0 && staging == 0);
+    // root/name-NN fits, the longer staging name root/.partial-name-NN-pid does not.
+    long_dir(dir, sizeof dir, base, 2028);
+    why[0] = 0;
+    CHECK(!sst_backup_saves(saves, dir, 2, out, sizeof out, why, sizeof why));
+    CHECK(!strncmp(why, "create ", 7));
+    count(dir, &complete, &staging); CHECK(complete == 0 && staging == 0);
+    // A save folder whose entries cannot be joined: refused, staging removed.
+    char backups_ok[700];
+    snprintf(backups_ok, sizeof backups_ok, "%s/limits-backups", root);
+    char longsaves[2100];
+    long_dir(longsaves, sizeof longsaves, base, 2046);
+    snprintf(p, sizeof p, "%s/x", longsaves); put(p, "LONG", 4);
+    why[0] = 0;
+    CHECK(!sst_backup_saves(longsaves, backups_ok, 2, out, sizeof out, why, sizeof why));
+    CHECK(strstr(why, "save path too long") != NULL);
+    count(backups_ok, &complete, &staging); CHECK(complete == 0 && staging == 0);
+    // A save file whose name does not fit below the staging folder: refused, staging removed.
+    char names[700], longname[256];
+    snprintf(names, sizeof names, "%s/long-names", root); CHECK(!mkdir(names, 0755));
+    memset(longname, 'n', 240); longname[240] = 0;
+    snprintf(p, sizeof p, "%s/%s", names, longname); put(p, "NAME", 4);
+    long_dir(dir, sizeof dir, base, 1800);
+    why[0] = 0;
+    CHECK(!sst_backup_saves(names, dir, 2, out, sizeof out, why, sizeof why));
+    CHECK(strstr(why, "backup path too long for") != NULL);
+    count(dir, &complete, &staging); CHECK(complete == 0 && staging == 0);
+    // The same folder backs up fine below a short root.
+    snprintf(dir, sizeof dir, "%s/long-names-backups", root);
+    CHECK(sst_backup_saves(names, dir, 2, out, sizeof out, why, sizeof why));
+    snprintf(p, sizeof p, "%s/%s", out, longname); CHECK(same(p, "NAME", 4));
+}
+
+// Folders inside the save folder are not save files: skipped, never copied or followed.
+// A backup root that is a regular file is refused with a reason and left untouched.
+static void test_odd_entries(void) {
+    char out[1024], why[256], dir[700], p[1300], sub[700];
+    snprintf(sub, sizeof sub, "%s/nested", saves); CHECK(!mkdir(sub, 0755));
+    snprintf(p, sizeof p, "%s/inner.sav", sub); put(p, "INNER", 5);
+    snprintf(dir, sizeof dir, "%s/odd", root);
+    CHECK(sst_backup_saves(saves, dir, 2, out, sizeof out, why, sizeof why));
+    snprintf(p, sizeof p, "%s/nested", out); CHECK(!exists(p));
+    snprintf(p, sizeof p, "%s/wiiking2.sav", out); CHECK(same(p, "SLOTS-v1", 8));
+    wipe(sub);
+    snprintf(dir, sizeof dir, "%s/root-is-a-file", root); put(dir, "FILE", 4);
+    why[0] = 0;
+    CHECK(!sst_backup_saves(saves, dir, 2, out, sizeof out, why, sizeof why));
+    CHECK(why[0]);
+    CHECK(same(dir, "FILE", 4));
+}
+
+// Extra-capture names that are empty, relative or drive-like, or data that is missing, are
+// refused before anything is created.
+static void test_invalid_extra_names(void) {
+    char out[1024], why[256], dir[700];
+    snprintf(dir, sizeof dir, "%s/extra-names", root);
+    const char *bad[] = {"", ".", "..", "a/b", "a\\b", "c:x"};
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+        why[0] = 0;
+        CHECK(!sst_backup_saves_extra(saves, dir, 2, bad[i], "x", 1, out, sizeof out, why, sizeof why));
+        CHECK(!strcmp(why, "invalid extra backup file"));
+    }
+    CHECK(!sst_backup_saves_extra(saves, dir, 2, "world.bin", NULL, 4, out, sizeof out, why, sizeof why));
+    CHECK(!strcmp(why, "invalid extra backup file"));
+    CHECK(!exists(dir));
+    CHECK(!sst_backup_saves(saves, "", 2, out, sizeof out, why, sizeof why) && !strcmp(why, "no backup folder"));
+    CHECK(!sst_backup_saves(NULL, dir, 2, out, sizeof out, why, sizeof why) && !strcmp(why, "no backup folder"));
+    // Zero-length extra data with a NULL pointer is an empty file, not an error.
+    CHECK(sst_backup_saves_extra(saves, dir, 2, "empty.bin", NULL, 0, out, sizeof out, why, sizeof why));
+    char p[1200]; snprintf(p, sizeof p, "%s/empty.bin", out); CHECK(same(p, "", 0));
+}
+
+// One second holds at most 100 backups (bare stamp, -01 .. -99). The 101st is refused instead of
+// reusing or overwriting a name; a free -99 is still used. The stamp is 2 minutes ahead, so the
+// small-step-back rule names the new backup in that second regardless of the real clock.
+static void test_too_many_backups_in_one_second(void) {
+    char out[1024], why[256], dir[700], p[1200], stamp[32];
+    snprintf(dir, sizeof dir, "%s/full-second", root); CHECK(!mkdir(dir, 0755));
+    time_t ahead = time(NULL) + 120;
+    strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", localtime(&ahead));
+    snprintf(p, sizeof p, "%s/%s", dir, stamp); CHECK(!mkdir(p, 0755));
+    for (int i = 1; i < 99; i++) { snprintf(p, sizeof p, "%s/%s-%02d", dir, stamp, i); CHECK(!mkdir(p, 0755)); }
+    CHECK(sst_backup_saves(saves, dir, 0, out, sizeof out, why, sizeof why));
+    snprintf(p, sizeof p, "%s/%s-99", dir, stamp); CHECK(!strcmp(out, p));
+    int complete, staging;
+    count(dir, &complete, &staging); CHECK(complete == 100 && staging == 0);
+    why[0] = 0;
+    CHECK(!sst_backup_saves(saves, dir, 0, out, sizeof out, why, sizeof why));
+    CHECK(strstr(why, "too many backups this second") != NULL);
+    count(dir, &complete, &staging); CHECK(complete == 100 && staging == 0);
+}
+
 static void test_save_is_never_modified(void) {
     char out[1024], why[256], p[700];
     snprintf(p, sizeof p, "%s/wiiking2.sav", saves);
@@ -234,6 +351,10 @@ int main(void) {
     test_clock_skew_never_prunes_the_new_backup();
     test_small_clock_step_back_keeps_order();
     test_paths();
+    test_path_limits_fail_closed();
+    test_odd_entries();
+    test_invalid_extra_names();
+    test_too_many_backups_in_one_second();
     test_save_is_never_modified();
 
     wipe(root);

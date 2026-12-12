@@ -212,6 +212,115 @@ static void check_observe_without_sender(void) {
     sst_enemies_observe(&held_actors, key, 100, 0x16d, 18, NULL, NULL); // 2 damage: used to call NULL
     assert(held_health(key) == 18);
 }
+// Permanent equipment is the only boolean item ownership besides songs and tool gifts.
+static void check_item_allow_list(void) {
+    static const unsigned equipment[] = {9,10,11,12,13,14,15,16,56,68,95,96,97,98,99,112,138,177,178,179};
+    for (unsigned item = 0; item < 520; item++) {
+        bool listed = false;
+        for (unsigned i = 0; i < sizeof equipment / sizeof *equipment; i++) listed |= equipment[i] == item;
+        bool expected = item < 510 && (listed || sst_world_song(item) || sst_chest_tool_gift((uint16_t)item));
+        assert(sst_world_flag_allowed(SST_WORLD_ITEM, item) == expected);
+    }
+    static SstWorld w; memset(&w, 0, sizeof w);
+    assert(sst_world_learn(&w, SST_WORLD_ITEM, 56) && !sst_world_learn(&w, SST_WORLD_ITEM, 56));
+    assert(sst_world_receive(&w, SST_WORLD_ITEM, 178, 1) && sst_world_pending(&w, SST_WORLD_ITEM, 178));
+    assert(!sst_world_learn(&w, SST_WORLD_ITEM, 510) && !sst_world_receive(&w, SST_WORLD_ITEM, 600, 1));
+    assert(!sst_world_flag_allowed(SST_WORLD_KINDS, 0) && !sst_world_receive(&w, SST_WORLD_KINDS, 0, 1));
+}
+// Catch-up admission: malformed areas, bad IDs, health bounds and the status text table.
+static void check_catchup_edges(void) {
+    SstPlayer p = {.active=true, .id=7, .team="team", .has_pose=true, .pose_time_ms=1000,
+        .scene={.stage="D100"}, .pose={.health=24, .max_health=24, .action=0}};
+    assert(sst_world_catchup_status(&p, "team", 1000) == SST_CATCHUP_READY);
+    p.pose.action = 3; assert(sst_world_catchup_status(&p, "team", 1000) == SST_CATCHUP_READY);
+    p.pose.action = 1; assert(sst_world_catchup_status(&p, "team", 1000) == SST_CATCHUP_BUSY);
+    p.pose.action = 0;
+    const char *bad_areas[] = {"F", "F0-1", "D10 ", "X100", "F403", "F406", "F0\xc3\xa4"};
+    for (unsigned i = 0; i < sizeof bad_areas / sizeof *bad_areas; i++) {
+        SstPlayer q = p; snprintf(q.scene.stage, sizeof q.scene.stage, "%s", bad_areas[i]);
+        assert(!sst_world_catchup_request_allowed(&q, "team"));
+        SstCatchupStatus s = sst_world_catchup_status(&q, "team", 1000);
+        assert(s == (i >= 4 && i <= 5 ? SST_CATCHUP_BOSS : SST_CATCHUP_NO_AREA));
+    }
+    SstPlayer q = p; q.id = 0;
+    assert(sst_world_catchup_status(&q, "team", 1000) == SST_CATCHUP_UNAVAILABLE && !sst_world_catchup_request_allowed(&q, "team"));
+    assert(sst_world_catchup_status(&p, NULL, 1000) == SST_CATCHUP_UNAVAILABLE && !sst_world_catchup_request_allowed(&p, NULL));
+    q = p; q.pose.health = 25; assert(sst_world_catchup_status(&q, "team", 1000) == SST_CATCHUP_INVALID_HEALTH);
+    q = p; q.pose.health = q.pose.max_health = 84; assert(sst_world_catchup_status(&q, "team", 1000) == SST_CATCHUP_INVALID_HEALTH);
+    q = p; q.pose.health = q.pose.max_health = 80; assert(sst_world_catchup_status(&q, "team", 1000) == SST_CATCHUP_READY);
+    const char *seen[16] = {0};
+    for (unsigned s = SST_CATCHUP_READY; s <= SST_CATCHUP_TRIAL; s++) {
+        seen[s] = sst_world_catchup_text((SstCatchupStatus)s);
+        assert(seen[s] && *seen[s]);
+        for (unsigned t = 0; t < s; t++) assert(strcmp(seen[s], seen[t])); // every state reads differently
+    }
+    assert(!strcmp(sst_world_catchup_text((SstCatchupStatus)99), sst_world_catchup_text(SST_CATCHUP_UNAVAILABLE)));
+}
+// Remote enemy events and native defeat flags outside ordinary D/F areas, or with keys whose
+// profile/ID halves disagree, never touch an actor.
+static SstEnemyTrack *track_of(SstEnemies *e, uint64_t key) {
+    for (unsigned i = 0; i < SST_ENEMIES; i++) if (e->actors[i].used && e->actors[i].key == key) return &e->actors[i];
+    return NULL;
+}
+static void check_enemy_gates(void) {
+    static SstEnemies e; memset(&e, 0, sizeof e);
+    SstScene scene = {.stage="D100"};
+    uint64_t key = sst_world_enemy_key(0x16d, 12, 0x1234);
+    sst_enemies_begin(&e, &scene, 1);
+    count = 0;
+    sst_enemies_observe(&e, key, 50, 0x16d, 20, send_event, NULL);
+    SstEnemyEvent hit = {.scene=scene, .key=key, .from=2, .sequence=1, .profile=0x16d, .damage=2, .health=18};
+    SstEnemyEvent bad = hit; bad.key = sst_world_enemy_key(0x16e, 12, 0x1234);
+    assert(!sst_enemies_exchange(&e, &bad, send_event, NULL));
+    bad = hit; bad.key = sst_world_enemy_key(0x16d, 0xffff, 0x1234); bad.sequence = 2;
+    assert(!sst_enemies_exchange(&e, &bad, send_event, NULL));
+    bad = hit; snprintf(bad.scene.stage, sizeof bad.scene.stage, "B100"); bad.sequence = 3;
+    assert(!sst_enemies_exchange(&e, &bad, send_event, NULL));
+    bad = hit; snprintf(bad.scene.stage, sizeof bad.scene.stage, "S100"); bad.sequence = 4;
+    assert(!sst_enemies_exchange(&e, &bad, send_event, NULL));
+    bad = hit; bad.from = 0; assert(!sst_enemies_exchange(&e, &bad, send_event, NULL));
+    bad = hit; bad.damage = 1001; assert(!sst_enemies_exchange(&e, &bad, send_event, NULL));
+    bad = hit; bad.snapshot = true; assert(!sst_enemies_exchange(&e, &bad, send_event, NULL));
+    assert(track_of(&e, key)->health == 20 && count == 0);
+    assert(sst_enemies_exchange(&e, &hit, send_event, NULL) && track_of(&e, key)->health == 18);
+    // Live observation: instance 0, mismatched halves or a boss/trial area are ignored.
+    sst_enemies_observe_live(&e, key, 0, 0x16d, 1, send_event, NULL);
+    sst_enemies_observe_live(&e, key, 50, 0x16e, 1, send_event, NULL);
+    sst_enemies_observe_live(&e, sst_world_enemy_key(0x16d, 0xffff, 1), 50, 0x16d, 1, send_event, NULL);
+    sst_enemies_observe(&e, key, 50, 0x16d, 1001, send_event, NULL); // implausible health
+    assert(track_of(&e, key)->health == 18 && count == 0);
+    // Defeat flags: the actor is unseen this frame and its native flag is set.
+    static uint8_t flags[8192]; memset(flags, 0, sizeof flags);
+    sst_enemies_begin(&e, &scene, 1); // same visit: actors kept, marked unseen
+    flags[2 * (12 / 16) + 1] |= 1u << (12 - 8); // little-endian u16 words, bit 12
+    sst_enemies_defeat_flags(&e, flags, 4096, send_event, NULL);
+    sst_enemies_defeat_flags(&e, flags, sizeof flags, NULL, NULL);
+    sst_enemies_defeat_flags(&e, NULL, sizeof flags, send_event, NULL);
+    assert(count == 0);
+    // Without a prior "seen and not defeated" frame the flag is stale data: nothing is sent.
+    sst_enemies_defeat_flags(&e, flags, sizeof flags, send_event, NULL);
+    assert(count == 0 && track_of(&e, key)->health == 18);
+    static SstEnemies boss; memset(&boss, 0, sizeof boss);
+    const char *gated[] = {"B100", "S000", "F403", "x100"};
+    for (unsigned i = 0; i < sizeof gated / sizeof *gated; i++) {
+        SstScene s = {0}; snprintf(s.stage, sizeof s.stage, "%s", gated[i]);
+        boss = e; boss.scene = s;
+        for (unsigned a = 0; a < SST_ENEMIES; a++) boss.actors[a].defeat_clear = true;
+        sst_enemies_defeat_flags(&boss, flags, sizeof flags, send_event, NULL);
+        assert(count == 0 && track_of(&boss, key)->health == 18);
+    }
+    // In an ordinary area the same armed actor reports its defeat exactly once.
+    track_of(&e, key)->defeat_clear = true;
+    sst_enemies_defeat_flags(&e, flags, sizeof flags, send_event, NULL);
+    assert(count == 1 && sent[0].health == 0 && sent[0].snapshot && track_of(&e, key)->health == 0);
+    sst_enemies_defeat_flags(&e, flags, sizeof flags, send_event, NULL);
+    assert(count == 1);
+    // Recovery requests outside the enum are refused.
+    SstRecovery pending = SST_RECOVER_NONE; uint16_t target = 0;
+    assert(!sst_world_merge_request(&pending, &target, (SstRecovery)(SST_RECOVER_PEER + 1), 3));
+    assert(pending == SST_RECOVER_NONE);
+    count = 0; // later checks count their own events
+}
 int main(void) {
     check_observe_without_sender();
     check_scene_catchup();
@@ -219,6 +328,9 @@ int main(void) {
     check_story_policy_truthful();
     check_inbox();
     check_rejoined_sender();
+    check_item_allow_list();
+    check_catchup_edges();
+    check_enemy_gates();
     // Song ownership is set-only progress; it must not widen unreviewed chest rewards.
     SstWorld songs={0};
     for(unsigned item=186;item<=193;item++) {

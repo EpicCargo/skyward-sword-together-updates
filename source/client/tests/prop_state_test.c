@@ -207,8 +207,108 @@ static void bounded_cache(void) {
     p.key.placed_id++;
     assert(!sst_props_update(&s, SST_MAX_PLAYERS + 1, 1, &p, 1000));
 }
+// Unbound roster: an ID returning with a newer generation is a new stream. Its old incarnation's
+// targets end (tombstones stay), its watermarks restart, and an older generation is refused.
+static void returning_generation(void) {
+    SstProp a = vase(20), b = vase(21), broken = vase(22), out; SstPropState s = {0};
+    sst_props_begin(&s, &a.scene, 1);
+    a.sequence = 50; assert(sst_props_update(&s, 3, 7, &a, 1000));
+    broken.phase = SST_PROP_BREAK; broken.sequence = 51; assert(sst_props_update(&s, 3, 7, &broken, 1000));
+    b.sequence = 1; assert(sst_props_update(&s, 3, 8, &b, 1100));
+    assert(!sst_props_get_any(&s, &a.key, 1100, &out));            // gen 7's hold ended
+    assert(sst_props_get_any(&s, &broken.key, 1100, &out) && out.phase == SST_PROP_BREAK);
+    a.sequence = 1; assert(sst_props_update(&s, 3, 8, &a, 1100));  // watermark restarted
+    assert(sst_props_get(&s, &a.key, 1100, &out) && out.presence_generation == 8);
+    a.sequence = 99; assert(!sst_props_update(&s, 3, 7, &a, 1100)); // old incarnation refused
+    broken.phase = SST_PROP_CARRY; broken.sequence = 2;
+    assert(!sst_props_update(&s, 3, 8, &broken, 1100));              // nothing revives a broken object
+}
+// A non-owner's PLACE replaces another player's carry only once that carry went stale.
+static void stale_carry_place(void) {
+    SstProp p = vase(30), out; SstPropState s = {0};
+    sst_props_begin(&s, &p.scene, 1);
+    assert(sst_props_update(&s, 1, 1, &p, 1000));
+    p.phase = SST_PROP_PLACE; p.sequence = 2;
+    assert(!sst_props_update(&s, 2, 1, &p, 1000 + SST_PROP_FRESH_MS));
+    p.sequence = 3;
+    assert(sst_props_update(&s, 2, 1, &p, 1001 + SST_PROP_FRESH_MS));
+    assert(sst_props_get(&s, &p.key, UINT64_MAX, &out) && out.phase == SST_PROP_PLACE && out.from == 2);
+    // A THROW in flight is held: a fresh non-owner BREAK cannot destroy it.
+    SstProp t = vase(31); t.phase = SST_PROP_THROW; t.velocity[0] = 100;
+    assert(sst_props_update(&s, 1, 1, &t, 5000));
+    SstProp brk = vase(31); brk.phase = SST_PROP_BREAK; brk.sequence = 2;
+    assert(!sst_props_update(&s, 2, 1, &brk, 5001));
+    // DROP from a non-owner, and DROP of a key nobody holds, do nothing.
+    SstProp drop = vase(31); drop.phase = SST_PROP_DROP; drop.sequence = 3;
+    assert(!sst_props_update(&s, 2, 1, &drop, 5002));
+    drop.key.placed_id = 32; assert(!sst_props_update(&s, 1, 1, &drop, 5002));
+    assert(!sst_props_update(&s, 1, 1, &(SstProp){.phase = SST_PROP_REVOKE}, 5002));
+    // Snapshots: refused while a fresh hold is active, for PLACE over any target, and outside the area.
+    SstProp snap = vase(31); snap.phase = SST_PROP_PLACE;
+    assert(!sst_props_snapshot(&s, &snap, 5003));
+    snap.scene.room = 3; snap.key.room = 3; assert(!sst_props_snapshot(&s, &snap, 5003));
+    assert(!sst_props_snapshot(NULL, &snap, 5003));
+}
+// Host arbitration with every hold slot in use fails open (forwards, records nothing), and the
+// per-contender REVOKE spacing survives a clock that steps back.
+static void arbiter_edges(void) {
+    static SstPropArbiter a; sst_prop_arbiter_reset(&a);
+    SstProp p = vase(0);
+    for (unsigned i = 0; i < SST_PROP_HOLDS; i++) {
+        p.key.placed_id = (uint16_t)i;
+        assert(sst_prop_arbitrate(&a, "team", 1, &p, 1000).forward);
+    }
+    SstPropArbiter before = a;
+    p.key.placed_id = SST_PROP_HOLDS; p.phase = SST_PROP_PLACE;
+    SstPropVerdict v = sst_prop_arbitrate(&a, "team", 1, &p, 1000);
+    assert(v.forward && !v.revoke && !memcmp(&a, &before, sizeof a));
+    p.phase = SST_PROP_CARRY; v = sst_prop_arbitrate(&a, "team", 1, &p, 1000);
+    assert(v.forward && !memcmp(&a, &before, sizeof a));
+    // Invalid input forwards nothing.
+    assert(!sst_prop_arbitrate(&a, NULL, 1, &p, 1000).forward && !sst_prop_arbitrate(&a, "team", 0, &p, 1000).forward);
+    p.phase = SST_PROP_REVOKE; assert(!sst_prop_arbitrate(&a, "team", 1, &p, 1000).forward);
+    // Contender 2 against holder 1 (outside the contest window): revoked, then spaced.
+    sst_prop_arbiter_reset(&a);
+    p = vase(5); assert(sst_prop_arbitrate(&a, "team", 1, &p, 1000).forward);
+    v = sst_prop_arbitrate(&a, "team", 2, &p, 1400);
+    assert(!v.forward && v.revoke && v.revoke_to == 2 && v.revoke_event.holder == 1);
+    v = sst_prop_arbitrate(&a, "team", 2, &p, 1500); assert(!v.forward && !v.revoke);
+    v = sst_prop_arbitrate(&a, "team", 2, &p, 1300); assert(!v.forward && v.revoke); // clock stepped back
+    sst_prop_arbiter_release(&a, 0); sst_prop_arbiter_release(NULL, 1);
+    sst_prop_arbiter_prune(&a, NULL, 1); // count without seats: ignored
+    p.phase = SST_PROP_PLACE; v = sst_prop_arbitrate(&a, "team", 1, &p, 1500);
+    assert(v.forward);
+    // Snapshots need a team, an area and a callback.
+    sst_prop_arbiter_snapshots(&a, NULL, &p.scene, NULL, NULL);
+}
+// Host REVOKE handling on the sender: only a valid revoke for a held, unrevoked key in the
+// ledger's area cancels exactly that acquisition.
+static void local_revoke_edges(void) {
+    SstPropLocal l = {0}; SstProp held = vase(9), r = vase(9);
+    r.phase = SST_PROP_REVOKE; r.holder = 4;
+    assert(!sst_prop_local_revoke(&l, &r, 2)); // no area yet
+    held.sequence = 10; assert(sst_prop_local_outgoing(&l, &held));
+    assert(!sst_prop_local_revoke(NULL, &r, 2) && !sst_prop_local_revoke(&l, NULL, 2));
+    assert(!sst_prop_local_revoke(&l, &r, 4));                  // the winner is this player
+    SstProp wrong_phase = r; wrong_phase.phase = SST_PROP_DROP; wrong_phase.holder = 0;
+    assert(!sst_prop_local_revoke(&l, &wrong_phase, 2));
+    SstProp elsewhere = r; elsewhere.scene.room = 5; elsewhere.key.room = 5;
+    assert(!sst_prop_local_revoke(&l, &elsewhere, 2));
+    SstProp unknown = r; unknown.key.placed_id = 77; assert(!sst_prop_local_revoke(&l, &unknown, 2));
+    r.sequence = 9; assert(!sst_prop_local_revoke(&l, &r, 2));  // older acquisition's revoke
+    r.sequence = 10; assert(sst_prop_local_revoke(&l, &r, 2));
+    assert(!sst_prop_local_revoke(&l, &r, 2));                  // exactly once
+    held.sequence = 11; assert(!sst_prop_local_outgoing(&l, &held)); // native release pending
+    SstProp drops[2];
+    assert(!sst_prop_local_release(&l, drops, 2) && !sst_prop_local_release(&l, NULL, 2) && !sst_prop_local_release(NULL, drops, 2));
+    // A settled object that was never tracked needs no ledger entry.
+    SstProp settled = vase(10); settled.phase = SST_PROP_PLACE;
+    assert(sst_prop_local_outgoing(&l, &settled) && !sst_prop_local_outgoing(&l, &r) && !sst_prop_local_outgoing(NULL, &settled));
+    assert(!sst_prop_local_leave(NULL, &held.scene, drops, 2));
+}
 int main(void) {
     wire(); validation(); reviewed_profiles(); ownership(); lifecycle(); bounded_cache();
+    returning_generation(); stale_carry_place(); arbiter_edges(); local_revoke_edges();
     puts("props: strict wire/matrix validation, reviewed profiles/subtypes, exact identity, ownership, expiry, placement, generations and bounds PASS");
     return 0;
 }
