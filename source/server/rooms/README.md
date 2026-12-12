@@ -19,7 +19,7 @@ All public requests use HTTPS. Browser `Origin` headers and query parameters are
 - The host must connect before guests. Host disconnect, host protocol error, host backpressure or room expiry closes every guest and revokes the room. Create a new room after host loss.
 - Standard WebSocket protocol pings/pongs are handled by Cloudflare. They are not SST packets or application ACKs.
 
-Nonupgrade requests return 426. Errors are noncached JSON `{ "error": "stable_code" }`; examples include `rooms_disabled` 503, `method_not_allowed` 405, `host_auth_required` 401, `room_not_found` 404, `host_not_connected` 409, `room_full` 409, `host_already_connected` 409 and `room_gone` 410. Public rate checks can return 429; unknown paths return 404. Bodies over 256 bytes are rejected before parsing. Room creation retries at most eight code collisions.
+Nonupgrade requests return 426. Errors are noncached JSON `{ "error": "stable_code" }`; examples include `rooms_disabled` 503, `method_not_allowed` 405, `host_auth_required` 401, `room_not_found` 404, `host_not_connected` 409, `room_full` 409, `host_already_connected` 409 and `room_gone` 410. Public rate checks can return 429; unknown paths return 404. Bodies over 256 bytes are rejected before parsing (413); a short body that is not UTF-8 gets 400 `empty_body_required`. Room creation retries at most eight code collisions.
 
 ## Binary and credit framing
 

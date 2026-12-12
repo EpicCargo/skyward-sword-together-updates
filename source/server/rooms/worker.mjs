@@ -104,7 +104,9 @@ export default {
       if (url.protocol !== "https:" || request.headers.has("Origin") || url.search) return json(403, "request_not_allowed");
       if (url.pathname === "/api/rooms") {
         if (request.method !== "POST") return json(405, "method_not_allowed");
-        let body; try { body = (await smallBody(request)).trim(); } catch { return json(413, "body_too_large"); }
+        let body;
+        try { body = (await smallBody(request)).trim(); }
+        catch (error) { return error?.message === "body too large" ? json(413, "body_too_large") : json(400, "empty_body_required"); }
         if (body && body !== "{}") return json(400, "empty_body_required");
         // Per-network first: a source already over its own budget must not keep
         // spending the shared per-location creation budget of everyone else.

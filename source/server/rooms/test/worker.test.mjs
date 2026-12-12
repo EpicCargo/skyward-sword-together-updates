@@ -86,7 +86,9 @@ test("public surface rejects disabled, malformed, cross-origin and unbounded req
   assert.equal(CODE_ALPHABET.length, 32); assert.equal(new Set(CODE_ALPHABET).size, 32);
   for (const [path, options, status] of [["/api/rooms", {}, 405], ["/rooms", {}, 404],
     ["/api/rooms?token=x", { method: "POST" }, 403], ["/api/rooms", { method: "POST", headers: { Origin: "https://other.example" } }, 403],
-    ["/api/rooms", { method: "POST", body: "x".repeat(257) }, 413], ["/api/rooms", { method: "POST", body: '{"token":"x"}' }, 400]]) {
+    ["/api/rooms", { method: "POST", body: "x".repeat(257) }, 413], ["/api/rooms", { method: "POST", body: '{"token":"x"}' }, 400],
+    // A short body that is not UTF-8 is malformed, not too large.
+    ["/api/rooms", { method: "POST", body: new Uint8Array([0x7b, 0xff, 0x7d]) }, 400]]) {
     assert.equal((await worker.fetch(request(path, options), env)).status, status);
   }
   env.CREATE_LIMITER.limit = async () => ({ success: false });
