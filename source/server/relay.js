@@ -430,10 +430,12 @@ function udpValid(b, last) {
 }
 // SstUdpBudget token bucket: sst_udp_feedback and sst_udp_spend_share with C unsigned arithmetic.
 const udpBudget = () => ({ at: 0, credit: 0, rate: 0 });
-function udpFeedback(b, good) {
+function udpFeedback(b, good, share) { // sst_udp_feedback_share: same rate*share/4 cap as the bucket
+  if (!share) share = 1;
   if (!b.rate) b.rate = 6000;
   b.rate = good ? (b.rate < 23500 ? b.rate + 500 : 24000) : (b.rate > 3000 ? Math.floor(b.rate / 2) : 1500);
-  if (b.credit > Math.floor(b.rate / 4)) b.credit = Math.floor(b.rate / 4);
+  const cap = Math.floor(b.rate * share / 4);
+  if (b.credit > cap) b.credit = cap;
 }
 function udpSpendShare(b, now, bytes, reserve, share) {
   if (!share) share = 1;
@@ -914,7 +916,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
         if (body.length === 4 && p.udpOffered) {
           const probe = body.readUInt32LE(0), behind = (p.udpProbe - probe) >>> 0;
           p.udpReady = !!probe && behind < 4 && nowMs() - p.udpAt < UDP.TIMEOUT;
-          udpFeedback(p.udpBudget, p.udpReady);
+          udpFeedback(p.udpBudget, p.udpReady, udpShare(p));
         }
         break;
       case UDP.SCENE: // the sender's scene barrier: publish its epoch and cookie to the room, itself included

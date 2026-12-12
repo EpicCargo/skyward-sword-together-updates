@@ -86,10 +86,17 @@ static inline bool sst_udp_valid(const uint8_t *p, size_t n, const uint8_t token
 }
 // Small token bucket. Probe loss halves the budget; successful probes grow it slowly.
 typedef struct { uint64_t at; unsigned credit, rate; } SstUdpBudget;
-static inline void sst_udp_feedback(SstUdpBudget *b, bool good) {
+// `share` as in sst_udp_spend_share: feedback clamps credit to the same rate*share/4 cap that
+// bucket refills to, so a READY reply does not trim a fan-in bucket to one sender's burst.
+static inline void sst_udp_feedback_share(SstUdpBudget *b, bool good, unsigned share) {
+    if (!share) share=1;
     if (!b->rate) b->rate=6000;
     b->rate=good ? (b->rate<23500 ? b->rate+500 : 24000) : (b->rate>3000 ? b->rate/2 : 1500);
-    if (b->credit>b->rate/4) b->credit=b->rate/4;
+    uint64_t cap=(uint64_t)b->rate*share/4;
+    if (b->credit>cap) b->credit=(unsigned)cap;
+}
+static inline void sst_udp_feedback(SstUdpBudget *b, bool good) {
+    sst_udp_feedback_share(b,good,1);
 }
 // Replaceable enemy motion must never starve player poses (they drive owner election and
 // avatars): spend only if `reserve` bytes of credit remain afterwards.
