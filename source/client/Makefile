@@ -257,6 +257,8 @@ test: $(B)/prop_roster_test $(B)/origin_test $(B)/geometry_only_test $(B)/phase_
 	node tests/relay_udp_port0_test.js
 	# Internet-facing limits: total and per-address connection caps, pre-HELLO deadline, stats.
 	node tests/relay_limits_test.js
+	# Optional --state-dir persistence: restart/crash replay parity, corrupt files, hostile names, debounce, caps.
+	node tests/relay_state_test.js
 	node tests/relay_parity_test.js $(B)/host_fixture
 	# Seeded wire fuzz of server/relay.js and the room worker (a few seconds each, fixed seed);
 	# `node tests/relay_fuzz_test.js --long` (and worker_fuzz_test.mjs --long) explore for 10 minutes.
