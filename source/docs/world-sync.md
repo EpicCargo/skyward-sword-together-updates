@@ -495,3 +495,6 @@ additional skinned cache misses through reload and selective rigid eviction.
 No new assets or pose fields are transmitted; 8 MiB/2048-sample caps remain.
 Hand variants, independent equipment, other routes and full campaign/internet
 validation remain unfinished. Boss sync stays off.
+
+
+**Live check 2026-12-11 (build bd32904):** Sky Keep room flags 694, 695, 697, 698, 699 and 701 reached a joiner when the host entered those rooms (harness `story_skykeep`); 696 did not arrive in that run. The Triforce/ending checks still need the test-only `storyflag` dev command (engine 0106) or a human.

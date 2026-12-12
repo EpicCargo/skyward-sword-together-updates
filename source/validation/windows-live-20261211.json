@@ -45,6 +45,11 @@
       "outcome": "warped-carrying",
       "host_drop_sent_before_leaving": true,
       "evidence": "host warped while carrying (action 3) from F001r to F000; DROP id=119 sent before the area change"
+    },
+    "story_skykeep": {
+      "status": "pass",
+      "seed": "test-fixtures/sword-postintro",
+      "evidence": "host dev-warped through 7 Sky Keep rooms; guest applied room flags 694,695,697,698,699,701 via shared story sync; 696 did not arrive (not set by entering its room, or mapping differs); host applied none of them"
     }
   },
   "summary_json": "build dir live-queue-results/20261211T221245/summary.json"
