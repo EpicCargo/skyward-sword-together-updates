@@ -85,8 +85,10 @@ static void invalid_and_busy_pose_guards(void) {
 static void local_reloads_wrong_layer_and_reset(void) {
     SstPlayer p=player();SstTeleport s={0};SstScene other=area("F009r",0,0,0);
     assert(sst_teleport_begin(&s,&p,5,1000));assert(step(&s,&p,other,true,30,1001).action==SST_TELEPORT_LOAD_AREA);assert(sst_teleport_load_accepted(&s,s.nonce,30));
+    // The game chose another story layer: refuse after the settle time, not after 45 s.
     SstScene wrong=p.scene;wrong.layer++;assert(step(&s,&p,wrong,true,31,1400).action==SST_TELEPORT_WAIT);
-    assert(!s.arrived);assert(step(&s,&p,wrong,true,31,46002).reason==SST_TELEPORT_REASON_TIMEOUT);
+    assert(!s.arrived);assert(step(&s,&p,wrong,true,31,1400+SST_TELEPORT_SETTLE_MS-1).action==SST_TELEPORT_WAIT);
+    assert(step(&s,&p,wrong,true,31,1400+SST_TELEPORT_SETTLE_MS).reason==SST_TELEPORT_REASON_STORY_LAYER && !s.active);
     assert(sst_teleport_begin(&s,&p,5,50000));assert(step(&s,&p,other,true,30,50001).action==SST_TELEPORT_LOAD_AREA);assert(sst_teleport_load_accepted(&s,s.nonce,30));
     p.pose_time_ms=51000;assert(step(&s,&p,p.scene,true,31,51000).action==SST_TELEPORT_WAIT);
     p.pose_time_ms=51001;assert(step(&s,&p,p.scene,true,32,51002).reason==SST_TELEPORT_REASON_LOCAL_INSTANCE);
@@ -98,11 +100,117 @@ static void local_reloads_wrong_layer_and_reset(void) {
     p=player();strcpy(p.scene.stage,"../../bad");assert(!sst_teleport_begin(&s,&p,5,0));
     p=player();strcpy(p.scene.stage,"F000\n");assert(!sst_teleport_begin(&s,&p,5,0));
     assert(sst_teleport_step(NULL,&p,5,&other,true,1,0).action==SST_TELEPORT_IDLE);
-    for(unsigned i=0;i<=SST_TELEPORT_REASON_DONE;i++)assert(sst_teleport_reason_text((SstTeleportReason)i)[0]);
+    for(unsigned i=0;i<=SST_TELEPORT_REASON_LAST;i++)assert(sst_teleport_reason_text((SstTeleportReason)i)[0]);
+}
+static SstTeleportDecision lstep(SstTeleport *s,SstPlayer *p,SstTeleportLocal l,uint64_t now) {
+    return sst_teleport_step_local(s,p,5,&l,now);
+}
+static SstTeleportLocal here_local(SstScene scene,uint32_t instance) {
+    return (SstTeleportLocal){.scene=scene,.instance=instance,.ready=true,.known=true,.health=12};
+}
+static void boss_arena_is_per_player(void) {
+    SstScene b=area("B100",0,1,0),spring=area("B100_1",0,1,0);
+    assert(sst_teleport_boss_arena(&b) && !sst_teleport_boss_arena(&spring));
+    SstScene b2=area("B201",0,0,2);assert(sst_teleport_boss_arena(&b2));
+    SstPlayer p=player();assert(!sst_teleport_boss_arena(&p.scene));
+    // Cross-area into a boss room is refused before any load, even before a boss flag is published.
+    p.scene=b;p.has_pose=false;SstTeleport s={0};assert(sst_teleport_begin(&s,&p,5,1000));
+    SstTeleportDecision d=lstep(&s,&p,here_local(area("F000",0,0,0),30),1001);
+    assert(d.action==SST_TELEPORT_CANCEL && d.reason==SST_TELEPORT_REASON_BOSS_ARENA && !s.active);
+    assert(strstr(sst_teleport_reason_text(d.reason),"boss"));
+    // Already in the same arena layer (e.g. both at the door): position-only placement is fine.
+    p=player();p.scene=b;assert(sst_teleport_begin(&s,&p,5,1000));
+    assert(lstep(&s,&p,here_local(b,30),1001).action==SST_TELEPORT_PLACE);
+    // A miniboss arena is an ordinary room: the published encounter bit refuses it.
+    p=player();p.pose.equip_flags=0x80;assert(sst_teleport_begin(&s,&p,5,1000));
+    assert(lstep(&s,&p,here_local(area("F000",0,0,0),30),1001).reason==SST_TELEPORT_REASON_BOSS);
+}
+static void teammate_cutscene_flight_or_menu(void) {
+    // Cross-area: a teammate in a cutscene is not loaded toward; the wait ends in a clear busy notice.
+    SstPlayer p=player();p.pose.equip_flags=0x40;SstTeleport s={0};SstScene far=area("F000",0,0,0);
+    assert(sst_teleport_begin(&s,&p,5,1000));
+    SstTeleportDecision d=lstep(&s,&p,here_local(far,30),1001);
+    assert(d.action==SST_TELEPORT_WAIT && d.reason==SST_TELEPORT_REASON_WAIT_PLAYER && !s.loading);
+    p.pose_time_ms=16000;d=lstep(&s,&p,here_local(far,30),16001);
+    assert(d.action==SST_TELEPORT_CANCEL && d.reason==SST_TELEPORT_REASON_PLAYER_BUSY);
+    // Sky: a teammate on the loftwing (non-ground action) is not loaded toward either.
+    p=player();strcpy(p.scene.stage,"F020");p.pose.action=40;assert(sst_teleport_begin(&s,&p,5,1000));
+    assert(lstep(&s,&p,here_local(far,30),1001).reason==SST_TELEPORT_REASON_WAIT_PLAYER);
+    p.pose.action=0;p.pose_time_ms=1500;d=lstep(&s,&p,here_local(far,30),1501);
+    assert(d.action==SST_TELEPORT_LOAD_AREA && !strcmp(d.scene.stage,"F020"));
+    // Same area: the cutscene ends, then placement happens.
+    p=player();p.pose.equip_flags=0x40;assert(sst_teleport_begin(&s,&p,5,1000));
+    assert(lstep(&s,&p,here_local(p.scene,30),1001).reason==SST_TELEPORT_REASON_WAIT_PLAYER);
+    p.pose.equip_flags=0;assert(lstep(&s,&p,here_local(p.scene,30),1002).action==SST_TELEPORT_PLACE);
+}
+static void teammate_loading_or_moved(void) {
+    // A teammate's SCENE bumps presence AND changes area: the notice must say they moved.
+    SstPlayer p=player();SstTeleport s={0};SstScene far=area("F000",0,0,0);
+    assert(sst_teleport_begin(&s,&p,5,1000));
+    p.presence_generation++;p.scene=area("F001r",1,1,0);p.has_pose=false;p.udp_scene=0;
+    assert(lstep(&s,&p,here_local(far,30),1001).reason==SST_TELEPORT_REASON_TARGET_AREA);
+    // Moved while the local load was running: cancelled before a stale placement.
+    p=player();assert(sst_teleport_begin(&s,&p,5,1000));
+    assert(lstep(&s,&p,here_local(far,30),1001).action==SST_TELEPORT_LOAD_AREA);assert(sst_teleport_load_accepted(&s,s.nonce,30));
+    p.scene.room=3;assert(lstep(&s,&p,here_local(p.scene,31),1500).reason==SST_TELEPORT_REASON_TARGET_AREA);
+    // Same-area reload (mid-load teammate): new presence, same area.
+    p=player();assert(sst_teleport_begin(&s,&p,5,1000));p.presence_generation++;
+    assert(lstep(&s,&p,here_local(p.scene,30),1001).reason==SST_TELEPORT_REASON_REJOINED);
+    // Teammate pose went stale (they are loading): wait, never place at an old pose.
+    p=player();assert(sst_teleport_begin(&s,&p,5,1000));
+    assert(lstep(&s,&p,here_local(p.scene,30),2500).reason==SST_TELEPORT_REASON_WAIT_POSE);
+}
+static void local_dead_carry_boss_busy(void) {
+    SstPlayer p=player();SstTeleport s={0};SstTeleportLocal l=here_local(p.scene,30);
+    l.health=0;assert(sst_teleport_begin(&s,&p,5,1000));
+    SstTeleportDecision d=lstep(&s,&p,l,1001);assert(d.action==SST_TELEPORT_CANCEL && d.reason==SST_TELEPORT_REASON_LOCAL_DEAD);
+    l=here_local(p.scene,30);l.equip_flags=SST_POSE_CONTEXT_SMALL_CARRY;assert(sst_teleport_begin(&s,&p,5,1000));
+    assert(lstep(&s,&p,l,1001).reason==SST_TELEPORT_REASON_LOCAL_CARRY);
+    l.equip_flags=SST_POSE_CONTEXT_UNSUPPORTED;assert(sst_teleport_begin(&s,&p,5,1000)); // barrel / big pot
+    assert(lstep(&s,&p,l,1001).reason==SST_TELEPORT_REASON_LOCAL_CARRY);
+    l.equip_flags=SST_POSE_CONTEXT_SMALL_CARRY;l.scene=area("F000",0,0,0);assert(sst_teleport_begin(&s,&p,5,1000));
+    assert(lstep(&s,&p,l,1001).reason==SST_TELEPORT_REASON_LOCAL_CARRY && !s.loading); // no load with a pot in hand
+    l=here_local(area("F000",0,0,0),30);l.equip_flags=0x80;assert(sst_teleport_begin(&s,&p,5,1000));
+    assert(lstep(&s,&p,l,1001).reason==SST_TELEPORT_REASON_LOCAL_BOSS);
+    // Sword/motion bits alone are not a carry.
+    l=here_local(p.scene,30);l.equip_flags=0x23;assert(sst_teleport_begin(&s,&p,5,1000));
+    assert(lstep(&s,&p,l,1001).action==SST_TELEPORT_PLACE);
+    // Unreadable local facts only wait; a long local wait names the local cause.
+    l=(SstTeleportLocal){.scene=p.scene,.instance=30};assert(sst_teleport_begin(&s,&p,5,1000));
+    assert(lstep(&s,&p,l,1001).reason==SST_TELEPORT_REASON_WAIT_LOCAL);
+    assert(lstep(&s,&p,l,16001).reason==SST_TELEPORT_REASON_LOCAL_BUSY);
+    assert(sst_teleport_step_local(&s,&p,5,NULL,16002).action==SST_TELEPORT_IDLE);
+    assert(sst_teleport_begin(&s,&p,5,1000));assert(sst_teleport_step_local(&s,&p,5,NULL,1001).reason==SST_TELEPORT_REASON_WAIT_LOCAL);
+}
+static void locked_area_or_layer_after_load(void) {
+    // The game loads another area (e.g. a dungeon not open in this save): refuse quickly.
+    SstPlayer p=player();SstTeleport s={0};SstScene far=area("F000",0,0,0),other=area("F001r",2,0,0);
+    assert(sst_teleport_begin(&s,&p,5,1000));
+    assert(lstep(&s,&p,here_local(far,30),1001).action==SST_TELEPORT_LOAD_AREA);assert(sst_teleport_load_accepted(&s,s.nonce,30));
+    // Old actor still alive in the old area: plain wait, no refusal.
+    assert(lstep(&s,&p,here_local(far,30),1200).reason==SST_TELEPORT_REASON_WAIT_LOAD);
+    assert(lstep(&s,&p,here_local(far,30),5000).action==SST_TELEPORT_WAIT);
+    // A brief mismatch that settles into the target is not refused.
+    assert(lstep(&s,&p,here_local(other,31),6000).action==SST_TELEPORT_WAIT);
+    assert(lstep(&s,&p,here_local(p.scene,31),6100).action==SST_TELEPORT_WAIT && s.arrived);
+    s=(SstTeleport){0};assert(sst_teleport_begin(&s,&p,5,1000));
+    assert(lstep(&s,&p,here_local(far,30),1001).action==SST_TELEPORT_LOAD_AREA);assert(sst_teleport_load_accepted(&s,s.nonce,30));
+    assert(lstep(&s,&p,here_local(other,31),6000).action==SST_TELEPORT_WAIT);
+    SstTeleportDecision d=lstep(&s,&p,here_local(other,31),6000+SST_TELEPORT_SETTLE_MS);
+    assert(d.action==SST_TELEPORT_CANCEL && d.reason==SST_TELEPORT_REASON_LOAD_ELSEWHERE);
+    // Not ready (loading screen) never counts toward the settle time.
+    s=(SstTeleport){0};assert(sst_teleport_begin(&s,&p,5,1000));
+    assert(lstep(&s,&p,here_local(far,30),1001).action==SST_TELEPORT_LOAD_AREA);assert(sst_teleport_load_accepted(&s,s.nonce,30));
+    SstTeleportLocal busy=here_local(other,31);busy.ready=false;
+    assert(lstep(&s,&p,busy,6000).reason==SST_TELEPORT_REASON_WAIT_LOCAL);
+    assert(lstep(&s,&p,busy,9000).reason==SST_TELEPORT_REASON_WAIT_LOCAL);
+    assert(lstep(&s,&p,here_local(other,31),9001).action==SST_TELEPORT_WAIT);
 }
 int main(void) {
     same_area_without_recovery();crossing_load_ack_and_fresh_arrival();source_identity_and_timeouts();
     invalid_and_busy_pose_guards();local_reloads_wrong_layer_and_reset();
+    boss_arena_is_per_player();teammate_cutscene_flight_or_menu();teammate_loading_or_moved();
+    local_dead_carry_boss_busy();locked_area_or_layer_after_load();
     puts("peer teleport policy PASS: exact fresh pose, acknowledged load, new actor/arrival sample, cancellation guards; no state/progress requests");
     return 0;
 }

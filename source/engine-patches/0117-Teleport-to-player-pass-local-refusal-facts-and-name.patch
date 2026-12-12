@@ -1,0 +1,70 @@
+From b1ea81aa68515a63dd02058999541d4d4892bd36 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Sat, 12 Dec 2026 01:42:51 -0500
+Subject: [PATCH] Teleport to player: pass local refusal facts and name a stale
+ click
+
+Use sst_teleport_step_local with a second read of the verified local
+actor, so a defeated player, a carried object or a local boss fight
+refuse with a clear notice instead of waiting 15 s for a timeout.
+A request whose teammate moved before the game thread ran now says
+the player changed areas instead of "no longer available".
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/hle/sst_dev.c | 19 ++++++++++++++++---
+ 1 file changed, 16 insertions(+), 3 deletions(-)
+
+diff --git a/runtime/hle/sst_dev.c b/runtime/hle/sst_dev.c
+index af4abce..2eae596 100644
+--- a/runtime/hle/sst_dev.c
++++ b/runtime/hle/sst_dev.c
+@@ -8,6 +8,7 @@
+ #include "../sst/sst_destinations.h"
+ #include "../sst/sst_teleport.h"
+ #include "../sst/sst_host.h"
++#include "../sst/sst_world.h"
+ #include <math.h>
+ #include <pthread.h>
+ extern bool menu_input_captured(void);
+@@ -246,14 +247,16 @@ static void dev_update(Cpu *c) {
+         if(now<pending_since || now-pending_since>SST_TELEPORT_WAIT_TIMEOUT_MS){finish(false,"Teleport request expired");in_dev=false;return;}
+         if(!bindings){finish(false,"Developer tools require the supported SSHD 1.0.0 build");in_dev=false;return;}
+         if(request.kind==SST_DEV_PEER) {
+-            SstPlayer peers[SST_MAX_PLAYERS];int n=sst_net_players(peers,SST_MAX_PLAYERS);bool begun=false;
++            SstPlayer peers[SST_MAX_PLAYERS];int n=sst_net_players(peers,SST_MAX_PLAYERS);bool begun=false,present=false;
++            for(int i=0;i<n;i++)if(peers[i].active && peers[i].id==request.peer)present=true;
+             if(sst_net_status(NULL,0)==SST_ONLINE && sst_net_generation()==request.connection_generation)
+                 for(int i=0;i<n;i++)if(peers[i].id==request.peer && peers[i].presence_generation==request.presence_generation &&
+                     !strcmp(peers[i].scene.stage,request.peer_scene.stage) && peers[i].scene.room==request.peer_scene.room &&
+                     peers[i].scene.layer==request.peer_scene.layer &&
+                     (!request.peer_scene_generation || !peers[i].udp_scene || request.peer_scene_generation==peers[i].udp_scene))
+                     begun=sst_teleport_begin(&teleport,&peers[i],request.connection_generation,now);
+-            if(!begun)finish(false,"Player is no longer available");
++            // Stale click: the teammate moved (SCENE also bumps presence) before the game thread ran.
++            if(!begun)finish(false,present?sst_teleport_reason_text(SST_TELEPORT_REASON_TARGET_AREA):"Player is no longer available");
+         }
+     }
+     bool travel_ready=ready && travel_action(local.pose.action) && !menu_input_captured();
+@@ -279,7 +282,17 @@ static void dev_update(Cpu *c) {
+         SstPlayer peers[SST_MAX_PLAYERS],*peer=NULL;int n=sst_net_players(peers,SST_MAX_PLAYERS);
+         for(int i=0;i<n;i++)if(peers[i].id==pending.peer)peer=&peers[i];
+         uint32_t gen=sst_net_status(NULL,0)==SST_ONLINE?sst_net_generation():UINT32_MAX;
+-        SstTeleportDecision d=sst_teleport_step(&teleport,peer,gen,&local.scene,travel_ready,local.player_instance,now);
++        // Local refusal facts (defeated, carrying, boss fight). ordinary_game() hides a
++        // defeated player as "not ready", so read the same verified actor once more.
++        SstTeleportLocal tl={.scene=local.scene,.instance=local.player_instance,.ready=travel_ready};
++        if(bindings && !ENV("SST_NO_PLAYER_READ")) {
++            SstLocal raw=sst_game_read_local(&SST_LAYOUT_SSHD_100,0);
++            if(raw.valid && raw.pose.max_health && actor_same(raw.player_address,raw.player_instance)) {
++                tl.known=true;tl.health=raw.pose.health;
++                tl.equip_flags=(uint8_t)(raw.pose.equip_flags|(sst_world_in_boss()?0x80:0));
++            }
++        }
++        SstTeleportDecision d=sst_teleport_step_local(&teleport,peer,gen,&tl,now);
+         if(d.action==SST_TELEPORT_LOAD_AREA) {
+             SstScene arrival;
+             if(!peer_arrival(&d.scene,&arrival))finish(false,"No verified arrival exists for the player's area");
+-- 
+2.43.0
+
