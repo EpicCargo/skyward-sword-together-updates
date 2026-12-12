@@ -75,8 +75,8 @@ function connect(port, name, session, team = TEAM, room = ROOM) {
       c.sock.setNoDelay(true);
       const hello = Buffer.alloc(2); hello.writeUInt16LE(PROTO);
       // A Buffer name goes out byte for byte (strBuf would already trim an incomplete character).
-      const raw = Buffer.isBuffer(name) ? Buffer.concat([Buffer.from([name.length]), name]) : strBuf(name);
-      c.sock.write(frame(HELLO, hello, raw, strBuf(room), strBuf(team), Buffer.alloc(16, session)));
+      const raw = s => Buffer.isBuffer(s) ? Buffer.concat([Buffer.from([s.length]), s]) : strBuf(s);
+      c.sock.write(frame(HELLO, hello, raw(name), strBuf(room), raw(team), Buffer.alloc(16, session)));
     });
     c.sock.on('data', chunk => {
       c.buf = Buffer.concat([c.buf, chunk]);
@@ -1177,6 +1177,18 @@ async function helloGate(backend) {
   for (const [body, why] of cases) assert.strictEqual(await rejectedHello(backend.port, body), why);
   assert.strictEqual(await rejectedHello(backend.port, Buffer.alloc(4), PING), 'Expected join request');
 }
+// sst_host.c keeps a joiner's raw team bytes and re-sends them with str() (cut on a code-point
+// boundary, never re-encoded). Teams that are not valid UTF-8 must reach teammates byte for byte.
+const RAW_TEAMS = [Buffer.from([0x74, 0xff, 0x6d]), Buffer.from([0x74, 0x65, 0x61, 0x6d, 0xc3])];
+async function rawTeam(backend, team) {
+  const a = await connect(backend.port, 'A', 80, team);
+  const b = await connect(backend.port, 'B', 81, team);
+  const isJoin = f => f.type === JOIN && f.body.readUInt16LE(0) === a.id;
+  const join = b.frames.find(isJoin) || await until(b, isJoin);
+  const n = join.body[2], at = 3 + n;
+  for (const c of [a, b]) { c.sock.destroy(); await c.done; }
+  return join.body.subarray(at + 1, at + 1 + join.body[at]).toString('hex');
+}
 async function versionGate(backend) {
   const old = Buffer.alloc(2); old.writeUInt16LE(PROTO - 1);
   const full = Buffer.concat([old, strBuf('old'), strBuf(ROOM), strBuf(TEAM), Buffer.alloc(16, 9)]);
@@ -1225,6 +1237,20 @@ async function versionGate(backend) {
       const n = await backpressure(backend);
       console.log(`backpressure ok: ${backend.name} delivered ${n} SKEL, kept ANIM and the reliable marker`);
     } catch (e) { failures++; console.error(`BACKPRESSURE FAIL: ${e.message}`); } finally { await backend.stop(); }
+  }
+  for (const [team, expected] of [[RAW_TEAMS[0], '74ff6d'], [RAW_TEAMS[1], '7465616d']]) {
+    const sent = {};
+    for (const start of [startHost, startRelay]) {
+      const backend = await start();
+      try { sent[backend.name] = await rawTeam(backend, team); }
+      catch (e) { failures++; console.error(`RAW TEAM FAIL: ${backend.name}: ${e.message}`); } finally { await backend.stop(); }
+    }
+    if (Object.keys(sent).length !== 2) continue;
+    try {
+      assert.strictEqual(sent['C host'], expected, 'C host PLAYER_JOIN team');
+      assert.strictEqual(sent['Node relay'], sent['C host'], 'relay PLAYER_JOIN team bytes differ from the host');
+      console.log(`raw team ok: team ${team.toString('hex')} reaches teammates as ${expected} on both backends`);
+    } catch (e) { failures++; console.error(`RAW TEAM FAIL: ${e.message}`); }
   }
   for (const start of [startHost, startRelay]) {
     const backend = await start();
