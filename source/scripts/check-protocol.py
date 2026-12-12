@@ -46,6 +46,8 @@ FILES = {
 
 # Canonical message names are the relay's; other spellings map onto them.
 ALIASES = {'JOIN': 'PLAYER_JOIN', 'LEAVE': 'PLAYER_LEAVE', 'HOST_ERROR': 'ERROR', 'ENEMY_ANIM': 'ANIM'}
+# Messages table rows whose body lives in a section of its own (checked there) or is a variable list.
+DOC_ROWS_ELSEWHERE = {'WELCOME', 'POSE', 'ENEMY', 'MOTION', 'ANIM', 'PROP', 'PICKUP', 'PROPS_ALL', 'PROP_EVENT'}
 # Types whose client-to-host body has a fixed layout (or a small set of them).
 FIXED_BODIES = ('HELLO', 'PING', 'SCENE', 'POSE', 'FLAG', 'WORLD_REQUEST', 'RESYNC', 'CHEST',
                 'ENEMY', 'MOTION', 'ANIM', 'SKEL', 'UDP_READY', 'UDP_SCENE')
@@ -300,6 +302,8 @@ class Facts:
             entries = self.values[fact]
             if len({v for v, _ in entries}) > 1:
                 out.append((fact, entries))
+            elif len(entries) < 2:  # nothing to compare against: an extraction went missing
+                out.append((fact, entries + [('(no second source)', 'check-protocol.py')]))
         return out
 
 
@@ -337,7 +341,10 @@ def extract(root):
         m = s[key].search(r'#define[ \t]+' + name + r'\b', name)
         return table[name], s[key].where(m.start())
 
+    relay_compared = set()
+
     def relay_entry(table, offset, key, name):
+        relay_compared.add((name, key))
         if key not in table:
             raise ExtractError(f'cannot find {name}.{key} in {relay.rel}')
         m = relay.search(r'\b' + key + r'\s*:', f'{name}.{key}', start=offset)
@@ -360,6 +367,9 @@ def extract(root):
             ('prop.big_profile', 'props_h', 'SST_PROP_BIG_PROFILE', PROP, prop_at, 'PROP', 'BIG'),
             ('prop.barrel_profile', 'props_h', 'SST_PROP_BARREL_PROFILE', PROP, prop_at, 'PROP', 'BARREL'),
             ('prop.fresh_ms', 'props_h', 'SST_PROP_FRESH_MS', PROP, prop_at, 'PROP', 'FRESH_MS'),
+            ('prop.contest_ms', 'props_h', 'SST_PROP_CONTEST_MS', PROP, prop_at, 'PROP', 'CONTEST_MS'),
+            ('prop.revoke_ms', 'props_h', 'SST_PROP_REVOKE_MS', PROP, prop_at, 'PROP', 'REVOKE_MS'),
+            ('prop.holds', 'props_h', 'SST_PROP_HOLDS', PROP, prop_at, 'PROP', 'HOLDS'),
             ('pickup.wire_max', 'pickup_h', 'SST_PICKUP_WIRE_MAX', PICKUP, pickup_at, 'PICKUP', 'WIRE_MAX'),
             ('pickup.areas', 'pickup_h', 'SST_PICKUP_AREAS', PICKUP, pickup_at, 'PICKUP', 'AREAS'),
             ('pickup.per_area', 'pickup_h', 'SST_PICKUPS_PER_AREA', PICKUP, pickup_at, 'PICKUP', 'PER_AREA'),
@@ -411,6 +421,19 @@ def extract(root):
     add('udp.header', doc_fields(block.group(1), 'the UDP datagram layout'), doc.where(block.start()))
     m = doc.search(r'Each datagram is at most (\d+) bytes', 'the UDP datagram limit')
     add('udp.max', m.group(1), doc.where(m.start()))
+    m = host.search(r'now-p->udp_probe_at<(\d+)\)', 'the UDP probe spacing')
+    add('udp.probe_gap_ms', m.group(1), host.where(m.start()))
+    v, w = relay_entry(UDP, udp_at, 'PROBE_GAP_MS', 'UDP')
+    add('udp.probe_gap_ms', v, w)
+    m = doc.search(r'at most one per (\d+) ms\) sets', 'the UDP probe spacing')
+    add('udp.probe_gap_ms', m.group(1), doc.where(m.start()))
+    # Every key of the relay's protocol tables must be compared above, or this check would
+    # silently ignore a constant added on one side only.
+    relay_compared.update({('UDP', 'OFFER'), ('UDP', 'READY'), ('UDP', 'SCENE')})  # message types
+    for tname, table in (('UDP', UDP), ('PROP', PROP), ('PICKUP', PICKUP)):
+        for key in table:
+            if (tname, key) not in relay_compared:
+                raise ExtractError(f'{relay.rel} {tname}.{key} has no C/doc counterpart in check-protocol.py')
 
     # ---- message types
     anim_type, w = define('anim_h', 'SST_ANIM_TYPE')
@@ -715,8 +738,11 @@ def extract(root):
                 raise ExtractError(f'the SKEL row of the Messages table in {doc.rel} lacks its size range')
             add('body.SKEL', f'{m.group(1)}..{m.group(2)}', where)
             continue
-        if 'per player' in body or 'see ' in body:
-            continue  # layouts documented in their own sections (checked below) or variable lists
+        if name in DOC_ROWS_ELSEWHERE:
+            continue
+        if 'see ' in body:
+            raise ExtractError(f'the {name} row of the Messages table in {doc.rel} points elsewhere; list it in '
+                               f'DOC_ROWS_ELSEWHERE if its layout is checked from another section')
         if name == 'UDP_SCENE':
             request, _, reply = body.partition('reply:')
             add('body.UDP_SCENE', doc_fields(','.join(re.findall(r'`([^`]*)`', request)), 'UDP_SCENE'), where)

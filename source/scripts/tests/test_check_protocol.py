@@ -3,20 +3,22 @@ import contextlib
 import importlib.util
 import io
 from pathlib import Path
+import re
 import shutil
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+PROTO = int(re.search(r'^#define SST_PROTO (\d+)$', (ROOT / 'client/src/sst_net.h').read_text(), re.M)[1])
 spec = importlib.util.spec_from_file_location('check_protocol', ROOT / 'scripts/check-protocol.py')
 checker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(checker)
 
 # (file, exact text, drifted text, fact that must be reported, sources the report must name)
 DRIFTS = [
-    ('server/relay.js', 'const PROTO = 47;', 'const PROTO = 48;', 'proto', ('server/relay.js', 'client/src/sst_net.h')),
-    ('launcher/sst_online.py', 'SST_PROTO = 47 ', 'SST_PROTO = 46 ', 'proto', ('launcher/sst_online.py',)),
-    ('docs/protocol.md', '# Wire protocol (version 47)', '# Wire protocol (version 45)', 'proto', ('docs/protocol.md',)),
+    ('server/relay.js', f'const PROTO = {PROTO};', f'const PROTO = {PROTO + 1};', 'proto', ('server/relay.js', 'client/src/sst_net.h')),
+    ('launcher/sst_online.py', f'SST_PROTO = {PROTO} ', f'SST_PROTO = {PROTO - 1} ', 'proto', ('launcher/sst_online.py',)),
+    ('docs/protocol.md', f'# Wire protocol (version {PROTO})', f'# Wire protocol (version {PROTO - 2})', 'proto', ('docs/protocol.md',)),
     ('client/src/sst_net.c', 'T_SKEL = 0x12', 'T_SKEL = 0x13', 'type.SKEL', ('client/src/sst_net.c', 'client/src/sst_host.c')),
     ('client/src/sst_host.c', 'PROPS_ALL = 0x34', 'PROPS_ALL = 0x37', 'type.PROPS_ALL', ('client/src/sst_host.c',)),
     # An inserted implicit enum member shifts every later auto-numbered type.
@@ -40,6 +42,10 @@ DRIFTS = [
     ('server/relay.js', 'WIRE_MAX: 110', 'WIRE_MAX: 111', 'prop.wire_max', ('server/relay.js', 'client/src/sst_props.h')),
     ('server/relay.js', "[T.POSE]: 'Invalid pose'", "[T.POSE]: 'Bad pose'", 'error.POSE', ('server/relay.js',)),
     ('server/relay.js', 'HEADER: 29', 'HEADER: 30', 'udp.header', ('server/relay.js', 'client/src/sst_udp.h')),
+    ('client/src/sst_props.h', 'SST_PROP_CONTEST_MS 250', 'SST_PROP_CONTEST_MS 300', 'prop.contest_ms',
+     ('client/src/sst_props.h', 'server/relay.js')),
+    ('docs/protocol.md', 'at most one per 100 ms) sets', 'at most one per 50 ms) sets', 'udp.probe_gap_ms',
+     ('docs/protocol.md', 'client/src/sst_host.c')),
     ('client/src/sst_pickup.h', 'SST_PICKUP_WIRE_MAX 96', 'SST_PICKUP_WIRE_MAX 95', 'pickup.wire_max',
      ('client/src/sst_pickup.h',)),
 ]
@@ -119,6 +125,18 @@ class CheckProtocolTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('type.PROP_EVENT', err)
         self.assertIn('absent', err)
+
+    def test_unchecked_relay_constant_is_an_extraction_error(self):
+        self.edit('server/relay.js', 'PROBE_GAP_MS: 100 };', 'PROBE_GAP_MS: 100, RETRY_MS: 7 };')
+        code, _, err = run(self.root)
+        self.assertEqual(code, 2)
+        self.assertIn('UDP.RETRY_MS', err)
+
+    def test_reworded_doc_row_is_an_extraction_error(self):
+        self.edit('docs/protocol.md', '| 0x06 | PING | c→s | `u32 token` |', '| 0x06 | PING | c→s | see Diagnostics |')
+        code, _, err = run(self.root)
+        self.assertEqual(code, 2)
+        self.assertIn('PING', err)
 
     def test_missing_host_case_is_an_extraction_error(self):
         self.edit('client/src/sst_host.c', '    case CHEST: {', '    case CHEST_RENAMED: {')
