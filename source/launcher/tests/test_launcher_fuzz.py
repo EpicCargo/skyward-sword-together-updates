@@ -152,7 +152,7 @@ class FuzzBase(unittest.TestCase):
         files={}
         for name in ('launcher-config.json','launcher-state.json'):
             p=self.root/name;files[name]=p.read_bytes() if p.exists() else None
-        listing=sorted(str(p.relative_to(self.root)) for p in self.root.rglob('*') if p.name not in {'launcher.log','operation.lock'})
+        listing=sorted(str(p.relative_to(self.root)) for p in self.root.rglob('*') if p.name not in {'launcher.log','launcher.log.1','operation.lock'})
         return files,listing,json.dumps(self.app.config,sort_keys=True,default=str),json.dumps(self.app.state,sort_keys=True,default=str)
 
     def idle(self):
