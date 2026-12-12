@@ -93,11 +93,12 @@ test("public surface rejects disabled, malformed, cross-origin and unbounded req
   assert.equal((await worker.fetch(request("/api/rooms", { method: "POST" }), env)).status, 429);
 });
 
-test("room creation keeps only hashed auth/metadata; role/auth/capacity errors are explicit", async () => {
+test("room creation keeps only hashed auth/metadata; role/auth/capacity errors are explicit", async t => {
+  const wall = Date.now(); t.mock.method(Date, "now", () => wall); // a stepping wall clock cannot race the expiry check
   const f = await setup(), m = f.metadata;
   assert.match(m.code, /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/); assert.match(m.host_token, /^[0-9a-f]{64}$/);
   assert.equal(m.version, 1); assert.equal(m.credit_ack, true); assert.equal(m.envelope_bytes, 8);
-  assert.ok(m.expires_at_ms > Date.now() && m.expires_at_ms <= Date.now() + TTL_MS);
+  assert.equal(m.expires_at_ms, wall + TTL_MS);
   assert.equal(m.host_url, `wss://relay.example/r/${m.code}/host`);
   assert.equal(f.ctx.alarm, m.expires_at_ms);
   assert.ok(!JSON.stringify(f.ctx.writes).includes(m.host_token));
@@ -462,6 +463,19 @@ function creationRequest(expires = Date.now() + TTL_MS / 2) {
     code: "ABC234", host_hash: "a".repeat(64), expires_at_ms: expires,
   }) });
 }
+
+test("creation tolerates a Worker clock ahead of the room's but still bounds the TTL", async t => {
+  // The Worker stamps expires_at_ms = its now + TTL; the object may read an earlier wall clock
+  // (another machine, or a backward step: WSL2 under load steps back by over a second).
+  const wall = Date.now();
+  t.mock.method(Date, "now", () => wall);
+  let ctx = new Context(), room = new RoomRelay(ctx, {}); await room.ready;
+  assert.equal((await room.fetch(creationRequest(wall + 1500 + TTL_MS))).status, 201);
+  ctx = new Context(); room = new RoomRelay(ctx, {}); await room.ready;
+  const tooLong = await room.fetch(creationRequest(wall + TTL_MS + 5 * 60 * 1000));
+  assert.equal(tooLong.status, 400); assert.equal(room.meta, undefined);
+  assert.equal((await room.fetch(creationRequest(wall))).status, 400); // already expired
+});
 
 test("initialization alarm failure leaves no metadata and permits a clean retry", async () => {
   const ctx = new Context(), room = new RoomRelay(ctx, {}); await room.ready;

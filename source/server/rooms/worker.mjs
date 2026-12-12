@@ -4,6 +4,10 @@ import { DurableObject } from "cloudflare:workers";
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const CODE_RE = /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/;
 const TTL_MS = 6 * 60 * 60 * 1000;
+// The Worker stamps a room's expiry on its own clock and the Durable Object checks it on another
+// (a different isolate, often another machine; the wall clock can also step backwards). Allow that
+// much skew above the TTL so a Worker clock ahead of the object's does not fail room creation.
+const CLOCK_SKEW_MS = 60 * 1000;
 const MAX_DATA = 32768;
 const MAX_PENDING = 256 * 1024;
 const MAX_CREDITS = 512;
@@ -168,7 +172,7 @@ export class RoomRelay extends DurableObject {
       // blockConcurrencyWhile (that resets the object and every socket on it).
       if (typeof meta?.code !== "string" || typeof meta.host_hash !== "string" ||
           !CODE_RE.test(meta.code) || !/^[0-9a-f]{64}$/.test(meta.host_hash) || !Number.isSafeInteger(meta.expires_at_ms) ||
-          meta.expires_at_ms <= Date.now() || meta.expires_at_ms > Date.now() + TTL_MS) return json(400, "invalid_metadata");
+          meta.expires_at_ms <= Date.now() || meta.expires_at_ms > Date.now() + TTL_MS + CLOCK_SKEW_MS) return json(400, "invalid_metadata");
       const initialized = { code: meta.code, host_hash: meta.host_hash, created_at_ms: Date.now(), expires_at_ms: meta.expires_at_ms,
         revoked: false, connected: false, room_instance: hex(random(16)) };
       // Secure cleanup before storing any room/auth metadata. If the metadata write

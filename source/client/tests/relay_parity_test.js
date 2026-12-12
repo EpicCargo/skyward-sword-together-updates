@@ -82,7 +82,7 @@ function connect(port, name, session, team = TEAM, room = ROOM) {
       c.buf = Buffer.concat([c.buf, chunk]);
       while (c.buf.length >= 4 && c.buf.length >= 4 + c.buf.readUInt32LE(0)) {
         const len = c.buf.readUInt32LE(0);
-        const f = { type: c.buf[4], body: Buffer.from(c.buf.subarray(5, 4 + len)) };
+        const f = { type: c.buf[4], body: Buffer.from(c.buf.subarray(5, 4 + len)), at: performance.now() };
         c.buf = c.buf.subarray(4 + len);
         c.frames.push(f);
         if (f.type === WELCOME && !c.id) { c.id = f.body.readUInt16LE(0); resolve(c); }
@@ -324,7 +324,7 @@ function udpOpen(c, address = '127.0.0.1') {
     u.on('message', m => {
       if (m.length < 29 || m.length > 192 || m.toString('latin1', 0, 4) !== 'SSU1' || !m.subarray(4, 20).equals(c.token) ||
         m.readUInt32LE(25) !== udpCrc(m)) { c.rejected++; return; }
-      const d = { sock: u, type: m[24], seq: m.readUInt32LE(20), body: Buffer.from(m.subarray(29)) };
+      const d = { sock: u, type: m[24], seq: m.readUInt32LE(20), body: Buffer.from(m.subarray(29)), at: performance.now() };
       c.dgrams.push(d);
       c.udpWaiters = c.udpWaiters.filter(w => !w(d));
     });
@@ -982,6 +982,7 @@ async function backpressure(backend) {
 // fills it (cap 6500 * 3 / 4 bytes, 75 bytes a datagram), then at most one POSE per 100 ms spills
 // to TCP. MOTION needs the 400-byte pose reserve on top: a starved burst of distinct actors
 // trickles over TCP at one per 100 ms instead of converting every sample.
+const UDP_CAP = 4875, UDP_PER_MS = 19.5, UDP_RESERVE = 400; // 6500 B/s * 3 senders, a quarter second
 async function udpStarvation(backend) {
   const s = new Session(backend);
   try {
@@ -989,27 +990,45 @@ async function udpStarvation(backend) {
     for (const n of ['A', 'B', 'C', 'D']) { await s.udpUp(n); await s.place(n, 'D100', 2, 0); }
     for (const n of ['A', 'B', 'C', 'D']) { await s.udpScene(n); await s.pose(n, { tick: 100 }); }
     const b = s.peer('B'), a = s.peer('A');
-    const fromA = (list, type) => list.filter(f => f.type === type && f.body.readUInt16LE(0) === a.id).length;
-    const tcp0 = fromA(b.frames, POSE), started = Date.now();
+    const ofA = (list, ...types) => list.filter(f => types.includes(f.type) && f.body.readUInt16LE(0) === a.id);
+    const tcp0 = ofA(b.frames, POSE).length, started = performance.now(); // monotonic: the wall clock can step
     for (let i = 0; i < 120; i++) await s.udpMove('A', POSE, pose({ tick: 1000 + i }), { settle: false });
-    const poseMs = Date.now() - started;
     // Straight after the poses, while the bucket is still empty: 20 distinct actors.
     for (let i = 0; i < 20; i++) {
       const m = motion({ seq: 10 + i }); m.writeUInt16LE(100 + i, 1 + m[0] + 2);
       await s.udpMove('A', MOTION, m, { settle: false });
     }
-    const burstMs = Date.now() - started;
     await s.flush();
-    const udpPoses = fromA(b.dgrams, POSE), spills = fromA(b.frames, POSE) - tcp0;
-    assert.ok(udpPoses >= 65 && udpPoses <= 65 + Math.ceil(poseMs * 19.5 / 75) + 1,
-      `${backend.name}: ${udpPoses} UDP poses in a ${poseMs} ms burst (bucket 4875 bytes)`);
-    assert.ok(spills >= 1 && spills <= 1 + Math.floor(poseMs / 100), `${backend.name}: ${spills} POSE spills in ${poseMs} ms`);
-    const udpMotions = fromA(b.dgrams, MOTION), motionSpills = fromA(b.frames, MOTION);
-    // A MOTION datagram (90 bytes) needs 490 bytes of credit: about 25 ms of refill.
-    assert.ok(motionSpills >= 1 && motionSpills <= 1 + Math.floor(burstMs / 100) && udpMotions <= Math.ceil(burstMs / 25),
-      `${backend.name}: MOTION ${udpMotions} by UDP and ${motionSpills} spilled to TCP in ${burstMs} ms`);
+    // The budget refills on the backend's clock, and a loaded scheduler can let the backend drain
+    // the datagram queue long after the sender finished (it often sends all 140 in 1 ms), so the
+    // send time does not bound the refill. B's arrival time does: the backend spent the credit for
+    // each delivery before B saw it. So, at every delivery in arrival order, the bytes spent so far
+    // (POSE 75, MOTION 90, and a MOTION also needs the 400-byte reserve left over when it goes) fit
+    // in a full bucket plus the refill until then (+1 ms: the backend counts whole milliseconds).
+    const since = f => Math.ceil(f.at - started) + 1;
+    let spent = 0;
+    for (const [k, d] of ofA(b.dgrams, POSE, MOTION).entries()) {
+      const bytes = d.type === POSE ? 75 : 90, ms = since(d), allowed = UDP_CAP + UDP_PER_MS * ms;
+      assert.ok(spent + bytes + (d.type === MOTION ? UDP_RESERVE : 0) <= allowed,
+        `${backend.name}: UDP datagram #${k + 1} (${d.type === POSE ? 'POSE' : 'MOTION'}) reached B ${ms} ms after the burst began ` +
+        `with ${spent} bytes already spent (budget allows ${allowed})`);
+      spent += bytes;
+    }
+    // TCP spills: one POSE and one MOTION per 100 ms, also by arrival time.
+    const spilled = (list, what) => list.forEach((f, k) => assert.ok(k + 1 <= 1 + Math.floor(since(f) / 100),
+      `${backend.name}: spilled ${what} #${k + 1} reached B ${since(f)} ms after the burst began`));
+    const poseSpills = ofA(b.frames, POSE).slice(tcp0), motionSpills = ofA(b.frames, MOTION);
+    spilled(poseSpills, 'POSE'); spilled(motionSpills, 'MOTION');
+    const udpPoses = ofA(b.dgrams, POSE).length, udpMotions = ofA(b.dgrams, MOTION).length;
+    assert.ok(udpPoses >= 65, `${backend.name}: only ${udpPoses} UDP poses (a full 4875-byte bucket holds 65)`);
+    assert.ok(udpPoses + poseSpills.length <= 120 && udpMotions + motionSpills.length <= 20, `${backend.name}: duplicated movement`);
+    // A starved POSE always spills when none has for 100 ms (the first one does), and a starved
+    // MOTION does when no MOTION went by UDP in the last 100 ms (certain when none did).
+    if (udpPoses < 120) assert.ok(poseSpills.length >= 1, `${backend.name}: ${120 - udpPoses} starved POSE but none spilled to TCP`);
+    if (!udpMotions) assert.ok(motionSpills.length >= 1, `${backend.name}: every MOTION starved but none spilled to TCP`);
     assert.ok(!a.closed && !b.closed);
-    return { udpPoses, spills, udpMotions, motionSpills };
+    // Starvation proper needs the burst to outrun the refill, which a stalled backend may not do.
+    return { conclusive: udpPoses < 120 && !udpMotions, udpPoses, spills: poseSpills.length, udpMotions, motionSpills: motionSpills.length };
   } finally { s.close(); }
 }
 
@@ -1215,12 +1234,20 @@ async function versionGate(backend) {
     }
     catch (e) { failures++; console.error(`VERSION GATE FAIL: ${backend.name}: ${e.message}`); } finally { await backend.stop(); }
   }
+  // A pass where the backend drained the burst so slowly that the refill kept up proves nothing
+  // about starvation (its byte budget is still checked): retry, a bounded number of times.
   for (const start of [startHost, startRelay]) {
-    const backend = await start();
-    try {
-      const r = await udpStarvation(backend);
-      console.log(`UDP starvation ok: ${backend.name} ${r.udpPoses} UDP + ${r.spills} spilled POSE, ${r.udpMotions} UDP + ${r.motionSpills} spilled MOTION`);
-    } catch (e) { failures++; console.error(`UDP STARVATION FAIL: ${e.message}`); } finally { await backend.stop(); }
+    for (let attempt = 1; ; attempt++) {
+      const backend = await start();
+      let r = null;
+      try { r = await udpStarvation(backend); } catch (e) { failures++; console.error(`UDP STARVATION FAIL: ${e.message}`); }
+      finally { await backend.stop(); }
+      if (!r) break;
+      const tally = `${r.udpPoses} UDP + ${r.spills} spilled POSE, ${r.udpMotions} UDP + ${r.motionSpills} spilled MOTION`;
+      if (r.conclusive) { console.log(`UDP starvation ok: ${backend.name} ${tally}`); break; }
+      if (attempt === 3) { failures++; console.error(`UDP STARVATION FAIL: ${backend.name}: never starved in ${attempt} bursts (last ${tally})`); break; }
+      console.log(`UDP starvation inconclusive: ${backend.name} ${tally} (the refill kept up); retrying`);
+    }
   }
   try { await relayUdpTeams(); console.log('relay UDP teams ok: datagrams stay within the team; other teams keep the TCP pose copy'); }
   catch (e) { failures++; console.error(`RELAY UDP TEAMS FAIL: ${e.message}`); }
