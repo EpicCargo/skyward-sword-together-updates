@@ -234,7 +234,7 @@ lag. Not yet tested live:
 
 Also:
 
-- Story flags 292, 294, 296, 399 and 581 stay unshared until they are checked live.
+- Story flags 292, 293, 294, 296, 399 and 581 stay unshared until they are checked live.
 - Each Windows client used about 3.9 GB of memory in testing; PCs with less than 20 GiB RAM use a
   lighter mode that has not been measured live.
 - Windows Smart App Control can block unsigned SST builds.

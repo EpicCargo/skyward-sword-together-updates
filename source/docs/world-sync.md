@@ -134,7 +134,7 @@ Policy `local` (reason must start with `local:`; `scripts/update-story-policy.py
 | ID | Class | Reason |
 | --- | --- | --- |
 | 511 | a | Thunder Dragon Lightning Round heart piece proof; no reward transaction. |
-| 292, 294, 296 | a | Pumm/Kina completion steps may own personal NPC payouts; held until checked live. |
+| 292, 293, 294, 296 | a | Pumm/Kina completion steps may own personal NPC payouts; held until checked live. 293 (job 2 taken) stays local with them so the chain keeps its order. |
 | 368 | a | Second soup-delivery completion of the 292 chain; held with 292. |
 | 688 | b | After-completion chandelier state of Pumm's 3rd quest; 296 is local. |
 | 399 | a | One-time free diving-game attempt. |
@@ -172,7 +172,7 @@ Tools for the checks: `SST_TRACE=1` prints `[sst-world] applied kind=0 id=N` on 
 The test-only dev command `storyflag <id> <0|1>` (engine 0106) sets one flag on one client, which
 simulates "this flag was shared" without changing the policy. Use copies of saves.
 
-### The five held flags
+### The held flags
 
 | ID | What it gates (from names and code) | Recommendation | Live check |
 | --- | --- | --- | --- |
@@ -227,12 +227,14 @@ Evidence quality: weak. The tree has names only for reviewed IDs, no engine symb
 and no event-flow data. No ID was picked, because a wrong one could skip a required cutscene.
 Three ways the gate state can be stored, and what each means for a teammate:
 
-- **A story flag in the unreviewed range (331-348 is the gap between reviewed neighbours).** It
-  is never sent. If 141 (shared) makes Impa's harp scene unavailable while the raise flag is
-  missing, the teammate is locked. This is the only locking case.
-- **A Sealed Temple (F402) scene switch.** Live rises are already shared; F402 is not a boss
-  stage, so the encounter filter does not drop them. A late joiner does not get old switches,
-  but owns the harp and sword and can repeat the step if the scene is still offered.
+- **An unreviewed story flag.** It is never sent. If 141 (shared) makes Impa's harp scene
+  unavailable while the raise flag is missing, the teammate is locked. This is the only locking
+  case. 331-348 is only a guess from position (the gap between reviewed neighbours); about 800
+  IDs are unreviewed and the flag can be any of them.
+- **A Sealed Temple (F402) scene switch.** Live rises are already shared. F402 is not a boss
+  stage, but a switch that rises before the boss latch releases after the Imprisoned is dropped.
+  A late joiner does not get old switches, but owns the harp and sword and can repeat the step
+  if the scene is still offered.
 - **The story layer alone.** F402 has layers 0-7 and 13-19. If the layer picked from 349/350
   shows the gate open, nothing is missing.
 
@@ -244,14 +246,18 @@ Live check, one client, debug data on, copies of saves:
 3. Pass: the gate stands open and can be entered, or it can still be raised and struck.
 4. Fail: no gate and no way to raise it. Load a save from after the gate was opened, note its
    layer, then go back to the first save and set IDs 331-348 one at a time with `storyflag`,
-   reloading the area after each, until the gate appears. Stop at the first that works.
+   reloading the area after each, until the gate appears. Stop at the first that works. If none
+   works, the flag is outside that range: compare the story flag words of the two saves (a
+   read-only dump is not in the tree yet) or widen the search.
 5. Confirm with two clients: start both with `SST_STORY_TRIAL=<id>` (and the raise ID too, if
    two were found: `SST_STORY_TRIAL=340,341`). The host plays the step. Pass: the joiner logs
    `applied kind=0 id=<id>` and can use the gate. Then add the row to the TSV as `shared`.
 
 `SST_STORY_TRIAL` is the prepared change. It is test-only (needs `LARECOMP_DEBUG_DATA`), off by
 default, takes at most 16 IDs, and refuses reward-reserved and encounter IDs. Every client needs
-the same list. It adds IDs to the shared set for that run only and writes nothing to disk.
+the same list. The list itself is not saved, but a flag applied through it is written to the
+receiver's save and cached by the host or relay like any shared flag. Use copies of saves and a
+throwaway room. The native host and the relay forward unreviewed story IDs as they are.
 
 ## Previously admitted scene history
 
