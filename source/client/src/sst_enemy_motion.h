@@ -52,6 +52,26 @@ uint16_t sst_motion_owner(uint16_t mine, bool eligible, const SstScene *area, co
                           const SstPlayer *players, int count, uint64_t now);
 uint16_t sst_motion_owner_sticky(uint16_t mine, bool eligible, const SstScene *area, const char *team,
                                  const SstPlayer *players, int count, uint64_t now, uint16_t incumbent);
+// Client join window. A client that just became eligible in an area (arrival, respawn, or any
+// return while the game keeps calling the election) first listens for SST_MOTION_JOIN_MS before
+// electing itself, so it learns the current owner from relayed movement instead of claiming the
+// enemies with stale positions. *since/*since_area hold the window's start (0 = not eligible);
+// returns true while this client is listening. Its own live incumbency never listens.
+#define SST_MOTION_JOIN_MS 1200
+bool sst_motion_join_listening(uint64_t *since, SstScene *since_area, uint16_t mine, bool eligible,
+                               const SstScene *area, uint64_t now, uint16_t incumbent);
+// A same-team roster player in this exact area that has not posed yet (it joined or entered the
+// area and its first pose is still on the way). Such a teammate may be the lower ID, so a listening
+// client is not alone.
+bool sst_motion_area_pending(uint16_t mine, const SstScene *area, const char *team,
+                             const SstPlayer *players, int count);
+// The client election with the join window. While listening the client defers to any other eligible
+// player. With nobody else eligible it owns at once only when truly alone: if teammates are already
+// in the area but have not posed, it waits out the window (owner 0), so whoever poses first does not
+// win over a lower ID that joined together with it and then hold the area through incumbency.
+uint16_t sst_motion_join_owner(uint16_t mine, bool eligible, bool listening, const SstScene *area,
+                               const char *team, const SstPlayer *players, int count, uint64_t now,
+                               uint16_t incumbent);
 typedef struct {
     bool used, has_target, has_local, has_rate;
     uint64_t key;

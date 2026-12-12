@@ -46,8 +46,112 @@ static void four_player_agreement(void) {
     assert(agreed_owner(ids, present, eligible, 4, &area, 7) == 12);
 }
 
+// Session start: three clients enter one area together. Each runs the client election (join
+// window + sst_motion_join_owner) from its own roster view on a shared fake clock; a client that
+// elects itself "sends" MOTION, which every viewer notes as the incumbent (as the relay forwards it).
+// The highest ID's first pose reaches everyone first. Returns the owner all views agree on at the end
+// and whether any client other than the lowest ID ever elected itself.
+#define JOIN_N 3
+static uint16_t join_together(bool legacy, bool *wrong_claim) {
+    const SstScene area = {.stage = "D100", .room = 2};
+    const uint16_t ids[JOIN_N] = {3, 1, 2};
+    const uint64_t posed_at[JOIN_N] = {1000, 1400, 1050}; // when each one's first pose is visible
+    uint64_t since[JOIN_N] = {0}; SstScene since_area[JOIN_N] = {0};
+    uint16_t incumbent[JOIN_N] = {0}; uint64_t incumbent_at[JOIN_N] = {0};
+    uint16_t last[JOIN_N] = {0};
+    *wrong_claim = false;
+    for (uint64_t t = 1000; t <= 5000; t += 50) {
+        bool sent[JOIN_N] = {false};
+        for (int c = 0; c < JOIN_N; c++) {
+            SstPlayer roster[JOIN_N - 1] = {0}; int n = 0;
+            for (int o = 0; o < JOIN_N; o++) {
+                if (o == c) continue;
+                bool posed = t >= posed_at[o];
+                roster[n] = (SstPlayer){.active = true, .id = ids[o], .scene = area, .has_pose = posed,
+                    .pose_time_ms = posed ? t : 0, .pose = {.health = 24, .equip_flags = SST_MOTION_CAPABLE}};
+                strcpy(roster[n].team, "coop"); n++;
+            }
+            bool eligible = t >= posed_at[c];
+            uint16_t inc = incumbent_at[c] && t - incumbent_at[c] <= SST_MOTION_INCUMBENT_MS ? incumbent[c] : 0;
+            bool listening = sst_motion_join_listening(&since[c], &since_area[c], ids[c], eligible, &area, t, inc);
+            uint16_t owner;
+            if (legacy) { // the old rule: with nobody else eligible, a listening client owns at once
+                owner = sst_motion_owner_sticky(ids[c], eligible && !listening, &area, "coop", roster, n, t, inc);
+                if (eligible && listening && !owner)
+                    owner = sst_motion_owner_sticky(ids[c], true, &area, "coop", roster, n, t, inc);
+            } else {
+                owner = sst_motion_join_owner(ids[c], eligible, listening, &area, "coop", roster, n, t, inc);
+            }
+            last[c] = owner;
+            if (owner == ids[c]) {
+                sent[c] = true;
+                if (ids[c] != 1) *wrong_claim = true;
+            }
+        }
+        for (int c = 0; c < JOIN_N; c++)
+            if (sent[c])
+                for (int v = 0; v < JOIN_N; v++) { incumbent[v] = ids[c]; incumbent_at[v] = t; }
+    }
+    for (int c = 1; c < JOIN_N; c++) assert(last[c] == last[0]);
+    return last[0];
+}
+static void join_window(void) {
+    // The lowest ID wins when all join together, and no higher ID ever claims meanwhile.
+    bool wrong;
+    assert(join_together(false, &wrong) == 1 && !wrong);
+    // The old rule let the first to pose (ID 3) claim and keep the area through incumbency.
+    assert(join_together(true, &wrong) == 3 && wrong);
+
+    // A truly alone player claims immediately, inside its join window.
+    SstScene area = {.stage = "D200", .room = 1};
+    uint64_t since = 0; SstScene since_area = {0};
+    assert(sst_motion_join_listening(&since, &since_area, 5, true, &area, 7000, 0));
+    assert(sst_motion_join_owner(5, true, true, &area, "coop", NULL, 0, 7000, 0) == 5);
+    SstPlayer mate = {.active = true, .id = 2, .scene = area, .has_pose = false};
+    strcpy(mate.team, "coop");
+    mate.scene.room = 3; // a teammate elsewhere does not delay the claim
+    assert(sst_motion_join_owner(5, true, true, &area, "coop", &mate, 1, 7000, 0) == 5);
+    mate.scene = area; strcpy(mate.team, "other"); // nor does another team's player in this area
+    assert(sst_motion_join_owner(5, true, true, &area, "coop", &mate, 1, 7000, 0) == 5);
+    strcpy(mate.team, "coop"); mate.active = false; // nor a departed one
+    assert(sst_motion_join_owner(5, true, true, &area, "coop", &mate, 1, 7000, 0) == 5);
+    mate.active = true; mate.has_pose = true; mate.pose_time_ms = 7000; // posed but in a cutscene: as before
+    mate.pose = (SstPose){.health = 24, .equip_flags = SST_MOTION_CAPABLE | 0x40};
+    assert(sst_motion_join_owner(5, true, true, &area, "coop", &mate, 1, 7000, 0) == 5);
+    // An unposed teammate in the area: wait out the window, then own as usual if it never poses.
+    mate.has_pose = false;
+    assert(sst_motion_area_pending(5, &area, "coop", &mate, 1));
+    assert(!sst_motion_join_owner(5, true, true, &area, "coop", &mate, 1, 7000, 0));
+    assert(sst_motion_join_listening(&since, &since_area, 5, true, &area, 7000 + SST_MOTION_JOIN_MS - 1, 0));
+    assert(!sst_motion_join_listening(&since, &since_area, 5, true, &area, 7000 + SST_MOTION_JOIN_MS, 0));
+    assert(sst_motion_join_owner(5, true, false, &area, "coop", &mate, 1, 8200, 0) == 5);
+    assert(!sst_motion_join_owner(5, false, true, &area, "coop", NULL, 0, 7000, 0)); // ineligible never owns
+    // Becoming ineligible or changing area re-arms the window.
+    assert(!sst_motion_join_listening(&since, &since_area, 5, false, &area, 9000, 0) && !since);
+    assert(sst_motion_join_listening(&since, &since_area, 5, true, &area, 9100, 0) && since == 9100);
+    SstScene next = area; next.room = 4;
+    assert(sst_motion_join_listening(&since, &since_area, 5, true, &next, 9200, 0) && since == 9200);
+
+    // Sticky incumbency is unchanged: our own live incumbency never listens, and a higher-ID eligible
+    // incumbent keeps the area against a lower ID that joins (during and after its window).
+    since = 0;
+    assert(!sst_motion_join_listening(&since, &since_area, 5, true, &area, 10000, 5));
+    assert(sst_motion_join_owner(5, true, false, &area, "coop", &mate, 1, 10000, 5) == 5);
+    SstPlayer high = {.active = true, .id = 9, .scene = area, .has_pose = true, .pose_time_ms = 10000,
+                      .pose = {.health = 24, .equip_flags = SST_MOTION_CAPABLE}};
+    strcpy(high.team, "coop");
+    since = 0;
+    assert(sst_motion_join_listening(&since, &since_area, 1, true, &area, 10000, 9));
+    assert(sst_motion_join_owner(1, true, true, &area, "coop", &high, 1, 10000, 9) == 9);
+    high.pose_time_ms = 11500;
+    assert(!sst_motion_join_listening(&since, &since_area, 1, true, &area, 11500, 9));
+    assert(sst_motion_join_owner(1, true, false, &area, "coop", &high, 1, 11500, 9) == 9);
+    assert(sst_motion_join_owner(1, true, false, &area, "coop", &high, 1, 11500, 0) == 1); // no incumbent: lowest
+}
+
 int main(void) {
     four_player_agreement();
+    join_window();
     SstScene area = {.stage = "D000"};
     SstPlayer ps[3] = {0};
     for (int i = 0; i < 3; i++) {

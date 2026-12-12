@@ -128,13 +128,11 @@ static unsigned enemy_rx_n, motion_rx_n;
 // Sticky enemy-motion ownership: whoever's motion this client most recently sent or accepted
 // in its area (see SST_MOTION_INCUMBENT_MS). Guarded by mu.
 static uint16_t motion_incumbent; static uint64_t motion_incumbent_at; static SstScene motion_incumbent_scene;
-// A client that just became eligible in an area (arrival, respawn, or any return while the game
-// keeps calling the election) first listens for SST_MOTION_JOIN_MS before electing itself, so it
-// learns the current owner from the relayed movement instead of claiming the enemies with stale
-// positions. Alone, it owns at once. The game skips the election during a pause or cutscene, so the
-// window does not re-arm then; the network thread keeps noting the incumbent's MOTION meanwhile,
-// so the returning client still defers (motion_starve_test.py).
-#define SST_MOTION_JOIN_MS 1200
+// Join window (sst_motion_join_listening): a newly eligible client listens SST_MOTION_JOIN_MS before
+// electing itself. Truly alone, it owns at once; with unposed teammates in the area it waits, so the
+// lowest ID wins when players join together (sst_motion_join_owner). The game skips the election
+// during a pause or cutscene, so the window does not re-arm then; the network thread keeps noting the
+// incumbent's MOTION meanwhile, so the returning client still defers (motion_starve_test.py).
 static uint64_t motion_eligible_since; static SstScene motion_eligible_scene;
 static void note_motion_incumbent(uint16_t id, const SstScene *scene, uint64_t now) {
     if (!id || !scene) return;
@@ -1674,15 +1672,10 @@ uint16_t sst_net_motion_owner(const SstScene *scene, bool eligible) {
     pthread_mutex_lock(&mu);
     uint64_t now_ms = sst_now_ms();
     uint16_t incumbent = live_motion_incumbent(scene, now_ms);
-    if (!eligible || !scene) motion_eligible_since = 0;
-    else if (!motion_eligible_since || !sst_world_same_area(&motion_eligible_scene, scene)) {
-        motion_eligible_since = now_ms; motion_eligible_scene = *scene;
-    }
-    bool listening = eligible && incumbent != my_id && now_ms - motion_eligible_since < SST_MOTION_JOIN_MS;
+    bool listening = sst_motion_join_listening(&motion_eligible_since, &motion_eligible_scene, my_id, eligible,
+                                               scene, now_ms, incumbent);
     uint16_t owner = status == SST_ONLINE ?
-        sst_motion_owner_sticky(my_id, eligible && !listening, scene, cfg.team, players, SST_MAX_PLAYERS, now_ms, incumbent) : 0;
-    if (status == SST_ONLINE && listening && !owner) // nobody else can own this area: take it now
-        owner = sst_motion_owner_sticky(my_id, true, scene, cfg.team, players, SST_MAX_PLAYERS, now_ms, incumbent);
+        sst_motion_join_owner(my_id, eligible, listening, scene, cfg.team, players, SST_MAX_PLAYERS, now_ms, incumbent) : 0;
     static uint64_t traced;
     if (getenv("SST_TRACE") && now_ms - traced >= 2000) {
         traced = now_ms;
