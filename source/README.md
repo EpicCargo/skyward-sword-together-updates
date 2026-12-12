@@ -2,9 +2,11 @@
 
 New to the mod? Start with [playing together](docs/playing.md): install, joining, what is shared, save backups and reporting bugs.
 
-Patch48 adds Vulkan sampling for the observed fragment-stage 2D texture handles. Synthetic GPU readback and compiler regressions pass; native co-op gameplay acceptance remains pending. Metal bindless sampling remains unsupported. See [the test scope and reproduction](docs/bindless-texture-test.md).
+Last reviewed 2026-12-11.
 
-**Current branch (2026-12-11):** protocol 47, engine patches 0001–0103; see [COOP-REMAINING.md](COOP-REMAINING.md) for status and [docs/playing.md](docs/playing.md) for players. The paragraphs below describe earlier snapshots.
+**Current branch (2026-12-11):** protocol 47, engine patches 0001–0103; see [COOP-REMAINING.md](COOP-REMAINING.md) for status and [docs/playing.md](docs/playing.md) for players. All live evidence so far is two full clients on one Windows PC; a two-PC internet session has not been run with current builds. The "What's new on wip/skel59" section below is current; the other paragraphs describe earlier snapshots.
+
+Patch48 adds Vulkan sampling for the observed fragment-stage 2D texture handles. Synthetic GPU readback and compiler regressions pass; native co-op gameplay acceptance remains pending. Metal bindless sampling remains unsupported. See [the test scope and reproduction](docs/bindless-texture-test.md).
 
 This snapshot contains the capacity8 client, relay and launcher sources, the gameplay9 travel UI fixes, and additional native prop-binding fixes. Patch29 passed CPU checks, an isolated Windows runtime cross-build and one native Windows game with three scalar peers and an independent pot census. Protocol **46**, Launcher **5**, SkyRecomp **2.0.2**.
 
@@ -14,12 +16,12 @@ Patch49 also preserves the final command name in newline-terminated live test sc
 
 ## What's new on wip/skel59
 
-Branch `wip/skel59-20261208` adds engine patches 0052–0060 and client work on top of the snapshot above. "Live" means seen in a real game session; "CPU" means sanitized client, host, relay or soak tests without the game.
+Branch `wip/skel59-20261208` adds engine patches 0052–0103 and client work on top of the earlier snapshots. "Live" means seen with two full clients on one native Windows PC (`run-windows-pair.py`); "CPU" means sanitized client, host, relay or soak tests without the game. Status follows [COOP-REMAINING.md](COOP-REMAINING.md) as of 2026-12-11.
 
-- **Streamed skeletons (SKEL 0x12).** Each client sends its own solved Link skeleton; viewers rebuild it with their own copy of the models from their own romfs. Live: with the skel59 build the remote Link rendered walking and idle from its streamed skeleton, with no head nodding (no receipt in `validation/` yet). First-person peer drawing (patches 0054–0059) is under active fix. Carry, sword and hand poses are not yet checked live. See [streamed skeletons](docs/streamed-skeletons.md).
-- **Enemy reconciliation (patch 0053).** Followers keep the enemy's native animation and only correct drift instead of overwriting its transform every tick. CPU-tested; no live acceptance yet.
-- **ENEMY_ANIM 0x35, client side.** Optional owner stream of enemy AI state and animation clip/frame, with host and relay forwarding. CPU-tested only. Read-only probe patch 0060 logs candidate HD enemy field offsets but has not been run live; the engine bridge waits on those offsets. See [enemy animation sync](docs/enemy-animation-sync.md).
-- **Object lifecycle 0x36, client side.** Throws, breaks, host arbitration and room-change drops for carried props. CPU-tested only; bridge wiring and native hooks are pending. See [object sync next](docs/object-sync-next.md).
+- **Streamed skeletons (SKEL 0x12).** Each client sends its own solved Link skeleton; viewers rebuild it with their own copy of the models from their own romfs. Live: the remote Link walks and idles from its streamed skeleton with no head nodding, the first-person peer is visible and textured, sword swings render, and a cold guest sees the host's carry pose with the pot (receipt `validation/windows-skel59-live-20261209.json`). Cutscenes and death transitions are not yet fully live-tested. See [streamed skeletons](docs/streamed-skeletons.md).
+- **Enemy reconciliation (patches 0053, 0068).** Followers keep the enemy's native animation and only correct drift instead of overwriting its transform every tick. Live in Faron Woods; the motion owner is sticky (protocol 46).
+- **ENEMY_ANIM 0x35.** Owner stream of enemy animation clip/frame with host and relay forwarding; the engine bridge nudges `setFrame` and was verified live with `SST_ENEMY_ANIM=1` (still off by default in the engine). Probe patch 0060 is diagnostic only and drops the game to 0.2 fps. Rate mirroring (0081, `SST_ENEMY_RATE=1`, protocol 47) is off by default and not live-tested. See [enemy animation sync](docs/enemy-animation-sync.md).
+- **Object lifecycle 0x36.** Throws, breaks, host arbitration and room-change drops for carried props. Live on small pots (pickup, carry, put-down, throw, break, contested pickup). Normal barrels and big pots use the same path: remote barrel carry was seen live once (Academy hall, layer 2), big pots are not verified live, and quest barrels are excluded on purpose. Room changes while carrying are not live-tested. See [object sync next](docs/object-sync-next.md).
 - **Session lifecycle soak and networking fixes.** A seeded soak drives the real host and client through disconnects, rejoins, restarts, wraparound and malformed frames. It fixed reconnect backoff restarts, full-session retries and host ID reuse, and now runs in CI. CPU only.
 - **CI engine restoration.** `scripts/restore-engine.py` falls back to the identical pinned base preserved on this project's `engine-base-506a9bc` branch when upstream sources are unavailable.
 - **Playtest folders.** `scripts/make-playtest.py` assembles a self-contained Windows playtest folder from a CI runtime artifact and a previous portable runtime's support files, with its own profile, launcher `.bat`, READ-ME and a verified SHA-256 manifest. It never copies game files or saves.

@@ -194,6 +194,32 @@ static void linked_joint_callback(void){
     float saved[2][12];memcpy(saved,source,sizeof source);check(!sst_model_linked_pose(&m,source,2,links,1,source,2,p,n,4)&&!memcmp(saved,source,sizeof source));
     check(sst_model_linked_pose(&m,NULL,0,NULL,0,j,3,p,n,4));near(j[1][3],12);
 }
+// Linear slot structure for streamed skeletons: direct slots name their node, blended slots their
+// weighted nodes, aliases copy their source; invalid models and short outputs fail closed.
+static void influences(void){
+    fixture();SstMdl0 m=opened();SstMdl0Slot slots[5];bool env[3];
+    check(sst_mdl0_influences(&m,slots,4));
+    check(slots[0].direct&&slots[0].count==1&&slots[0].node[0]==0&&slots[0].weight[0]==1);
+    check(slots[3].direct&&slots[3].count==1&&slots[3].node[0]==1&&slots[3].weight[0]==1);
+    check(!slots[1].direct&&slots[1].count==2&&slots[1].node[0]==0&&slots[1].node[1]==1);
+    near(slots[1].weight[0],.25f);near(slots[1].weight[1],.75f);
+    check(!slots[2].direct&&slots[2].count==2&&slots[2].node[0]==0&&slots[2].node[1]==1);
+    near(slots[2].weight[0],.5f);near(slots[2].weight[1],.5f);
+    memset(env,0x55,sizeof env);check(sst_mdl0_envelope_nodes(&m,env,3)&&env[0]&&env[1]&&!env[2]);
+    check(!sst_mdl0_influences(&m,slots,3)&&!sst_mdl0_influences(&m,NULL,4)&&!sst_mdl0_influences(NULL,slots,4));
+    check(!sst_mdl0_envelope_nodes(&m,env,1)&&!sst_mdl0_envelope_nodes(&m,NULL,2)&&!sst_mdl0_envelope_nodes(NULL,env,2));
+    // Alias op 6: slot 4 is a copy of slot 0.
+    fixture();w32(data,TABLE,5);w32(data,TABLE+20,0);w32(data,INFO+28,5);unsigned at=op(TREE+10,6,4,0);data[at]=1;
+    m=opened();check(sst_mdl0_influences(&m,slots,5)&&slots[4].direct&&slots[4].node[0]==0&&slots[4].count==1);
+    // Without its NodeMix the blended slots have no producer, so the program (and both) refuse.
+    fixture();m=opened();m.mix=0;
+    check(!sst_mdl0_influences(&m,slots,4)&&!sst_mdl0_envelope_nodes(&m,env,2));
+    // A model the palette program rejects is refused by both.
+    fixture();m=opened();data[TREE]=0xff;
+    check(!sst_mdl0_influences(&m,slots,4)&&!sst_mdl0_envelope_nodes(&m,env,2));
+    fixture();m=opened();w16(data,MIX+14,2);
+    check(!sst_mdl0_influences(&m,slots,4)&&!sst_mdl0_envelope_nodes(&m,env,2));
+}
 static void rejected(void){SstMdl0 m;memset(&m,0x7f,sizeof m);check(!sst_mdl0_open(data,sizeof data,M,&m)&&zero(&m,sizeof m));}
 static void malformed(void){
     fixture();w32(data,M+8,10);rejected();fixture();w32(data,M+4,UINT32_MAX);rejected();fixture();w32(data,INFO+28,5);rejected();
@@ -244,4 +270,4 @@ static void corrupted(void){
         }else check(zero(&m,sizeof m));check(!memcmp(saved,input,size));free(input);
     }
 }
-int main(void){numeric_palettes();binding_pose();layers_numeric();layers_patch_defaults();layers_rejection_and_aliases();linked_joint_callback();malformed();output_admission();corrupted();printf("resource model: %u checks PASS; weighted palettes, six masked quaternion layers, post-blend defaults, joint callbacks, NORMAL/APPROX normals, aliases, bounds and1024corrupted spans; no live rendering acceptance\n",checks);return 0;}
+int main(void){numeric_palettes();influences();binding_pose();layers_numeric();layers_patch_defaults();layers_rejection_and_aliases();linked_joint_callback();malformed();output_admission();corrupted();printf("resource model: %u checks PASS; weighted palettes, six masked quaternion layers, post-blend defaults, joint callbacks, NORMAL/APPROX normals, aliases, bounds and1024corrupted spans; no live rendering acceptance\n",checks);return 0;}

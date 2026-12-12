@@ -1,5 +1,7 @@
 # World sync and recovery
 
+Last reviewed 2026-12-11 against protocol 47 (`SST_PROTO` in `client/src/sst_net.h`). Current status lives in [COOP-REMAINING.md](../COOP-REMAINING.md).
+
 The SSHD **v1.0.0** bridge runs on the guest's input thread, roughly 30 times per second. It preserves
 the complete guest CPU state around native calls. Other executable versions fail closed. Each player
 keeps their own save and game simulation; remote Links replay locally observed locomotion/sword poses. Missing coverage uses a coherent static idle frame when available, rather than the viewer's animation; a completely cold or incompatible cache can hide parts/avatars until verified geometry is observed.
@@ -12,12 +14,13 @@ pose, rendered-mode, cache and wrist diagnostics, with snapshot freeze/capture a
 copy. These controls do not mutate guest state or upload a report. The idle fallback does
 not implement missing actions, independent outfits/equipment or movable-object replication.
 
-**Update (2026-12):** small pots and the reviewed props now replicate pickup, carry, throw, put-down and break through PROP_EVENT 0x36 (see [protocol](protocol.md) and COOP-REMAINING item 4); quest barrels stay excluded. The paragraph below describes the earlier state.
+**Update (2026-12):** small pots now replicate pickup, carry, throw, put-down and break through PROP_EVENT 0x36 (see [protocol](protocol.md) and COOP-REMAINING item 4). Normal barrels and big pots use the same path; remote carry of a normal barrel was seen live once (Academy hall, layer 2), and big pots are not verified live. Quest barrels stay excluded. The paragraph below is history and describes the earlier state.
 
 Movable props such as vases currently remain separate in each player's simulation.
 A remote player picking up a vase or putting it elsewhere does not replicate the held
 object or its new world position. This was reported during the first two-PC internet
-session on 2026-10-29. Shared permanent switches/reward receipts do not implement object
+session on 2026-10-29, which used an old build long before protocol 47. No two-PC internet
+session has been run with current builds yet (COOP-REMAINING item 1). Shared permanent switches/reward receipts do not implement object
 pickup, carry attachment, placement, throw or break lifecycle synchronization. Puzzles
 that depend on these transient interactions are not covered by the current shared-world
 implementation.
@@ -30,8 +33,8 @@ implementation.
 | Permanent equipment | Selected sword, traversal, tool, tablet and other equipment ownership bits. Runtime rejects counter definitions. Pouch objects, bottles, consumables, currency, ammo, materials and health rewards require transactions rather than ownership-bit sharing. |
 | Scene switches | Permanent scene-table bits that **rise outside boss encounters while connected, or while disconnected after this save file was online** (see Offline scene catch-up). Loaded and saved copies are merged after entering the target scene table. Container receipt switches are excluded and delivered through reward transactions. Pre-existing scene tables are not bulk-announced because they can include boss flags. Temporary and zone tables stay local. |
 | Supported chests/wardrobes | Rupees and materials (2/3/4/32/33, 161–176) are collector-only: the opener keeps them and teammates only get the opened-chest receipt (`sst_chest_collector_only_resource`). Shared grants: small keys, heart pieces (94), dungeon maps (50) and boss keys. A completed native TBox or permanent scene receipt plus container metadata identifies the reward. Receivers call native counters or dungeon ownership setters, set applicable first-collection ownership and record their own receipt in the same guest-thread operation. Opened chests never grant twice. |
-| Beedle Life Medal and heart piece | Exact story receipt/item pairs814/114 and813/94. Native inventory delivery preserves personal currency. Incoming purchases wait inside F002r; returning rebuilds sold-out stock. Completed saved/live receipt repair never grants again. |
-| Pouch expansion containers | Item 113 increases native capacity once per personal receipt, including with a full pouch. Personal upgrades are preserved; the larger intact saved/live capacity and completed receipts repair missing capacity/ownership. Receipt replay cannot add slots repeatedly; the practical limit is eight total slots. The original Goddess expansion chest (672) recovers from saves. Shop pouch purchases share ordered receipts in protocol32. |
+| Beedle Life Medal and heart piece | Exact story receipt/item pairs 814/114 and 813/94. Native inventory delivery preserves personal currency. Incoming purchases wait inside F002r; returning rebuilds sold-out stock. Completed saved/live receipt repair never grants again. |
+| Pouch expansion containers | Item 113 increases native capacity once per personal receipt, including with a full pouch. Personal upgrades are preserved; the larger intact saved/live capacity and completed receipts repair missing capacity/ownership. Receipt replay cannot add slots repeatedly; the practical limit is eight total slots. The original Goddess expansion chest (672) recovers from saves. Shop pouch purchases share ordered receipts (since protocol 32). |
 | Medals and spare ammo pouches | All seven medals and all nine Seed Satchel/Quiver/spare Bomb Bag tiers insert into unlocked free pouch space with native quantities. Other contents and base ammo remain intact. Full pouches hold delivery; completed receipts prevent refill after use or storage. Native medal effects remain active. Batreaux’s Cursed Medal chest and nine unambiguous Goddess Chest identities recover from saves. Beedle’s Life Medal purchase is also shared with its sold-out receipt. Shop capacity upgrades share ordered receipts; other unreviewed purchases remain personal. |
 | Bottle containers and Potion Lady | Native items 153 (empty) and 126 (Revitalizing Potion) insert into the first empty unlocked Adventure Pouch slot, initialize quantity one and record a personal container receipt. Full/locked pouches and restricted inventory modes hold delivery; other slots and filled bottle contents are preserved. Potion Lady’s first bottle pairs its native insertion with personal story receipt 35; an existing live/saved receipt repairs completion without another bottle. |
 | Dungeons | Small keys, maps and boss keys arrive through chest transactions after entering their source dungeon. Only the required native counter/ownership field and personal receipt change; raw dungeon flags and key counts are never OR-merged. Boss completion stays personal. |
@@ -44,7 +47,7 @@ implementation.
 | Traversal gear | Digging Mitts, Mogma Mitts, Water Dragon’s Scale and Fireshield Earrings use checked native ownership and personal container receipts. These passive grants preserve the item-wheel unlock, ammunition and pouch. The saved Fire Sanctuary Mogma Mitts chest also recovers without a visit. |
 | Dungeon tools | Bomb Bag, all Bow and Beetle variants, Clawshots, Slingshot/Scattershot, both Nets, Gust Bellows and Whip use native ownership setters with a personal chest receipt and item-wheel unlock. Original saved receipts support recovery across areas. First Bow/Slingshot acquisition and upgrades supply base ammunition; existing ownership preserves spent ammunition and upgrades. Bomb Bag receipts preserve the existing bomb count. Upgrade chains include base ownership; resync repairs missing lower tiers without refilling ammo. Other inventory and equipped selection are preserved. |
 | Regular placed enemies | Matching stage/room/layer, profile, placed object ID and parameters. Health decreases are sent as damage; receiving them updates the comparison baseline to prevent echoes. Concurrent hits add. Native menus/dialogue hold up to 512 matching events, bound to their original actor instances and room visit. Re-enabling enemy sharing requests fresh health independently of story sharing. Remote deaths use native actor deletion, mark enemy-defeat state and suppress duplicate drops. |
-| Regular enemy movement | One eligible player in each area supplies position, facing and velocity at about 10 Hz. Other players interpolate the updates. The owner is sticky (protocol 46): it keeps the area while eligible, and passes to another eligible player when it leaves, disconnects, enters an event or disables movement sharing. A newly eligible client listens 1.2 s before claiming; SCENE resets incumbency. Native AI and targeting still run locally; the ENEMY_ANIM 0x35 bridge mirrors animation (`docs/enemy-animation-sync.md`). |
+| Regular enemy movement | One eligible player in each area supplies position, facing and velocity at about 10 Hz. Other players interpolate the updates. The owner is sticky (since protocol 46): it keeps the area while eligible, and passes to another eligible player when it leaves, disconnects, enters an event or disables movement sharing. A newly eligible client listens 1.2 s before claiming; SCENE resets incumbency. Native AI and targeting still run locally; the ENEMY_ANIM 0x35 bridge mirrors animation (`docs/enemy-animation-sync.md`). |
 | Saved reward catalogue | 125 reviewed, unambiguous permanent collection receipts (119 containers and six Batreaux scene rewards) recover their fixed vanilla rewards without loading the source area. Ambiguous and unsupported containers still need live metadata. |
 | Late join/recovery | Host replays admitted progress and chest rewards; teammates announce fresh progress and current regular-enemy health on request. Enemy events are live and never permanently cached by the host. |
 
@@ -186,7 +189,7 @@ Open **ESC → Multiplayer**:
 - **Resync and reload area** requests shared state, waits briefly for replies, then calls the game's
   entrance loader for your current stage, room, layer and entrance. This refreshes doors and puzzles
   whose actors only read progress when created.
-- **Catch up**, beside a teammate, requests fresh state and loads that teammate's area entrance.
+- **Sync and catch up**, beside a teammate, requests fresh state and loads that teammate's area entrance.
   It does not copy their exact coordinates. The teammate must have a recent sample outside a boss or
   cutscene. Catch-up requests refresh the latest teammate state first, so an older displayed position in another area does not disable the button. The final destination check rejects other teams, defeated players and stale poses. Requests time out after ten seconds of unsafe local gameplay. Repeated state refreshes preserve a pending reload/catch-up and do not extend its deadline. A different explicit navigation request replaces the previous destination. Pending recovery refreshes cross-area teammate state once per second while waiting, without extending its deadline. Close the game map or inventory to allow the transition.
 
@@ -202,8 +205,10 @@ and only then renamed, so an interrupted backup (crash, power loss, full disk) n
 is removed by the next backup. A save file that changes during the copy fails the backup. The newest
 twenty backups are retained plus the oldest one, so the copy from before the first co-op session is
 never pruned; the backup just made is never pruned even if the clock moved backwards. A failed backup
-blocks progress changes and recovery and is retried once per second; existing backups are untouched. To restore disk progress, close the game and copy the backed-up regular save files into
-`save/save_0/`; `unsaved-world.bin` is a memory capture, not a loadable save file.
+blocks progress changes and recovery and is retried once per second; existing backups are untouched. To restore disk progress, close the game and use the launcher's "Restore a save backup" section, which
+first backs up the current save, then copies the backed-up regular save files into `save/save_0/`
+through verified temporary files (see docs/playing.md); `unsaved-world.bin` is a memory capture, not
+a loadable save file and is never restored.
 
 ## Current limits
 
@@ -264,7 +269,8 @@ blocks progress changes and recovery and is retried once per second; existing ba
 - Catch-up preserves the local time/trial mode. It does not reconcile every story layer, available
   entrance, trial state or personal item required at the destination. Use teammates in ordinary areas.
 - Progress options default on; the menu can disable progress or enemy sharing independently. Boss
-  synchronization has no enable switch. All participants must use protocol version 39.
+  synchronization has no enable switch. All participants must use the same protocol 47 build; the host
+  rejects other versions with `Update the mod: protocol mismatch`.
 
 Rejoining with the same player ID starts fresh pose, enemy-damage and enemy-movement counters.
 Receivers tag each connection locally, so a restarted counter is accepted and an older stream
@@ -290,25 +296,33 @@ outgoing connection to clear. The Multiplayer tab shows the number of these back
 for the current connection. Recovery snapshots reconcile enemy health best effort; this does
 not add host migration or persist a session cache after the host exits.
 
-Beedle's Life Medal and heart piece use original purchase flags814/813 and exact
-receipt/item pairs (protocol31). Both wait while F002r shop actors are active. Returning
+## Protocol history (31-45)
+
+The sections below are history. Each records the protocol version that introduced a change and
+the evidence gathered at the time; their "use protocol N" and "unverified" lines describe that
+build, not the current one. Today every player needs the same protocol 47 build (46 made the enemy
+movement owner sticky, 47 added the ENEMY_ANIM rate field). For current live and CPU evidence see
+[COOP-REMAINING.md](../COOP-REMAINING.md).
+
+Beedle's Life Medal and heart piece use original purchase flags 814/813 and exact
+receipt/item pairs (protocol 31). Both wait while F002r shop actors are active. Returning
 rebuilds sold-out stock; recipient currency remains personal. Completed receipts repair
 without a repeated medal or heart grant. Pouch upgrades and extra-wallet purchases
 use multi-bit shop counters and remain personal pending separate review.
 
-Protocol32 shares the three pouch shop upgrades and three extra wallets with ordered
-purchase receipts5362–5367. Original counters707/708 prove completed prefixes and
+Protocol 32 shares the three pouch shop upgrades and three extra wallets with ordered
+purchase receipts 5362–5367. Original counters 707/708 prove completed prefixes and
 repair missing live/saved capacity without another additive grant. New purchases
 wait for missing predecessors or while inside F002r; the UI explains how to resync.
 Pouch purchase proof combines with completed expansion containers and keeps the
-eight-slot limit. Extra wallets use native508 and its three-wallet cap, preserve
+eight-slot limit. Extra wallets use native 508 and its three-wallet cap, preserve
 currency, and need no pouch space or unlock. Temporary inventories hold repairs.
 
 
-Protocol33 shares the unique Bug Medal through5368/item70 and the original acquired
-flag70. Storage/replay and legacy carried or completed container proof repair ownership
+Protocol 33 shares the unique Bug Medal through 5368/item 70 and the original acquired
+flag 70. Storage/replay and legacy carried or completed container proof repair ownership
 without a second medal. Duplicate medal containers complete without another insertion.
-Bug Medal grants and missing stock repairs hold inside Beedle F002r. Net71/Big Net140
+Bug Medal grants and missing stock repairs hold inside Beedle F002r. Net 71/Big Net 140
 raw and typed rewards also hold there when base Net is missing. Leaving commits safe
 rewards; returning rebuilds original shop stock. Pouch/map/temporary-mode guards apply.
 
@@ -332,40 +346,40 @@ Ammo grants and missing-flag repair hold inside Bazaar F004r until exit. Boss/mi
 sync remains off, and rewards use reliable TCP.
 
 
-### Checked sword progression (protocol36)
+### Checked sword progression (protocol 36)
 
-Sword tier order is Practice10, Goddess11, Goddess Longsword12, Goddess White9,
-Master13, True Master14. Both hosts admit these typed rewards for container identities
-below4160. The native bridge validates one-bit definitions and class3 descriptors,
+Sword tier order is Practice 10, Goddess 11, Goddess Longsword 12, Goddess White 9,
+Master 13, True Master 14. Both hosts admit these typed rewards for container identities
+below 4160. The native bridge validates one-bit definitions and class 3 descriptors,
 then uses ITEM_SET_FLAG for the strongest of incoming, live, saved and retained proof.
 Weaker receipts complete without adding lower ownership bits or downgrading equipment.
 Temporary inventory blocks source announcement and delivery. Map/menu holds application.
 Saved-only stronger proof survives native writeback until safe repair; opened sword
 containers repair missing ownership. Pouch contents, non-sword item words, currency,
 health and capacity are checked unchanged. No additional story/cutscene prerequisites
-are synthesized. Sailcloth15 and Harp16 are not swords. The original Sparring Hall
-Practice Sword receipt is2/item10; the reviewed catalogue now contains125 identities.
+are synthesized. Sailcloth 15 and Harp 16 are not swords. The original Sparring Hall
+Practice Sword receipt is 2/item 10; the reviewed catalogue now contains 125 identities.
 Equipment is verified after area reload; use Resync and reload area if the visible sword
-has not refreshed. All participants must use protocol45. Rewards/recovery use TCP.
+has not refreshed. Rewards/recovery use TCP.
 
 
-Protocol37 confirms the host's cached shared progress before native resync, reload or
+Protocol 37 confirms the host's cached shared progress before native resync, reload or
 catch-up. Use Multiplayer > Resync and reload area when stuck. Recovery waits for a
 matching acknowledgement and drained progress/reward queues, then normal gameplay.
 Full-pouch, shop and choice rewards stay queued. Close the map and return from temporary
 inventory; bosses/trials remain local. If a request times out or the connection changes,
 a late reply cannot reload you; request again when the connection is stable.
-Validation:24 new controlled native cases on Linux and Windows/Wine; Linux also repeats
-137 earlier regressions (161 total). Full C,38 relay tests,21 mixed-platform network
-cases,50 patches and a six-minute four-player replay pass. Actual Windows hardware,
-full natural campaign and separate-PC internet remain unverified. Everyone needs
-protocol37. Evidence: build/verification/recovery37-batch/.
+Validation: 24 new controlled native cases on Linux and Windows/Wine; Linux also repeats
+137 earlier regressions (161 total). Full C, 38 relay tests, 21 mixed-platform network
+cases, 50 patches and a six-minute four-player replay pass. Actual Windows hardware,
+full natural campaign and separate-PC internet remain unverified. Everyone then needed
+protocol 37. Evidence: build/verification/recovery37-batch/.
 
 
-### Spawn-time enemy reconciliation (protocol38)
+### Spawn-time enemy reconciliation (protocol 38)
 
-The ENEMY layout is unchanged. Protocol38 identifies the updated runtime health policy;
-all participants still use the same version. A newly tracked placed actor sends one
+The ENEMY layout is unchanged. Protocol 38 identified the updated runtime health policy;
+all participants needed the same version. A newly tracked placed actor sends one
 snapshot with zero damage. Same-area peers with strictly lower current health answer
 with a fresh zero-damage snapshot. A retained same-visit defeat can answer even after
 its native actor is gone. Equal/lower snapshots do not elicit answers; duplicate/old
@@ -382,14 +396,14 @@ part of its persistent world cache. Native AI, targeting, animation and physics 
 local. Boss/miniboss profiles, boss arenas and Silent Realms stay excluded.
 
 
-### Enemy sender history and initial health (protocol39)
+### Enemy sender history and initial health (protocol 39)
 
 The ENEMY body is unchanged. Sender IDs are not bounded by the number of simultaneously
 connected players. Each nonzero u16 ID has a seen bit, last sequence and last local
 presence generation in fixed arrays. Lookup is constant-time; old streams are not
 recycled merely because somebody left. Duplicate sequences, older generations and
 wrapped sequence comparisons retain their previous rules. Native visit/reset clears
-this history; outgoing sequence remains monotonic across visits. The ledger is520 KiB
+this history; outgoing sequence remains monotonic across visits. The ledger is 520 KiB
 and belongs to static/heap SstEnemies state, not a Windows thread stack.
 
 Runtime observe_live treats its first zero-health sample as provisional. That record
@@ -409,26 +423,26 @@ The ENEMY body stays unchanged. After normal discovery, the bridge reads the ver
 8192-byte native defeat table while the entrance loader is idle. A track must have
 been observed positive/non-provisional with its native bit clear in this same visit
 and instance. If it is later absent and the native bit is set, it emits one ordinary
-snapshot with health0 and damage0. Presence alone never confirms; disappearance alone
+snapshot with health 0 and damage 0. Presence alone never confirms; disappearance alone
 never confirms; an already-set bit on a new instance cannot reuse earlier evidence.
 Zero-health records remain available for same-visit spawn reconciliation. A first
 provisional zero cannot arm this proof, and new load/area/instance clears it. Existing
-menu/event/offline/boss/trial gates apply. Tracker size remains538704 bytes; no native
+menu/event/offline/boss/trial gates apply. Tracker size remains 538704 bytes; no native
 flag/health mutation or per-packet allocation is needed for this observation path.
-All players must use matching protocol40 builds. Native AI/animation remain local.
+Native AI/animation remain local.
 
 
 ### Permanent song ownership (protocol 41)
 
-ITEM FLAG IDs186–193 now allow set-only permanent song ownership. The wire format
+ITEM FLAG IDs 186–193 now allow set-only permanent song ownership. The wire format
 does not change. Story flags do not grant these items, and no new CHEST pairs are
-admitted. The native bridge validates word11/bits5–12, class3 descriptors and native
+admitted. The native bridge validates word 11/bits 5–12, class 3 descriptors and native
 methods, then calls the original item setter and checks other inventory/pouch/health
 before repairing the saved ownership copy. Existing native guards defer this path
-during unsafe gameplay and temporary inventory. A per-game8-bit remembered proof
+during unsafe gameplay and temporary inventory. A per-game 8-bit remembered proof
 retains already observed ownership for safe repair. It cannot create an unearned
 song or infer a complete song from the parts. Standard flag cache/replay and team
-filtering apply. All players need matching protocol41. Full teaching routes remain
+filtering apply. Full teaching routes remain
 unverified; boss/miniboss sync stays off.
 
 
@@ -436,24 +450,24 @@ unverified; boss/miniboss sync stays off.
 
 Observed idle/walk/run and supported finite sword poses now survive area loading,
 reload and catch-up. The renderer stores its own origin-relative palette copies
-under the existing8 MiB/2048-sample limits. It reuses only verified matching geometry,
+under the existing 8 MiB/2048-sample limits. It reuses only verified matching geometry,
 palette layout and supported native action/clip IDs. Loading pauses capture; new
 capture settles first. Disabling remote characters, rebooting or restarting the
 render clock clears the library; a changed native clip length invalidates its poses.
 No new assets, equipment state or pose data are sent over the network. Unseen poses,
 independent equipment/outfits and full campaign/internet verification remain unfinished.
-Use matching protocol45 builds. Boss/miniboss sync stays off.
+Boss/miniboss sync stays off.
 
 
 ### Observed movement replay (protocol 43)
 
-The existing POSE format now supports locally observed native sprint189/action3,
-roll42/action12 and jump44/45/action16. Sprint loops; roll/jump phases remain finite.
+The existing POSE format now supports locally observed native sprint 189/action 3,
+roll 42/action 12 and jump 44/45/action 16. Sprint loops; roll/jump phases remain finite.
 Held airborne phase zero settles from three fresh source samples, without advancing
-its phase. Wrong actions cannot borrow these poses. Geometry/layout gates,8 MiB/
+its phase. Wrong actions cannot borrow these poses. Geometry/layout gates, 8 MiB/
 2048-sample limits, reload retention and explicit release remain. No new assets or
 fields go over the wire. Equipment/outfits, multi-track aiming, unseen poses and full
-campaign/internet validation remain unfinished. Use matching protocol45. Boss sync is off.
+campaign/internet validation remain unfinished. Boss sync is off.
 
 
 ### Verified rigid attachment fallback (protocol 44)
@@ -468,7 +482,7 @@ before co-op capture/replay. The 8 MiB/2048-sample retained cache stays bounded,
 about 256 KiB of fixed correlation scratch and 44 KiB of clip-specific link records. No new assets or fields go over
 the wire. Unverified rigid pieces can be absent during independent body replay. This does not
 finish hand variants, independent equipment/outfits, unseen
-poses or campaign/internet validation. Use matching protocol45; boss sync stays off.
+poses or campaign/internet validation. Boss sync stays off.
 
 
 ### Skinned body capture (protocol 45)
@@ -478,6 +492,6 @@ palette is still near Link. The source filter now accepts at least two finite,
 nondegenerate nearby bone origins among the first eight matrices. Rigid-part
 bounds stay unchanged. The controlled formerly incomplete roll phase has zero
 additional skinned cache misses through reload and selective rigid eviction.
-No new assets or pose fields are transmitted;8 MiB/2048-sample caps remain.
+No new assets or pose fields are transmitted; 8 MiB/2048-sample caps remain.
 Hand variants, independent equipment, other routes and full campaign/internet
-validation remain unfinished. Use matching protocol45; boss sync stays off.
+validation remain unfinished. Boss sync stays off.

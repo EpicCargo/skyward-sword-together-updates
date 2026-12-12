@@ -40,6 +40,7 @@ static void sample(void) {
     SstNetDiag diag = sst_net_diag();
     in.status = diag.status;
     in.failure = diag.failure;
+    in.catchup = diag.catchup; // proposed engine line; an empty world's catch-up stays silent
     snprintf(in.why, sizeof in.why, "%s", diag.last_error);
     in.generation = sst_net_generation();
     in.roster_valid = true;

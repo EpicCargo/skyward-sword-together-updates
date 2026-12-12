@@ -26,11 +26,13 @@ class ConfigurationDefaultsTests(unittest.TestCase):
                 self.assertEqual(app.config['custom_preference'],'keep')
                 self.assertEqual(path.read_bytes(),raw)
 
-    def test_non_object_saved_config_has_a_clear_error_without_rewriting_it(self):
+    def test_non_object_saved_config_starts_with_defaults_without_rewriting_it(self):
+        # A damaged file must not stop the launcher (see test_launcher_fuzz); it is reported and kept.
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder);path=root/'launcher-config.json';path.write_text('[]\n')
-            with self.assertRaisesRegex(launcher.UpdateError,'configuration must be an object'):
-                launcher.Launcher(root)
-            self.assertEqual(path.read_text(),'[]\n')
+            app=launcher.Launcher(root,target_platform='linux-x86_64')
+            self.assertIn('configuration must be an object',app.status['error'])
+            self.assertEqual(app.config['feed'],launcher.DEFAULT_FEED)
+            self.assertEqual(path.read_text(),'[]\n');self.assertEqual((root/'launcher-config.json.damaged').read_text(),'[]\n')
 
 if __name__=='__main__':unittest.main()

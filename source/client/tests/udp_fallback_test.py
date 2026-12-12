@@ -14,28 +14,42 @@ def main():
         fallback(name, command)
 
 
-def start_blocked_host(host_command):
-    """Occupy a free UDP port and start the host on the same number. A free UDP port says nothing
-    about TCP (another check's connection may hold that number), so retry when the host cannot
-    start; a host that never starts still fails with its own error."""
-    for attempt in range(5):
+def blocked_port():
+    """A port whose UDP side we hold while its TCP side is free right now (a busy machine's outgoing
+    connections can own the TCP number of a random UDP port)."""
+    for _ in range(200):
         blocker = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         blocker.bind(("0.0.0.0", 0))
         port = blocker.getsockname()[1]
-        host = Process(host_command+[str(port)])
-        line = host.lines.get(timeout=10)
-        if line is not None:
-            assert int(line) == port, (line, port)
-            return blocker, host, port
-        host.p.wait()
-        host.error_reader.join(timeout=2)
-        blocker.close()
-    raise AssertionError(("host did not start", host.p.returncode, host.errors))
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            probe.bind(("127.0.0.1", port))
+            return blocker, port
+        except OSError:
+            blocker.close()
+        finally:
+            probe.close()
+    raise AssertionError("no port with a free TCP side")
 
 
 def fallback(name, host_command):
     client_command = json.loads(os.environ.get("SST_UDP_CLIENT_COMMAND", "null")) or [str(ROOT / "client/build/udp_fixture")]
-    blocker, host, port = start_blocked_host(host_command)
+    for attempt in range(5):  # the TCP side can still be taken between the probe and the host's listen
+        blocker, port = blocked_port()
+        host = Process(host_command+[str(port)])
+        try:
+            started = int(host.line()) == port
+        except AssertionError as error:
+            if "in use" not in str(error) and "EADDRINUSE" not in str(error):
+                raise
+            started = False
+        if started:
+            break
+        try: host.close()
+        except AssertionError: pass
+        blocker.close()
+    else:
+        raise AssertionError("host could not bind a TCP port next to a held UDP port")
     peers = []
     try:
         for i in range(2):

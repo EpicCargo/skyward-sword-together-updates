@@ -72,6 +72,40 @@ int main(void) {
         // share 1 is the client bucket: identical to sst_udp_spend_reserve.
         SstUdpBudget x={0},y={0};
         for (uint64_t t=0;t<500;t+=7) assert(sst_udp_spend_share(&x,t,90,0,1)==sst_udp_spend(&y,t,90) && x.credit==y.credit);
+        // ...and share-1 feedback is sst_udp_feedback, for every rate step and credit.
+        for (unsigned r=0;r<=24000;r+=250) for (unsigned c=0;c<=7000;c+=125) for (int g=0;g<2;g++) {
+            SstUdpBudget f={.credit=c,.rate=r},e=f;
+            sst_udp_feedback_share(&f,g,1); sst_udp_feedback(&e,g);
+            assert(f.credit==e.credit && f.rate==e.rate);
+        }
+    }
+    {   // Fan-in READY: the host's share-3 bucket caps at rate*3/4. A good READY reply (every
+        // ~500 ms) must not trim it to one sender's rate/4, or MOTION spills to TCP right after.
+        const size_t pose=SST_UDP_HEADER+10+36, mot=SST_UDP_HEADER+10+80;
+        const unsigned share=3;
+        SstUdpBudget b={0};
+        unsigned trims=0,motions_after=0,ready=0;
+        for (uint64_t t=1000;t<6000;t+=1) {
+            if (t%500==0) {
+                unsigned before=b.credit; ready++;
+                sst_udp_feedback_share(&b,true,share);
+                if (b.credit<before) trims++;
+                assert(b.credit<=(uint64_t)b.rate*share/4);
+                // Right after the reply the owner's 16-actor MOTION burst still fits above the pose
+                // reserve (the old rate/4 cap trimmed the credit and spilled part of the burst to TCP).
+                for (unsigned a=0;a<16;a++) motions_after+=sst_udp_spend_share(&b,t,mot,SST_UDP_POSE_RESERVE,share);
+            }
+            if (t%17==0) for (unsigned s=0;s<3;s++) assert(sst_udp_spend_share(&b,t,pose,0,share));
+        }
+        fprintf(stderr,"fan-in READY share %u: %u replies, %u credit trims, motion %u of %u\n",share,ready,trims,motions_after,16*ready);
+        assert(ready==10 && trims==0 && motions_after==16*ready);
+        // The share-1 cap would have trimmed the same bucket at the first reply.
+        SstUdpBudget full={.at=1000,.credit=6000*share/4,.rate=6000},old=full;
+        sst_udp_feedback_share(&full,true,share); sst_udp_feedback(&old,true);
+        assert(full.credit==6000*share/4 && old.credit==6500/4);
+        // Lost probes still clamp the halved rate's shared cap.
+        sst_udp_feedback_share(&full,false,share);
+        assert(full.rate==3250 && full.credit==3250*share/4);
     }
     udp_active=true; udp_scene=1;
     Buf body={.n=36};

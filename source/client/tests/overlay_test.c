@@ -49,7 +49,7 @@ typedef struct {
     enum { DRAW_TEXT, DRAW_RECT } type;
     float x, y, w, h;
     unsigned col;
-    char text[128];
+    char text[3 * SST_STR + 8];
 } DrawCall;
 
 static DrawCall s_draws[MAX_DRAWS];
@@ -207,6 +207,67 @@ static void test_native_event_hides_labels(void) {
     puts("  native event/death label gate: 8 cases passed");
 }
 
+// Strict validity check, independent of the overlay's decoder.
+static bool test_utf8_ok(const char *s) {
+    const unsigned char *u = (const unsigned char *)s;
+    while (*u) {
+        unsigned cp; int len;
+        if (*u < 0x80) { u++; continue; }
+        if ((*u & 0xe0) == 0xc0) { cp = *u & 0x1f; len = 2; }
+        else if ((*u & 0xf0) == 0xe0) { cp = *u & 0x0f; len = 3; }
+        else if ((*u & 0xf8) == 0xf0) { cp = *u & 0x07; len = 4; }
+        else return false;
+        for (int i = 1; i < len; i++) { if ((u[i] & 0xc0) != 0x80) return false; cp = cp << 6 | (u[i] & 0x3f); }
+        if ((len == 2 && cp < 0x80) || (len == 3 && cp < 0x800) || (len == 4 && cp < 0x10000) ||
+            cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return false;
+        u += len;
+    }
+    return true;
+}
+
+// Name tags centre on code points, and a hostile/garbled name draws valid UTF-8 (U+FFFD per bad
+// byte) without overflowing the label.
+static void test_utf8_names(void) {
+    SstCamera camera={.screen_w=1280,.screen_h=720};identity_vp(camera.view_proj);camera.view_proj[5]=1.f/400;
+    test_local=(SstLocal){.valid=true,.scene={.stage="F000",.room=1},.pose={.health=24,.max_health=24}};
+    test_peers=1;sst_world_reset();
+    static const struct { const char *name, *drawn; unsigned glyphs; } cases[] = {
+        {"Link", "Link", 4},
+        {"Zo\xc3\xab", "Zo\xc3\xab", 3},                                 // 2-byte
+        {"\xe3\x83\xaa\xe3\x83\xb3\xe3\x82\xaf", "\xe3\x83\xaa\xe3\x83\xb3\xe3\x82\xaf", 3}, // 3-byte
+        {"a\xf0\x9f\x97\xa1", "a\xf0\x9f\x97\xa1", 2},                  // 4-byte
+        {"a\xff" "b", "a\xef\xbf\xbd" "b", 3},                           // invalid byte
+        {"ab\xe3\x83", "ab\xef\xbf\xbd\xef\xbf\xbd", 4},                 // truncated tail
+        {"\xc0\xaf", "\xef\xbf\xbd\xef\xbf\xbd", 2},                     // overlong '/'
+        {"\xe0\x80\xaf", "\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd", 3},     // overlong 3-byte
+        {"\xed\xa0\x80", "\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd", 3},     // surrogate
+        {"\xf4\x90\x80\x80", "\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd", 4}, // > U+10FFFF
+        {"\x80x", "\xef\xbf\xbdx", 2},                                    // stray continuation
+        {"", "Player", 6},
+    };
+    for (unsigned i = 0; i < sizeof cases / sizeof *cases; i++) {
+        test_peer=(SstRemote){.id=2,.pose={.health=24,.max_health=24}};
+        snprintf(test_peer.name, sizeof test_peer.name, "%s", cases[i].name);
+        reset_draws();sst_overlay_draw(&camera);
+        assert(s_draw_count==3 && s_draws[0].type==DRAW_TEXT);
+        assert(!strcmp(s_draws[0].text, cases[i].drawn) && test_utf8_ok(s_draws[0].text));
+        // The bar is centred on the anchor; the name's centre must coincide with it.
+        float centre = s_draws[1].x + 1 + BAR_W * 0.5f;
+        assert(fabsf(s_draws[0].x - (centre - cases[i].glyphs * 3.5f)) < .001f);
+    }
+    // Worst case: a full-length name of invalid bytes, with no NUL inside the field.
+    test_peer=(SstRemote){.id=2,.pose={.health=24,.max_health=24}};
+    memset(test_peer.name, 0xff, sizeof test_peer.name);
+    reset_draws();sst_overlay_draw(&camera);
+    assert(s_draw_count==3 && test_utf8_ok(s_draws[0].text));
+    assert(strlen(s_draws[0].text) == 3 * sizeof test_peer.name);
+    float centre = s_draws[1].x + 1 + BAR_W * 0.5f;
+    assert(fabsf(s_draws[0].x - (centre - sizeof test_peer.name * 3.5f)) < .001f);
+    test_peers=0;
+    printf("  utf8 name tags: %u centring/sanitising cases plus an all-invalid full-length name passed\n",
+           (unsigned)(sizeof cases / sizeof *cases));
+}
+
 int main(void) {
     g_sst.show_names = true;
     printf("overlay tests:\n");
@@ -218,6 +279,7 @@ int main(void) {
     test_no_draw_null_camera();
     test_carry_clearance();
     test_native_event_hides_labels();
-    printf("overlay: 6 original checks plus20 carry/visibility contracts passed\n");
+    test_utf8_names();
+    printf("overlay: 6 original checks plus20 carry/visibility contracts and UTF-8 name tags passed\n");
     return 0;
 }

@@ -18,9 +18,9 @@ their own save"); COOP-REMAINING.md priority 1 ("A real two-PC internet session 
    existing SST folder that holds `skyrecomp.ini` and `save/`.
 3. Press **Update & Play**. The first run builds the game in the SST window, which takes a while.
    Fewer compiler jobs use less memory.
-4. Later, **Update & Play** fetches the newest build. **Play installed build** works when the
-   update channel is offline. **Roll back runtime** returns to the previous build; it never
-   restores or deletes saves.
+4. Later, **Update & Play** fetches the newest build. **Play without updating** works when the
+   update server is offline. **Go back to previous version** (under **Game folder & settings**)
+   returns to the previous build; it never restores or deletes saves.
 
 Everyone must run the same build. A different build is refused with
 `Update the mod: protocol mismatch (you N, host M)`.
@@ -30,11 +30,11 @@ validated for co-op.
 
 <!-- Sources: launcher/README.txt ("Players" section: ZIP names, Python 3 on Linux, game files never
 included, existing folder with skyrecomp.ini and save/, compiler jobs, rollback never alters saves,
-"Play installed build is available when the channel is offline", 60 FPS);
+"Play installed build is available when the channel is offline", renamed "Play without updating" in the launcher, 60 FPS);
 launcher/build_bundle.py (SST-Launcher-Windows.zip, SST-Launcher-Linux.zip, "SST Update and Play.exe",
 "Start SST.sh"); launcher/sst_launcher.py line ~683-689 (button labels "Update & Play",
-"Play installed build", "Game folder & settings", "Save and settings folder", "Roll back runtime",
-text "Rollback changes the runtime only. It never restores or deletes your saves.");
+"Play without updating", "Game folder & settings", "Save and settings folder", "Go back to previous version",
+text "Going back changes the SST version only. It never restores or deletes your saves.");
 client/src/sst_host.c:399 (protocol mismatch text); docs/hosting.md (60 FPS, 120 FPS not validated). -->
 
 ## Ways to play together
@@ -46,11 +46,20 @@ example `K7QM3X`). Friends type it and click **Join & Play**. No router setup is
 launcher running while you play. A room ends when the host leaves or after 6 hours; then the host
 makes a new one. **Leave room** ends the online connection; the game can continue offline.
 
+**Recent sessions** (a fold-out section). The launcher lists the last 8 room codes you joined and direct hosts that
+passed **Test connection**, with how long ago. **Join again** rejoins a room code (codes older than
+6 hours have expired); **Use again** fills in a direct address. **Forget** and **Clear list** remove
+entries. Only the code or address and the time are kept, in the launcher settings: no names, Room,
+Team or passwords.
+
 **Direct host or join (in game).** Open **ESC -> Multiplayer**. Everyone enters a name; Room and
 Team must match the host exactly (case-sensitive; a blank Room is the same as `public`).
 The host presses **Host game** (default port 7623). Friends type the host's address, such as
 `192.168.1.50:7623`, and press **Join game**. On a LAN use the host's LAN address; over the
-internet the host must forward ports or use a VPN such as Tailscale.
+internet the host must forward ports or use a VPN such as Tailscale. Before joining, a friend can
+enter the host's address, room name and team name under **Connect by address** in the launcher and click **Test
+connection**: it runs the bundled network checker (with the UDP check) and shows its PASS/FAIL lines
+and hint. It works while the game is running.
 
 **Relay.** A standalone relay (`node server/relay.js`) can run on any reachable PC. Everyone uses
 **Join game** with the relay's address. It is mainly for development and compatibility.
@@ -145,6 +154,13 @@ You can turn them off with **Show connection notices** in **ESC -> Multiplayer**
 | `Co-op join rejected: REASON.` | The host refused you for good, for example a wrong Room or Team, or a different build. |
 | `Co-op connected.` | You got in after an earlier failed attempt. |
 | `Co-op movement uses TCP: the host never answered UDP. Host: allow and forward UDP on the game port.` | You are playing fine, but movement may be less smooth. The host can forward UDP 7623. |
+| `Catching up with your team...` | After a join or reconnect, the team's progress is still arriving after 1.5 seconds of gameplay. It stays up until the catch-up ends. |
+| `Caught up (N story flags, M chests).` | That catch-up finished: the counts are what the host replayed, not only what was new to you. |
+
+A quick catch-up, or one that finishes on the title screen, shows nothing. If the link drops during a
+catch-up its notice disappears without a "Caught up"; the reconnect starts a fresh catch-up. The two
+catch-up notices need the engine to pass `diag.catchup` into the notice sample (see
+client/src/sst_notice.h); without it they never appear.
 
 A normal first join and a deliberate Disconnect show no notice. These notices are new and have not
 yet been seen in a live session.
@@ -169,26 +185,40 @@ docs/hosting.md failure table (Room/Team and protocol mismatch are final); COOP-
   is your save from before your first co-op session.
 - **Launcher rollback never changes saves.**
 
-To restore by hand:
+To restore a backup, use the launcher:
 
-1. Close the game.
-2. Copy your current `<Save and settings folder>/save/save_0/` folder somewhere safe first, so you
-   can undo the restore.
-3. Copy the save files from the backup folder you want into `save/save_0/`. Skip
-   `unsaved-world.bin`; it is a diagnostic memory capture, not a save.
-4. Note that rejoining a session will share the team's progress into the restored save again.
-   Progress also carries into a different save file loaded while connected.
+1. Close the game. The launcher refuses to restore while SST is running.
+2. Open **Restore a save backup** and click **Show backups**. Each backup shows its time, size and save
+   files. The oldest one is marked **pre-co-op baseline**.
+3. Click **Restore** on the backup you want. The launcher lists every save file it will replace or
+   add, then asks you to confirm.
+4. The launcher first copies your current `save/save_0/` into a new backup in the same folder, so
+   you can undo the restore by restoring that one. It then copies the backup's save files. Each copy
+   goes to a temporary file and is checked by size and SHA-256 before any file is replaced. If a copy
+   fails, nothing is replaced.
+5. The result names each replaced or added file with its old and new size and hash, and the folder
+   holding your previous save.
+
+The launcher never copies `unsaved-world.bin`, a diagnostic memory capture rather than a save. It
+deletes nothing: files in your save folder that the backup does not have are kept, and no backup is
+removed. It refuses backups and save folders that are links (symlinks or junctions).
+
+Rejoining a session shares the team's progress into the restored save again. Progress also carries
+into a different save file loaded while connected.
 
 <!-- Sources: docs/world-sync.md "Recovery controls" (backup path, atomic .partial-* staging, newest
-twenty plus oldest, failed backup blocks and retries, restore by copying regular save files into
-save/save_0/, unsaved-world.bin is a memory capture); client/src/sst_backup.h (retention, baseline
-never pruned); engine/runtime/hle/sst_world.c:190-209 (relative "sst-backups/save_0", keep 20,
-"Sync waiting: save backup failed"); engine/runtime/paths.c:88-118 (chdir to data root, honours
-LARECOMP_DATA_ROOT); launcher/sst_launcher.py:484 (sets LARECOMP_DATA_ROOT to the Save and settings
-folder); engine/runtime/services/fs.c:21 (save dir "save"); launcher/sst_launcher.py:689 (rollback text);
-docs/world-sync.md "Late join/recovery" (host replays admitted progress); COOP-REMAINING.md 7a ("team
-progress still carries into a different save file loaded while connected"). Step 2 is a precaution,
-not repo behaviour. -->
+twenty plus oldest, failed backup blocks and retries, unsaved-world.bin is a memory capture);
+client/src/sst_backup.c (YYYYmmdd-HHMMSS[-NN] names, oldest backup kept as baseline, suffix after the
+highest used); client/src/sst_backup.h (retention, baseline never pruned);
+engine/runtime/hle/sst_world.c:190-209 (relative "sst-backups/save_0", keep 20, "Sync waiting: save
+backup failed"); engine/runtime/paths.c:88-118 (chdir to data root, honours LARECOMP_DATA_ROOT);
+launcher/sst_launcher.py:917 (sets LARECOMP_DATA_ROOT to the Save and settings folder);
+engine/runtime/services/fs.c:21 (save dir "save"); launcher/sst_launcher.py:1478 (rollback text);
+launcher/sst_launcher.py list_backups, restore_preview, restore_backup and _safety_backup (running
+check, confirmation, safety backup named after the newest, staged and verified copies, links refused,
+nothing deleted); launcher/tests/test_save_restore.py; docs/world-sync.md "Late join/recovery" (host
+replays admitted progress); COOP-REMAINING.md 7a ("team progress still carries into a different save
+file loaded while connected"). -->
 
 ## Known limits and untested areas
 

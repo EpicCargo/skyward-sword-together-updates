@@ -161,6 +161,84 @@ static void protocol_mismatch_is_rejected(void) {
     sst_socket_close(l);
 }
 
+// True when s is complete UTF-8 (no truncated or stray sequences).
+static bool utf8_whole(const char *s) {
+    const unsigned char *u = (const unsigned char *)s;
+    while (*u) {
+        int len = *u < 0x80 ? 1 : (*u & 0xe0) == 0xc0 ? 2 : (*u & 0xf0) == 0xe0 ? 3 : (*u & 0xf8) == 0xf0 ? 4 : 0;
+        if (!len) return false;
+        for (int i = 1; i < len; i++) if ((u[i] & 0xc0) != 0x80) return false;
+        u += len;
+    }
+    return true;
+}
+
+// 4b. Host-supplied and local error text is cut on character boundaries: the protocol-mismatch
+// rewrite (90-byte reason cap), the 160-byte last_error cap, and caller-sized status buffers.
+static void error_text_keeps_characters(void) {
+    uint16_t port; SstSocket l = listen_loopback(&port);
+    SstConfig c = config(port, false);
+    sst_net_start(&c);
+    SstSocket fd = accept_within(l, 3000);
+    CHECK(fd != SST_INVALID_SOCKET);
+    RawPeer host = {.fd = fd};
+    uint8_t body[256] = {0}; size_t n = 0;
+    CHECK(raw_read(&host, body, sizeof body, &n, 2000) == 0x01);
+    // 89 ASCII bytes, then U+00E9 at bytes 89..90: "%.90s" would keep only its lead byte.
+    char reason[128] = "protocol mismatch: ";
+    while (strlen(reason) < 89) strcat(reason, "x");
+    strcat(reason, "\xc3\xa9 tail");
+    uint8_t err[160]; size_t e = put_str(err, reason);
+    CHECK(raw_send(&host, 0x05, err, e));
+    char text[160] = "";
+    CHECK(WAIT_UNTIL(sst_net_status(text, sizeof text) == SST_FAILED, 3000));
+    CHECK(utf8_whole(text));
+    CHECK(!strncmp(text, reason, 89) && !strncmp(text + 89, " (this game: protocol", 21));
+    SstNetDiag d = sst_net_diag();
+    CHECK(utf8_whole(d.last_error) && !strcmp(d.last_error, text));
+    sst_net_stop();
+    raw_close(&host);
+    sst_socket_close(l);
+
+    // A 200-byte two-byte-character message: last_error keeps 79 whole characters (158 bytes),
+    // and a small caller buffer keeps whole characters too.
+    char long_text[256] = "";
+    for (int i = 0; i < 100; i++) strcat(long_text, "\xc3\xa9");
+    sst_net_set_offline_error(SST_FAIL_ADDRESS, long_text);
+    CHECK(sst_net_status(text, sizeof text) == SST_OFFLINE);
+    CHECK(utf8_whole(text) && strlen(text) == 158 && !strncmp(text, long_text, 158));
+    char small[10];
+    sst_net_status(small, sizeof small);
+    CHECK(utf8_whole(small) && strlen(small) == 8);
+    d = sst_net_diag();
+    CHECK(utf8_whole(d.last_error) && strlen(d.last_error) == 158);
+    // Control: with one leading ASCII byte both cuts land on boundaries, so nothing extra is dropped.
+    long_text[0] = 'a'; memmove(long_text + 1, long_text + 2, strlen(long_text + 2) + 1);
+    sst_net_set_offline_error(SST_FAIL_ADDRESS, long_text);
+    sst_net_status(text, sizeof text);
+    CHECK(utf8_whole(text) && strlen(text) == 159);
+    sst_net_status(small, sizeof small);
+    CHECK(utf8_whole(small) && strlen(small) == 9);
+    sst_net_stop();
+}
+
+// 4c. An over-long multibyte Room is cut the same way by host and client, so they still match.
+static void long_room_cut_matches(void) {
+    char room[80] = "";
+    while (strlen(room) < 62) strcat(room, "r");
+    strcat(room, "\xc3\xa9\xc3\xa9"); // byte 63 would be the lead byte of the first U+00E9
+    char why[160];
+    CHECK(sst_host_start(0, room, why, sizeof why));
+    CHECK(utf8_whole(why));
+    SstConfig c = config(sst_host_port(), false);
+    sst_utf8_copy(c.room, sizeof c.room, room);
+    CHECK(strlen(c.room) == 62);
+    sst_net_start(&c);
+    CHECK(WAIT_UNTIL(online(), 3000));
+    sst_net_stop();
+    sst_host_stop();
+}
+
 // 5. Disconnect cleanup: departed peers vanish and the host frees their slot.
 static void disconnect_cleans_up(void) {
     char why[160];
@@ -327,6 +405,8 @@ int main(void) {
     RUN(reconnects_after_host_restart);
     RUN(repeated_drops_keep_short_backoff);
     RUN(protocol_mismatch_is_rejected);
+    RUN(error_text_keeps_characters);
+    RUN(long_room_cut_matches);
     RUN(disconnect_cleans_up);
     RUN(full_session_retries);
     RUN(hello_contains_no_save_state);

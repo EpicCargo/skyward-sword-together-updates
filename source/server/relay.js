@@ -3,6 +3,8 @@
 const net = require('node:net');
 const dgram = require('node:dgram');
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const PROTO = 47; // keep equal to SST_PROTO in client/src/sst_net.h
 const trialRewards = new Map([[206,68],[207,138],[208,20],[209,180]]);
@@ -319,8 +321,9 @@ function pickupRefusalBody(p) { // sst_pickup_refusal_encode: direction 3, the e
   return b;
 }
 // Host receipts (sst_pickup_host_*): fixed slots, first free reused; slot order is snapshot order.
-function createPickupHost() {
-  let serial = 0;
+// serial: the epoch counter to continue from (a restored team); onChange: called after any
+// change to the counter, areas or receipts (the optional state store marks the team dirty).
+function createPickupHost(serial = 0, onChange = () => {}) {
   const areas = new Array(PICKUP.AREAS).fill(null), records = new Array(PICKUP.RECORDS).fill(null);
   const areaOf = scene => areas.findIndex(a => a && sameArea(a.scene, scene));
   function begin(scene) {
@@ -331,15 +334,18 @@ function createPickupHost() {
     const i = areas.indexOf(null);
     if (i < 0) return 0;
     areas[i] = { scene: propArea(scene), epoch: ++serial, count: 0 };
+    onChange();
     return areas[i].epoch;
   }
   function prune(occupied) { // invalid input never clears anything (relay teams have no 16-player bound)
     if (occupied.some(s => !propStageLength(s.stage))) return;
+    let changed = false;
     areas.forEach((a, i) => {
       if (!a || occupied.some(s => sameArea(a.scene, s))) return;
       records.forEach((r, j) => { if (r && r.area === i) records[j] = null; });
-      areas[i] = null;
+      areas[i] = null; changed = true;
     });
+    if (changed) onChange();
   }
   function claim(from, p) { // -> { result: 'new' | 'duplicate' | 'invalid' | 'full', commit }
     if (!from || !pickupValid(p)) return { result: 'invalid' };
@@ -356,6 +362,7 @@ function createPickupHost() {
     if (empty < 0 || areas[area].count >= PICKUP.PER_AREA) return { result: 'full' };
     const commit = { pickup: p, epoch: areas[area].epoch, from };
     records[empty] = { area, commit }; areas[area].count++;
+    onChange();
     return { result: 'new', commit };
   }
   function snapshots(scene) {
@@ -363,7 +370,43 @@ function createPickupHost() {
     const area = areaOf(scene);
     return area < 0 ? [] : records.filter(r => r && r.area === area).map(r => pickupCommitBody(r.commit, true));
   }
-  return { begin, prune, claim, snapshots };
+  // The durable form (state store): the epoch counter, then areas and receipts by slot.
+  function dump() {
+    const out = { serial, areas: [], receipts: [] };
+    areas.forEach((a, i) => { if (a) out.areas.push([i, a.scene.stage, a.scene.room, a.scene.layer, a.epoch]); });
+    records.forEach((r, i) => {
+      if (!r) return;
+      const p = r.commit.pickup;
+      out.receipts.push([i, r.area, r.commit.from, r.commit.epoch, p.scene.entrance, p.placed, p.params >>> 0, p.item,
+        p.sequence >>> 0, p.token.toString('hex')]);
+    });
+    return out;
+  }
+  return { begin, prune, claim, snapshots, dump };
+}
+
+// Shared-flag keys the relay never caches or forwards (receipt/pouch transactions, quest and
+// trial bookkeeping): FLAG ignores them, and a saved team state holding one is rejected.
+function flagIgnored(kind, index) {
+  if (kind === 0 && (questReserved.has(index) || index >= 206 && index <= 210)) return true;
+  if (kind === 1 && (index === 199 || index === 490 || index === 508 || index === 180 || index === 113 || pouchItems.has(index) || index >= 108 && index <= 111)) return true; // receipt/pouch transactions only
+  return kind === 2 && index < 3328 &&
+    ([520, 521, 522, 524, 576, 161, 196, 614, 744, 1511].includes(index) ||
+     crystalReceipts.has(832 + index) || containerScenes.has(832 + index));
+}
+// sst_chest_valid: a CHEST claim the relay accepts (anything else is fatal on the wire).
+function chestAllowed(index, item) {
+  const quest = index >= 4160 && (shopRewards.get(index - 4160) === item || shieldRewards.get(index - 4160) === item || ammoRewards.get(index - 4160) === item || (item === 35 && questFlags.has(index - 4160)) || trialRewards.get(index - 4160) === item || pouchGifts.get(index - 4160) === item || walletGifts.get(index - 4160) === item);
+  const table = index < 832 ? Math.floor(index / 32) : Math.floor((index - 832) / 128);
+  const smallKey = item === 1 && [7, 11, 12, 15, 17, 18, 20].includes(table);
+  const keyPiece = item === 28 && keyPieces.has(index);
+  const crystal = item === 48 && crystalReceipts.has(index);
+  const dungeonItem = item === 50 ? [11, 12, 14, 15, 17, 18, 20].includes(table) :
+    ({25: 12, 26: 15, 27: 18, 29: 11, 30: 14, 31: 17})[item] === table;
+  // Known identities admit only their exact reviewed item (sst_chest_valid).
+  const known = index < 4160 ? knownContainerItem(index) : undefined;
+  if (known !== undefined && known !== item) return false;
+  return !(index >= 5388 || !(quest || index < 4160 && (smallKey || keyPiece || crystal || dungeonItem || item === 113 || pouchItems.has(item) || [2, 3, 4, 9, 10, 11, 12, 13, 14, 19, 20, 32, 33, 49, 52, 53, 56, 68, 71, 75, 76, 77, 90, 91, 92, 94, 99, 105, 108, 109, 110, 111, 126, 137, 138, 140, 153].includes(item) || item >= 161 && item <= 176)));
 }
 
 // ---- encoding helpers
@@ -430,10 +473,12 @@ function udpValid(b, last) {
 }
 // SstUdpBudget token bucket: sst_udp_feedback and sst_udp_spend_share with C unsigned arithmetic.
 const udpBudget = () => ({ at: 0, credit: 0, rate: 0 });
-function udpFeedback(b, good) {
+function udpFeedback(b, good, share) { // sst_udp_feedback_share: same rate*share/4 cap as the bucket
+  if (!share) share = 1;
   if (!b.rate) b.rate = 6000;
   b.rate = good ? (b.rate < 23500 ? b.rate + 500 : 24000) : (b.rate > 3000 ? Math.floor(b.rate / 2) : 1500);
-  if (b.credit > Math.floor(b.rate / 4)) b.credit = Math.floor(b.rate / 4);
+  const cap = Math.floor(b.rate * share / 4);
+  if (b.credit > cap) b.credit = cap;
 }
 function udpSpendShare(b, now, bytes, reserve, share) {
   if (!share) share = 1;
@@ -459,8 +504,201 @@ function frame(type, ...parts) {
   return Buffer.concat([head, body]);
 }
 
+// Connection limits for an internet-facing relay (0 turns a limit off). Every accepted TCP
+// connection counts, joined or not, so a flood cannot exhaust file descriptors and a slow sender
+// cannot hold a slot past the join deadline. See docs/hosting.md.
+const LIMITS = { maxConnections: 256, maxPerIp: 16, helloTimeoutMs: 10000 };
+const REFUSE_LINGER_MS = 2000; // a refused socket that will not take its ERROR and close is destroyed after this
+// The per-IP key: an IPv4 address, or an IPv6 /64 (one subscriber's usual allocation, so a single
+// host cannot dodge the cap by cycling addresses inside its own prefix).
+function ipKey(address) {
+  const a = plainAddress(address).split('%')[0];
+  if (!a.includes(':')) return a;
+  const [head, tail] = a.split('::');
+  const h = head ? head.split(':') : [], t = tail ? tail.split(':') : [];
+  const groups = tail === undefined ? h : [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t];
+  return groups.slice(0, 4).map(g => (parseInt(g, 16) || 0).toString(16)).join(':') + '::/64';
+}
+
+// ---- optional team-state persistence (--state-dir, docs/hosting.md). Off unless a directory is
+// given. Each room/team's durable progress (flags, chests, pickup receipts; never poses, tokens or
+// addresses) is one JSON file named by a hash, so no room name ever becomes a path. Writes are
+// whole-file and atomic (temp file, fsync, rename); loads are lazy and strictly validated.
+const STATE = { VERSION: 1, FILE_MAX: 8 * 1024 * 1024, DAYS: 30, MAX_FILES: 10000, MAX_BYTES: 256 * 1024 * 1024,
+  INTERVAL_MS: 5000, SWEEP_MS: 60 * 60 * 1000 };
+const STATE_NAME = /^[0-9a-f]{64}\.json$/, STATE_TEMP = /^[0-9a-f]{64}\.json\.tmp-/;
+function stateFileName(room, team) { // room and team names never hold NUL
+  return crypto.createHash('sha256').update(`sst-relay-state-v${STATE.VERSION}\0${room}\0${team}`, 'utf8').digest('hex') + '.json';
+}
+function encodeTeamState(room, team, flags, chests, pickups) {
+  const byKey = (a, b) => a[0] - b[0];
+  return JSON.stringify({ v: STATE.VERSION, room, team, flags: [...flags].sort(byKey), chests: [...chests].sort(byKey),
+    pickups: pickups ? pickups.dump() : { serial: 0, areas: [], receipts: [] } });
+}
+const isInt = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
+const exactKeys = (o, keys) => !!o && typeof o === 'object' && !Array.isArray(o) &&
+  Object.keys(o).length === keys.length && keys.every(k => Object.prototype.hasOwnProperty.call(o, k));
+function tuples(list, what, max, width) {
+  if (!Array.isArray(list) || list.length > max) throw new Error(`bad ${what} list`);
+  for (const t of list) if (!Array.isArray(t) || t.length !== width) throw new Error(`bad ${what} entry`);
+  return list;
+}
+// Throws with a reason unless `text` is exactly a state this relay could have written for room/team.
+// Pickup receipts are checked like live claims; only the epoch counter is restored (see restoreTeam).
+function decodeTeamState(text, room, team) {
+  let d;
+  try { d = JSON.parse(text); } catch { throw new Error('not valid JSON (truncated or corrupt)'); }
+  if (!exactKeys(d, ['v', 'room', 'team', 'flags', 'chests', 'pickups'])) throw new Error('unexpected fields');
+  if (d.v !== STATE.VERSION) throw new Error(`unsupported version ${JSON.stringify(d.v)}`);
+  if (d.room !== room || d.team !== team) throw new Error('belongs to another room or team');
+  let last = -1;
+  for (const [key, value] of tuples(d.flags, 'flag', 16 * 65536, 2)) {
+    if (!isInt(key, last + 1, 0xfffff) || !isInt(value, 1, 255) || flagIgnored(key >>> 16, key & 0xffff))
+      throw new Error(`bad flag ${JSON.stringify([key, value])}`);
+    last = key;
+  }
+  last = -1;
+  for (const [index, item] of tuples(d.chests, 'chest', 5388, 2)) {
+    if (!isInt(index, last + 1, 5387) || !isInt(item, 0, 0xffff) || !chestAllowed(index, item))
+      throw new Error(`bad chest ${JSON.stringify([index, item])}`);
+    last = index;
+  }
+  const k = d.pickups;
+  if (!exactKeys(k, ['serial', 'areas', 'receipts']) || !isInt(k.serial, 0, 0xffffffff)) throw new Error('bad pickup state');
+  const areas = new Map();
+  last = -1;
+  for (const [slot, stage, aroom, layer, epoch] of tuples(k.areas, 'pickup area', PICKUP.AREAS, 5)) {
+    const scene = { stage, room: aroom, layer };
+    if (!isInt(slot, last + 1, PICKUP.AREAS - 1) || typeof stage !== 'string' || !propStageLength(stage) ||
+      !isInt(aroom, 0, 255) || !isInt(layer, 0, 255) || !isInt(epoch, 1, k.serial) ||
+      [...areas.values()].some(a => a.epoch === epoch || sameArea(a.scene, scene))) throw new Error('bad pickup area');
+    areas.set(slot, { scene, epoch, receipts: [] });
+    last = slot;
+  }
+  last = -1;
+  for (const [slot, area, from, epoch, entrance, placed, params, item, sequence, token] of
+    tuples(k.receipts, 'pickup receipt', PICKUP.RECORDS, 10)) {
+    const a = areas.get(area);
+    if (!isInt(slot, last + 1, PICKUP.RECORDS - 1) || !a || !isInt(from, 1, 0xffff) || epoch !== a.epoch ||
+      !isInt(entrance, 0, 255) || !isInt(placed, 0, 0xffff) || !isInt(params, 0, 0xffffffff) || !isInt(item, 0, 0xffff) ||
+      !isInt(sequence, 1, 0xffffffff) || typeof token !== 'string' || !/^[0-9a-f]{16}$/.test(token)) throw new Error('bad pickup receipt');
+    const p = { scene: { ...a.scene, entrance }, placed, params, item, sequence, token: Buffer.from(token, 'hex') };
+    if (!pickupValid(p) || a.receipts.length >= PICKUP.PER_AREA ||
+      a.receipts.some(o => pickupKeyEqual(o.p, o.from, p, from))) throw new Error('bad pickup receipt');
+    a.receipts.push({ p, from });
+    last = slot;
+  }
+  return { flags: new Map(d.flags), chests: new Map(d.chests), serial: k.serial };
+}
+// The directory: an in-memory index of its state files (name -> size, mtime), expiry after `days`
+// (0: never), and caps on file count and total bytes (0: none) that remove the oldest files first,
+// never one in `keep` (teams with a connected player). Files it did not write are left alone.
+function createStateStore({ dir, days, maxFiles, maxBytes, fileMax, log }) {
+  dir = path.resolve(dir);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const files = new Map();
+  const counters = { loads: 0, writes: 0, rejected: 0, expired: 0, evicted: 0, failures: 0 };
+  const limit = maxBytes ? Math.min(fileMax, maxBytes) : fileMax;
+  const expired = f => days > 0 && Date.now() - f.mtimeMs > days * 86400000;
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (!e.isFile()) continue;
+    const full = path.join(dir, e.name);
+    if (STATE_TEMP.test(e.name)) { try { fs.unlinkSync(full); } catch { /* gone or in use */ } continue; } // an interrupted write
+    if (!STATE_NAME.test(e.name)) continue;
+    try { const st = fs.statSync(full); files.set(e.name, { size: st.size, mtimeMs: st.mtimeMs }); } catch { /* vanished */ }
+  }
+  function remove(name, why) {
+    try { fs.unlinkSync(path.join(dir, name)); } catch (e) {
+      if (e.code !== 'ENOENT') { log(`state: could not remove ${name} (${why}): ${e.code || e.message}`); return false; }
+    }
+    files.delete(name);
+    log(`state: removed ${name} (${why})`);
+    return true;
+  }
+  function sweep(keep = new Set()) {
+    for (const [name, f] of [...files])
+      if (!keep.has(name) && expired(f) && remove(name, `unused for over ${days} days`)) counters.expired++;
+    let total = 0;
+    for (const f of files.values()) total += f.size;
+    const over = () => (maxFiles && files.size > maxFiles) || (maxBytes && total > maxBytes);
+    if (!over()) return;
+    for (const [name, f] of [...files].filter(([n]) => !keep.has(n)).sort((a, b) => a[1].mtimeMs - b[1].mtimeMs)) {
+      if (!over()) break;
+      if (remove(name, 'state directory over its size or file cap')) { total -= f.size; counters.evicted++; }
+    }
+  }
+  function load(room, team) {
+    const name = stateFileName(room, team), f = files.get(name), full = path.join(dir, name);
+    if (!f) return null;
+    if (expired(f)) { if (remove(name, `unused for over ${days} days`)) counters.expired++; return null; }
+    try {
+      const fd = fs.openSync(full, 'r');
+      let text;
+      try {
+        const st = fs.fstatSync(fd);
+        if (!st.isFile()) throw new Error('not a file');
+        if (st.size > limit) throw new Error(`${st.size} bytes, over the ${limit}-byte limit`);
+        const buf = Buffer.alloc(st.size);
+        let o = 0;
+        while (o < buf.length) { const n = fs.readSync(fd, buf, o, buf.length - o, o); if (!n) break; o += n; }
+        text = buf.subarray(0, o).toString('utf8');
+      } finally { fs.closeSync(fd); }
+      const saved = decodeTeamState(text, room, team);
+      counters.loads++;
+      return saved;
+    } catch (e) {
+      if (e.code === 'ENOENT') { files.delete(name); return null; }
+      counters.rejected++;
+      log(`state: ignored ${name} for room "${room}" team "${team}": ${e.code || e.message}`);
+      return null;
+    }
+  }
+  function save(room, team, text, keep) {
+    const name = stateFileName(room, team), buf = Buffer.from(text, 'utf8');
+    if (buf.length > limit) {
+      counters.failures++;
+      log(`state: not saving room "${room}" team "${team}": ${buf.length} bytes, over the ${limit}-byte limit`);
+      return 'refused'; // permanent until the team's state shrinks: no retry
+    }
+    const tmp = path.join(dir, `${name}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
+    let fd = null;
+    try {
+      fd = fs.openSync(tmp, 'wx', 0o600);
+      for (let o = 0; o < buf.length;) o += fs.writeSync(fd, buf, o, buf.length - o);
+      fs.fsyncSync(fd);
+      fs.closeSync(fd); fd = null;
+      fs.renameSync(tmp, path.join(dir, name));
+    } catch (e) {
+      if (fd !== null) try { fs.closeSync(fd); } catch { /* already closed */ }
+      try { fs.unlinkSync(tmp); } catch { /* never created */ }
+      counters.failures++;
+      log(`state: could not save room "${room}" team "${team}": ${e.code || e.message}`);
+      return 'retry'; // transient (locked file, full disk): the caller tries again after the interval
+    }
+    // Make the rename itself durable where the platform allows (Windows cannot open a directory).
+    try { const d = fs.openSync(dir, 'r'); try { fs.fsyncSync(d); } finally { fs.closeSync(d); } } catch { /* best effort */ }
+    files.set(name, { size: buf.length, mtimeMs: Date.now() });
+    counters.writes++;
+    keep.add(name);
+    sweep(keep);
+    return 'saved';
+  }
+  function stats() {
+    let bytes = 0;
+    for (const f of files.values()) bytes += f.size;
+    return { dir, files: files.size, bytes, ...counters };
+  }
+  return { load, save, sweep, stats, dir, has: (room, team) => files.has(stateFileName(room, team)) };
+}
+
 // udp: bind the optional UDP movement socket on the TCP port once the server listens (false: TCP only).
-function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // maxId: test hook for id wraparound
+// maxConnections, maxPerIp, helloTimeoutMs: see LIMITS (0 disables one).
+// stateDir: keep team progress in this directory across restarts (null: memory only); stateDays,
+// stateMaxFiles, stateMaxBytes (0: no limit) and stateIntervalMs: see STATE. stateFileMax: test hook.
+function createRelay({ log = () => {}, maxId = 0xfff0, udp = true, // maxId: test hook for id wraparound
+  maxConnections = LIMITS.maxConnections, maxPerIp = LIMITS.maxPerIp, helloTimeoutMs = LIMITS.helloTimeoutMs,
+  stateDir = null, stateDays = STATE.DAYS, stateMaxFiles = STATE.MAX_FILES, stateMaxBytes = STATE.MAX_BYTES,
+  stateIntervalMs = STATE.INTERVAL_MS, stateFileMax = STATE.FILE_MAX } = {}) {
   const rooms = new Map();   // room name -> { players: Map<id, Player>, teams: Map<team, Map<key, Buffer>> }
   const sessions = new Map(); // session hex -> Player
   const history = [];         // sst_host.c HISTORY: the last 32 sessions keep their id for a rejoin
@@ -476,6 +714,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
   function teamIdle(roomName, team) {
     const r = rooms.get(roomName);
     if (!r || [...r.players.values()].some(o => o.team === team)) return;
+    flushTeam(roomName, team); // the team emptied: its progress goes to disk now, not after the interval
     if (r.teams.has(team) || r.chests.has(team) || r.pickups.has(team)) {
       const key = roomName + '\0' + team;
       idle.delete(key); idle.set(key, [roomName, team]);
@@ -484,6 +723,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
       const [key, [oldRoom, oldTeam]] = idle.entries().next().value;
       idle.delete(key);
       const o = rooms.get(oldRoom);
+      flushTeam(oldRoom, oldTeam); // (already clean: it was flushed when it emptied)
       if (o) { o.teams.delete(oldTeam); o.chests.delete(oldTeam); o.pickups.delete(oldTeam); roomSweep(oldRoom); }
     }
     roomSweep(roomName);
@@ -493,6 +733,71 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
     if (r && !r.players.size && !r.teams.size && !r.chests.size && !r.pickups.size) rooms.delete(roomName);
   }
 
+  // Optional persistence (createStateStore). A team's progress is marked dirty when it changes and
+  // written at most once per stateIntervalMs, at once when the team empties, and on exit. A team
+  // the relay does not hold in memory is read back the first time a player of it joins.
+  const store = stateDir ? createStateStore({ dir: stateDir, days: stateDays, maxFiles: stateMaxFiles,
+    maxBytes: stateMaxBytes, fileMax: stateFileMax, log }) : null;
+  const dirty = new Map(); // room + NUL + team -> pending write timer
+  let sweepTimer = null;
+  if (store) {
+    store.sweep(keepNames());
+    sweepTimer = setInterval(() => store.sweep(keepNames()), STATE.SWEEP_MS);
+    sweepTimer.unref();
+  }
+  function keepNames() { // state files of teams with a connected player: never expired or evicted
+    const keep = new Set();
+    for (const [name, r] of rooms)
+      for (const team of new Set([...r.players.values()].map(o => o.team))) keep.add(stateFileName(name, team));
+    return keep;
+  }
+  function markDirty(roomName, team) {
+    if (!store) return;
+    const key = roomName + '\0' + team;
+    if (dirty.has(key)) return;
+    const timer = setTimeout(() => { dirty.delete(key); saveTeam(roomName, team); }, stateIntervalMs);
+    timer.unref();
+    dirty.set(key, timer);
+  }
+  function flushTeam(roomName, team) {
+    const key = roomName + '\0' + team, timer = dirty.get(key);
+    if (!timer) return;
+    clearTimeout(timer);
+    dirty.delete(key);
+    saveTeam(roomName, team);
+  }
+  function flushState() {
+    for (const key of [...dirty.keys()]) { const [roomName, team] = key.split('\0'); flushTeam(roomName, team); }
+  }
+  function saveTeam(roomName, team) {
+    const r = rooms.get(roomName);
+    if (!r) return;
+    const flags = r.teams.get(team) || new Map(), chests = r.chests.get(team) || new Map(), pickups = r.pickups.get(team);
+    // A team that only looked around (scenes bump the pickup epoch counter) gets no file of its own,
+    // so probing random room names cannot fill the directory; an existing file keeps its counter current.
+    if (!flags.size && !chests.size && !(pickups && pickups.dump().receipts.length) && !store.has(roomName, team)) return;
+    if (store.save(roomName, team, encodeTeamState(roomName, team, flags, chests, pickups), keepNames()) === 'retry')
+      markDirty(roomName, team);
+  }
+  // A joining team the relay holds nothing for (never seen since start, or evicted from the idle
+  // set) gets its saved flags and chests back, so a WORLD_REQUEST replays exactly what it would
+  // have without the restart. Pickup receipts are not revived: they end when the last teammate
+  // leaves an area (pickup_prune), and nobody of this team is connected here, so a relay that never
+  // restarted would hold no receipts now either. Only the epoch counter continues, so an area is
+  // never handed an epoch the team already saw.
+  function restoreTeam(roomName, team) {
+    if (!store) return;
+    const r = rooms.get(roomName);
+    if (r && (r.teams.has(team) || r.chests.has(team) || r.pickups.has(team))) return; // memory wins
+    const saved = store.load(roomName, team);
+    if (!saved) return;
+    const here = room(roomName);
+    here.teams.set(team, saved.flags);
+    here.chests.set(team, saved.chests);
+    here.pickups.set(team, createPickupHost(saved.serial, () => markDirty(roomName, team)));
+    log(`state: restored room "${roomName}" team "${team}" (${saved.flags.size} flags, ${saved.chests.size} chests)`);
+  }
+
   function room(name) {
     let r = rooms.get(name);
     if (!r) rooms.set(name, (r = { players: new Map(), teams: new Map(), chests: new Map(), props: createPropArbiter(), pickups: new Map() }));
@@ -500,7 +805,8 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
   }
   function pickupHost(p) {
     const r = room(p.room);
-    if (!r.pickups.has(p.team)) r.pickups.set(p.team, createPickupHost());
+    const roomName = p.room, team = p.team;
+    if (!r.pickups.has(team)) r.pickups.set(team, createPickupHost(0, () => markDirty(roomName, team)));
     return r.pickups.get(p.team);
   }
   function teamCache(p) {
@@ -720,6 +1026,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
       if (!id) { sock.end(frame(T.ERROR, strBuf('Session full (relay has no free player slots)'))); return null; }
       if (!kept) history[nextHistory++ % 32] = { session, id };
       p = { id, name, nameBytes, room: roomName, team, session, sock };
+      restoreTeam(roomName, team);
       teamActive(roomName, team);
       resetConnection(p);
       sessions.set(session, p);
@@ -903,6 +1210,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
     if (!state.p) {
       if (type !== T.HELLO) throw new Fatal('Expected join request');
       state.p = onHello(state.sock, r);
+      if (state.p && state.joined) state.joined();
       return;
     }
     const p = state.p;
@@ -914,7 +1222,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
         if (body.length === 4 && p.udpOffered) {
           const probe = body.readUInt32LE(0), behind = (p.udpProbe - probe) >>> 0;
           p.udpReady = !!probe && behind < 4 && nowMs() - p.udpAt < UDP.TIMEOUT;
-          udpFeedback(p.udpBudget, p.udpReady);
+          udpFeedback(p.udpBudget, p.udpReady, udpShare(p));
         }
         break;
       case UDP.SCENE: // the sender's scene barrier: publish its epoch and cookie to the room, itself included
@@ -954,17 +1262,14 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
       case T.FLAG: {
         if (body.length !== 4 || body[0] >= 16) throw new Fatal(FATAL[T.FLAG]);
         const kind = r.u8(), index = r.u16(), value = r.u8();
-        if (kind === 0 && (questReserved.has(index) || index >= 206 && index <= 210)) break;
-        if (kind === 1 && (index === 199 || index === 490 || index === 508 || index === 180 || index === 113 || pouchItems.has(index) || index >= 108 && index <= 111)) break; // receipt/pouch transactions only
-        if (kind === 2 && index < 3328 &&
-            ([520, 521, 522, 524, 576, 161, 196, 614, 744, 1511].includes(index) ||
-             crystalReceipts.has(832 + index) || containerScenes.has(832 + index))) break;
+        if (flagIgnored(kind, index)) break;
         const key = (kind << 16) | index;
         const cache = teamCache(p);
         // OR-merge into the team cache; rebroadcast the merged byte only when it gained bits.
         const prev = cache.get(key) ?? 0, merged = prev | value;
         if (merged === prev) break;
         cache.set(key, merged);
+        markDirty(p.room, p.team);
         const out = forwarded(T.FLAG, p, Buffer.from([kind, body[1], body[2], merged]));
         for (const o of others(p)) if (o.team === p.team) send(o, out);
         break;
@@ -978,23 +1283,13 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
       case T.CHEST: {
         if (body.length !== 4) throw new Fatal(FATAL[T.CHEST]);
         const index = r.u16(), item = r.u16();
-        const quest = index >= 4160 && (shopRewards.get(index - 4160) === item || shieldRewards.get(index - 4160) === item || ammoRewards.get(index - 4160) === item || (item === 35 && questFlags.has(index - 4160)) || trialRewards.get(index - 4160) === item || pouchGifts.get(index - 4160) === item || walletGifts.get(index - 4160) === item);
-        const table = index < 832 ? Math.floor(index / 32) : Math.floor((index - 832) / 128);
-        const smallKey = item === 1 && [7, 11, 12, 15, 17, 18, 20].includes(table);
-        const keyPiece = item === 28 && keyPieces.has(index);
-        const crystal = item === 48 && crystalReceipts.has(index);
-        const dungeonItem = item === 50 ? [11, 12, 14, 15, 17, 18, 20].includes(table) :
-          ({25: 12, 26: 15, 27: 18, 29: 11, 30: 14, 31: 17})[item] === table;
-        // Known identities admit only their exact reviewed item (sst_chest_valid).
-        const known = index < 4160 ? knownContainerItem(index) : undefined;
-        if (known !== undefined && known !== item) throw new Fatal('Unsupported chest reward');
-        if (index >= 5388 || !(quest || index < 4160 && (smallKey || keyPiece || crystal || dungeonItem || item === 113 || pouchItems.has(item) || [2, 3, 4, 9, 10, 11, 12, 13, 14, 19, 20, 32, 33, 49, 52, 53, 56, 68, 71, 75, 76, 77, 90, 91, 92, 94, 99, 105, 108, 109, 110, 111, 126, 137, 138, 140, 153].includes(item) || item >= 161 && item <= 176)))
-          throw new Fatal('Unsupported chest reward');
+        if (!chestAllowed(index, item)) throw new Fatal('Unsupported chest reward');
         const cache = chestCache(p);
         // Uncatalogued items are advisory (receivers grant their own native item), so the first claim
         // cannot poison the reward. A claim never retires or suppresses scene switches.
         if (!cache.has(index)) {
           cache.set(index, item);
+          markDirty(p.room, p.team);
           // sst_chest_quest_flag depends on the location only, not on the item.
           if (index >= 4160 && questFlags.has(index - 4160) && teamCache(p).delete(index - 4160)) teamCache(p).sorted = null;
           for (const o of others(p)) if (o.team === p.team) send(o, forwarded(T.CHEST, p, body));
@@ -1061,9 +1356,66 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
     }
   }
 
+  // Connection accounting: every open accepted socket (joined or not) by its ipKey.
+  const conn = { open: 0, preHello: 0, peak: 0, perIp: new Map(),
+    refusedTotal: 0, refusedPerIp: 0, helloTimeouts: 0, dropped: 0 };
+  // ERROR(reason), then a half-close. What the peer already sent (a real client's HELLO) is read
+  // and discarded: closing with unread data sends a reset, and a Windows client then loses the
+  // ERROR. The socket goes once the peer closes too, or after REFUSE_LINGER_MS regardless.
+  // Refusals start "Session full" so the game keeps auto-reconnecting (sst_net.c rejected_retry).
+  function refuse(sock, reason) {
+    const linger = setTimeout(() => sock.destroy(), REFUSE_LINGER_MS);
+    linger.unref();
+    sock.on('close', () => clearTimeout(linger));
+    sock.on('error', () => {});
+    sock.on('data', () => {});
+    sock.on('end', () => sock.destroy());
+    sock.end(frame(T.ERROR, strBuf(reason)));
+  }
   const server = net.createServer(sock => {
+    const ip = ipKey(sock.remoteAddress);
+    if (maxConnections && conn.open >= maxConnections) {
+      conn.refusedTotal++;
+      log(`refuse ${ip}: relay full (${conn.open} connections)`);
+      refuse(sock, `Session full (relay at its ${maxConnections}-connection limit)`);
+      return;
+    }
+    const fromIp = conn.perIp.get(ip) || 0;
+    if (maxPerIp && fromIp >= maxPerIp) {
+      conn.refusedPerIp++;
+      log(`refuse ${ip}: ${fromIp} connections from this address`);
+      refuse(sock, `Session full (${maxPerIp} connections from your address)`);
+      return;
+    }
+    conn.open++; conn.preHello++; conn.peak = Math.max(conn.peak, conn.open);
+    conn.perIp.set(ip, fromIp + 1);
     sock.setNoDelay(true);
     const state = { sock, p: null, buf: Buffer.alloc(0) };
+    // Until a HELLO is accepted the connection holds a slot for at most helloTimeoutMs, however
+    // slowly it trickles bytes (the 30 s idle timeout below resets on every byte). Like sst_host.c's
+    // 5 s pre-join drop it closes without an ERROR, so a real client on a bad link just reconnects.
+    let helloTimer = null;
+    const joined = () => {
+      if (!state.counted) return;
+      state.counted = false; conn.preHello--;
+      if (helloTimer) { clearTimeout(helloTimer); helloTimer = null; }
+    };
+    state.counted = true;
+    state.joined = joined;
+    if (helloTimeoutMs) helloTimer = setTimeout(() => {
+      helloTimer = null;
+      if (state.p || state.closing || sock.destroyed) return;
+      conn.helloTimeouts++;
+      log(`drop connection from ${ip}: no join request within ${helloTimeoutMs} ms`);
+      state.closing = true;
+      sock.destroy();
+    }, helloTimeoutMs);
+    sock.on('close', () => {
+      joined();
+      conn.open--;
+      const n = (conn.perIp.get(ip) || 1) - 1;
+      if (n) conn.perIp.set(ip, n); else conn.perIp.delete(ip);
+    });
     sock.setTimeout(30000, () => sock.destroy());
     sock.on('data', chunk => {
       if (state.closing || sock.writableEnded) return; // refused or released: nothing more is read
@@ -1093,6 +1445,10 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
     sock.on('close', () => { if (state.p && state.p.sock === sock) { state.p.sock = null; leave(state.p); } });
     sock.on('error', () => {});
   });
+  // Node's own hard cap (server.maxConnections) closes at accept without a word: it only bites when
+  // refused sockets that never take their ERROR pile up during REFUSE_LINGER_MS.
+  if (maxConnections) server.maxConnections = maxConnections * 2 + 64;
+  server.on('drop', () => { conn.dropped++; });
   // The UDP movement socket shares the TCP port and address. It is optional like the C host's: when
   // it cannot bind, no UDP_OFFER goes out and every player moves over TCP.
   let udpSettled = Promise.resolve(false);
@@ -1122,10 +1478,14 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
     });
   });
   server.on('close', () => {
+    flushState();
+    if (sweepTimer) { clearInterval(sweepTimer); sweepTimer = null; }
     if (udpSock) { try { udpSock.close(); } catch { /* already closed */ } udpSock = null; }
   });
   return {
     server, rooms,
+    // Writes every team with unsaved progress now (the CLI calls it on SIGINT/SIGTERM/SIGHUP).
+    flushState,
     // Read-only sizes of the relay's retained state (tests bound them after disconnect storms).
     stats() {
       let players = 0, teams = 0, flags = 0;
@@ -1134,7 +1494,14 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true } = {}) { // m
         teams += new Set([...r.teams.keys(), ...r.chests.keys(), ...r.pickups.keys()]).size;
         for (const t of r.teams.values()) flags += t.size;
       }
-      return { rooms: rooms.size, players, teams, flags, sessions: sessions.size, udpTokens: udpTokens.size, history: history.length };
+      return { rooms: rooms.size, players, teams, flags, sessions: sessions.size, udpTokens: udpTokens.size, history: history.length,
+        // Connection limits: open sockets (joined or not), those still before a HELLO, distinct
+        // addresses, the high-water mark, and what was refused, timed out or dropped since start.
+        connections: conn.open, preHello: conn.preHello, addresses: conn.perIp.size, peakConnections: conn.peak,
+        refusedTotal: conn.refusedTotal, refusedPerIp: conn.refusedPerIp, helloTimeouts: conn.helloTimeouts, dropped: conn.dropped,
+        limits: { maxConnections, maxPerIp, helloTimeoutMs },
+        // The optional state directory: files, bytes, and loads/writes/rejected/expired/evicted/failures.
+        state: store ? store.stats() : null };
     },
     // Resolves once the UDP socket bound (true) or failed (false); clients connecting earlier get no offer.
     get udpReady() { return udpSettled; },
@@ -1244,29 +1611,112 @@ async function selftest({ port = 7623, host = '0.0.0.0', out = console.log, time
   return results;
 }
 
-module.exports = { createRelay, selftest, PROTO, T, UDP, frame, strBuf, udpPack, udpCrc, COOP_PLAYERS };
+module.exports = { createRelay, selftest, PROTO, T, UDP, frame, strBuf, udpPack, udpCrc, COOP_PLAYERS, LIMITS, ipKey,
+  STATE, stateFileName };
+
+// `--name value`, `--name=value` or the environment variable; null when neither is given.
+const CLI_LIMITS = [
+  { flag: '--max-connections', env: 'SST_RELAY_MAX_CONNECTIONS', key: 'maxConnections', scale: 1, integer: true },
+  { flag: '--max-per-ip', env: 'SST_RELAY_MAX_PER_IP', key: 'maxPerIp', scale: 1, integer: true },
+  { flag: '--hello-timeout', env: 'SST_RELAY_HELLO_TIMEOUT', key: 'helloTimeoutMs', scale: 1000, integer: false },
+  { flag: '--state-days', env: 'SST_RELAY_STATE_DAYS', key: 'stateDays', scale: 1, integer: true },
+  { flag: '--state-max-files', env: 'SST_RELAY_STATE_MAX_FILES', key: 'stateMaxFiles', scale: 1, integer: true },
+  { flag: '--state-max-mb', env: 'SST_RELAY_STATE_MAX_MB', key: 'stateMaxBytes', scale: 1024 * 1024, integer: true },
+  { flag: '--state-interval', env: 'SST_RELAY_STATE_INTERVAL', key: 'stateIntervalMs', scale: 1000, integer: false },
+];
+function parseArgs(args, env = process.env) {
+  const out = { help: false, selftest: false, positional: [], limits: {}, stateDir: null, error: null };
+  const raw = {};
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--help' || a === '-h') out.help = true;
+    else if (a === '--selftest') out.selftest = true;
+    else if (a.startsWith('-')) {
+      const [name, inline] = a.split(/=(.*)/s);
+      const spec = CLI_LIMITS.find(c => c.flag === name);
+      if (!spec && name !== '--state-dir') { out.error = `Unknown option "${a}". See --help.`; return out; }
+      const value = inline !== undefined ? inline : args[++i];
+      if (value === undefined) { out.error = `${name} needs a value. See --help.`; return out; }
+      if (spec) raw[spec.key] = [name, value];
+      else if (!value) { out.error = '--state-dir needs a directory. See --help.'; return out; }
+      else out.stateDir = value;
+    } else out.positional.push(a);
+  }
+  for (const c of CLI_LIMITS) {
+    const [name, value] = raw[c.key] || (env[c.env] !== undefined && env[c.env] !== '' ? [c.env, env[c.env]] : []);
+    if (name === undefined) continue;
+    const n = Number(value);
+    if (String(value).trim() === '' || !Number.isFinite(n) || n < 0 || (c.integer && !Number.isInteger(n)) || n * c.scale > 0x7fffffff) {
+      out.error = `Invalid ${name} "${value}". Use ${c.integer ? 'a whole number' : 'a number of seconds'}, 0 for no limit.`;
+      return out;
+    }
+    out.limits[c.key] = Math.round(n * c.scale);
+  }
+  if (out.stateDir === null && env.SST_RELAY_STATE_DIR) out.stateDir = env.SST_RELAY_STATE_DIR;
+  return out;
+}
+
+module.exports.parseArgs = parseArgs;
 
 if (require.main === module) {
-  const args = process.argv.slice(2);
-  if (args.includes('--help') || args.includes('-h')) {
-    console.log('Usage: node server/relay.js [PORT]            run the relay on TCP+UDP PORT (default 7623, or $PORT)\n' +
-      '       node server/relay.js --selftest [PORT] check this PC can bind TCP+UDP PORT and print what to forward');
+  const opts = parseArgs(process.argv.slice(2));
+  if (opts.help) {
+    console.log('Usage: node server/relay.js [OPTIONS] [PORT]  run the relay on TCP+UDP PORT (default 7623, or $PORT)\n' +
+      '       node server/relay.js --selftest [PORT]     check this PC can bind TCP+UDP PORT and print what to forward\n' +
+      '\n' +
+      'Options (each also read from an environment variable; 0 turns a limit off):\n' +
+      `  --max-connections N   open TCP connections in total, joined or not (default ${LIMITS.maxConnections};\n` +
+      '                        $SST_RELAY_MAX_CONNECTIONS)\n' +
+      `  --max-per-ip N        open TCP connections from one IPv4 address or IPv6 /64, joined or not\n` +
+      `                        (default ${LIMITS.maxPerIp}; $SST_RELAY_MAX_PER_IP)\n` +
+      `  --hello-timeout SEC   seconds a new connection has to send its join request (default ${LIMITS.helloTimeoutMs / 1000};\n` +
+      '                        $SST_RELAY_HELLO_TIMEOUT)\n' +
+      'Over a connection limit the relay answers "Session full (...)" (the game retries); a connection\n' +
+      'that sends no join request in time is closed.\n' +
+      '\n' +
+      'Saved team progress (off unless a directory is given; see docs/hosting.md):\n' +
+      '  --state-dir DIR       keep each team\'s flags, chests and pickup receipts in DIR so a restart\n' +
+      '                        does not lose them ($SST_RELAY_STATE_DIR)\n' +
+      `  --state-interval SEC  write a changed team at most this often (default ${STATE.INTERVAL_MS / 1000}; also on\n` +
+      '                        empty and on exit; $SST_RELAY_STATE_INTERVAL)\n' +
+      `  --state-days N        delete a team file unused for N days (default ${STATE.DAYS}; $SST_RELAY_STATE_DAYS)\n` +
+      `  --state-max-files N   keep at most N team files, oldest removed first (default ${STATE.MAX_FILES};\n` +
+      '                        $SST_RELAY_STATE_MAX_FILES)\n' +
+      `  --state-max-mb N      keep at most N MiB of team files (default ${STATE.MAX_BYTES / 1048576}; $SST_RELAY_STATE_MAX_MB)\n` +
+      'Also: $HOST sets the listen address (default 0.0.0.0).');
     process.exit(0);
   }
-  const positional = args.filter(a => !a.startsWith('-'));
-  const port = Number(positional[0] ?? process.env.PORT ?? 7623);
+  if (opts.error) { console.error(opts.error); process.exit(2); }
+  const port = Number(opts.positional[0] ?? process.env.PORT ?? 7623);
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
-    console.error(`Invalid port "${positional[0] ?? process.env.PORT}". Use a number from 1 to 65535.`);
+    console.error(`Invalid port "${opts.positional[0] ?? process.env.PORT}". Use a number from 1 to 65535.`);
     process.exit(2);
   }
   const host = process.env.HOST || '0.0.0.0';
-  if (args.includes('--selftest')) {
+  if (opts.selftest) {
     selftest({ port, host }).then(r => process.exit(r.tcp ? 0 : 1), e => { console.error(e); process.exit(1); });
   } else {
-    const relay = createRelay({ log: m => console.log(new Date().toISOString(), m) });
+    let relay;
+    try {
+      relay = createRelay({ log: m => console.log(new Date().toISOString(), m), ...opts.limits, stateDir: opts.stateDir });
+    } catch (e) {
+      console.error(`Cannot use the state directory "${opts.stateDir}": ${e.code || e.message}`);
+      process.exit(2);
+    }
+    if (opts.stateDir) {
+      // Save unsaved team progress before going; a crash loses at most the last write interval.
+      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'])
+        process.on(signal, () => { relay.flushState(); process.exit(0); });
+    }
     relay.listen(port, host).then(({ port: bound, udp }) => {
+      const { maxConnections, maxPerIp, helloTimeoutMs } = relay.stats().limits;
       console.log(`Skyward Sword Together relay on tcp://${host}:${bound} (protocol ${PROTO}, ` +
         (udp ? `UDP movement on udp://${host}:${bound})` : 'TCP only: UDP port unavailable)'));
+      console.log(`Limits: ${maxConnections || 'unlimited'} connections, ${maxPerIp || 'unlimited'} per address, ` +
+        `join within ${helloTimeoutMs ? helloTimeoutMs / 1000 + ' s' : 'the 30 s idle timeout'}.`);
+      const state = relay.stats().state;
+      console.log(state ? `Team progress is saved in ${state.dir} (${state.files} team file${state.files === 1 ? '' : 's'}).`
+        : 'Team progress is kept in memory only (see --state-dir).');
       console.log(`Guests join this PC's address:${bound}. Over the internet, forward TCP ${bound}` +
         (udp ? ` and UDP ${bound} (optional; without it movement uses TCP).` : '.'));
     }, e => { console.error(bindError('TCP', port, e)); process.exit(1); });

@@ -40,6 +40,7 @@ When the relay forwards a frame from a client it inserts the sender's `u16 playe
 | 0x0a | UDP_SCENE | c→s / s→c | request: `u32 local_cookie`; reply: `u16 source_id, u32 local_cookie, u32 host_scene_epoch` | reliable scene barrier; reply broadcast |
 | 0x10 | SCENE | c→s→c | `str stage`, `u8 room`, `u8 layer`, `u8 entrance` | room (everyone, for map markers) |
 | 0x11 | POSE | c→s→c | see below | room, same stage/room/layer (WORLD_REQUEST and join replay fresh poses from any area), droppable |
+| 0x12 | SKEL | c→s→c | optional opaque skeleton segment of 7..510 bytes, see `docs/streamed-skeletons.md` | like POSE: same stage/room/layer, sender needs a pose; live/droppable TCP, not cached |
 | 0x20 | FLAG | c→s→c | `u8 kind`, `u16 index`, `u8 value` | team, cached |
 | 0x21 | WORLD_REQUEST | c→s | empty, or nonzero `u32 request_token` | host replays the team cache; tagged requests end with WORLD_DONE |
 | 0x22 | RESYNC | c→s→c | none | teammates announce fresh admitted progress and enemy health; forwarded body is sender ID |
@@ -47,7 +48,11 @@ When the relay forwards a frame from a client it inserts the sender's `u16 playe
 | 0x24 | WORLD_DONE | s→c | `u32 request_token` (no sender ID) | host-only completion marker after the requested cache |
 | 0x30 | ENEMY | c→s→c | see below | team, same stage/room/layer; live only, not cached |
 | 0x31 | MOTION | c→s→c | see below | elected area owner → same-area teammates; live/droppable, not cached |
+| 0x32 | PROP | c→s→c | optional small vase (profile 0x1f0), see "Ordinary carried vases" | host-arbitrated → same-area teammates; live, not cached |
+| 0x33 | PICKUP | c→s / s→c | optional, see "Collected pickups" (request; commit, snapshot or refusal back) | host receipts: commits to the team, snapshots to an arriving player, refusal to the requester; cached per area |
+| 0x34 | PROPS_ALL | c→s→c | optional, the 0x32 body for any reviewed object (pots, big pots, normal barrels), see "Ordinary carried vases" | as 0x32 |
 | 0x35 | ENEMY_ANIM | c→s→c | optional, see below | elected area owner → same-area teammates; live/droppable TCP, not cached; ignored by older peers |
+| 0x36 | PROP_EVENT | c→s→c / s→c | optional, see "Object lifecycle and arbitration" | as 0x32; host-originated REVOKE and snapshots carry sender 0 |
 
 ### Optional UDP movement
 
@@ -99,6 +104,9 @@ session alive.
 Both movement directions use small token buckets: initially about 6 kB/s per peer, up to 24 kB/s,
 with a quarter-second burst. Missing probe replies halve the client's budget (floor 1.5 kB/s);
 successful probes grow it by 500 B/s. The host adapts its recipient budget from reliable feedback.
+A host recipient bucket carries every UDP sender in the recipient's area (its share), so it refills
+at the learned rate times the share and caps credit at a quarter-second of that; feedback clamps
+credit to the same shared cap, so a READY reply never trims the bucket to one sender's burst.
 The client retains at most one pose and 256 enemy samples, coalesces by actor and gives the pose
 priority, limits poses to 10 Hz at the lowest budgets and rotates the enemy send order so later
 actors are not starved. Fresh unsent updates remain in the fixed queue until budget is available; each actor retains only its latest sample, and samples expire after 500 ms without observation. Age comparison tolerates a producer timestamp just newer than the network poll and 32-bit clock wrap. The cursor advances after successful sends, independently of producer timing and empty network polls. Excess distinct actors beyond the bridge limit drop instead of accumulating or spilling into TCP. While UDP stays active but the budget cannot fit MOTION above the pose reserve (always the case at the 1.5 kB/s floor), the client and the host (per recipient) send at most one MOTION per 100 ms over TCP, rotating through actors, so the elected owner keeps its incumbency and followers keep receiving corrections. A budget-starved POSE likewise spills to TCP at most once per 100 ms: per sender on the client, and per sender and recipient on the host (the reliable 10 Hz TCP pose copy is not a spill). The host processes
@@ -416,8 +424,11 @@ samples is pending live verification.
   own number to it, so players can at least compare that against the host's build. The wire layout
   of HELLO is unchanged (the embedded host rejects trailing bytes), so the build check is the
   `proto` number itself:
-  bump `SST_PROTO` (client/src/sst_net.h) and `PROTO` (server/relay.js) together for any change
-  that makes mixed builds diverge, including shared rules such as owner election, not only layout.
+  bump `SST_PROTO` (client/src/sst_net.h), `PROTO` (server/relay.js), `SST_PROTO`
+  (launcher/sst_online.py) and this document's title together for any change that makes mixed
+  builds diverge, including shared rules such as owner election, not only layout.
+  `scripts/check-protocol.py` (run in CI) compares those numbers, the message table above and the
+  fixed body sizes and codec limits of the client, the built-in host, the relay and this document.
 - A reconnect with the same `session` replaces the old connection and keeps the player id.
 - `Session full (4 players)` is transient: a restarted game can arrive before the host reaps its
   previous socket. Clients with auto-reconnect keep retrying with backoff; other ERRORs are final.
@@ -719,6 +730,15 @@ a second request arriving mid-replay never overflows it. A chest pass in progres
 a later request (the cache is write-once per index and new claims are forwarded live); a tagged
 request restarts the flag cursor and only its own token is acknowledged. The Node
 relay emits it after its synchronous team-cache replay. All messages use reliable TCP.
+
+The request sent after every handshake is tagged too (same form, no wire change), with its own
+token from the same serial as tracked requests, so the client can tell when the join catch-up ends.
+Client-side progress (`SstNetDiag.catchup`) counts distinct replayed flag keys and chest indices
+(sender ID 0, before the marker), receipt snapshots and elapsed time; the protocol carries no
+totals, so there is no expected count. The catch-up is complete once its marker arrived and the
+game drained the flag and chest queues. A later tracked request supersedes the token at the host,
+and the catch-up then follows the newer token. A disconnect aborts it; the next handshake starts a
+new one.
 
 The client keeps one active tracked request. Its serial survives connection restarts;
 active/completed state is cleared on disconnect. A different request supersedes the

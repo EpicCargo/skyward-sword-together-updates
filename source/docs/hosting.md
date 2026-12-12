@@ -9,8 +9,8 @@ Set **Settings -> Video -> Frame rate -> 60 FPS** on all PCs before testing co-o
 The first real two-PC internet session reported better running/stamina timing and
 smoother remote movement after both players selected 60 FPS. Experimental 120 FPS
 is not validated for this session. Small pots replicate: peers see pickup, carry,
-put-down, throws and breaks. Big pots and normal barrels use the same path but have
-not been tested live yet. Quest barrels stay local on purpose.
+put-down, throws and breaks. A normal barrel's remote carry was seen live once; big pots use the same path but
+have not been tested live yet. Quest barrels stay local on purpose.
 
 1. Launch `scripts/play.sh` and open Multiplayer in the settings menu.
 2. Enter your name. In the built-in host, a blank Room and `public` select the same default room.
@@ -44,8 +44,9 @@ Host, before inviting anyone:
    through the PC firewall. Or use a VPN such as Tailscale and give its address instead.
 4. Press **Host game**. A line about UDP being unavailable means another program holds UDP 7623;
    co-op still works over TCP.
-5. Your friend runs `sst-network-check.exe PUBLIC-IP:7623 "Room" "Team" --udp` (omit blank Room/Team)
-   while you host. `PASS` plus `UDP PASS` is ideal; `PASS` with `UDP unavailable` can still play.
+5. While you host, your friend enters `PUBLIC-IP:7623`, Room and Team under **Connect by address** in the
+   launcher and clicks **Test connection** (or runs `sst-network-check.exe PUBLIC-IP:7623 "Room" "Team" --udp`,
+   omitting blank Room/Team). The button shows the checker's lines and hint and gives up after 25 s. `PASS` plus `UDP PASS` is ideal; `PASS` with `UDP unavailable` can still play.
    The self-check cannot see your router, public IP or carrier-grade NAT; this check can.
 
 What the guest sees (Multiplayer tab status, the hint under it, and in gameplay a short notice
@@ -114,6 +115,8 @@ remain unverified. See [Windows setup and internet testing](windows-testing.md) 
 Friends type it under **Join & Play**. Codes use letters and the digits 2-9, never 0, 1, I or O.
 Case, spaces and a dash are ignored. No router setup is needed. The host PC still runs the game's host.
 A room ends when the host leaves or 6 hours after it was created; then the host creates a new one.
+Joined codes appear under **Recent sessions** with their age for one-click **Join again**; the
+launcher keeps only the code and join time in its own settings (`launcher-config.json`).
 
 **Join & Play** checks the code with the room service before the game starts, so a bad code
 never launches the game:
@@ -147,6 +150,76 @@ uses TCP). UDP movement only reaches teammates; another Team in the same area st
 10 Hz pose copy over TCP.
 `node server/relay.js --selftest [PORT]` checks the port binding and prints what to forward (see the checklist above). Neither transport currently provides encryption or account
 authentication. Room names separate groups; they are not passwords.
+
+An internet-facing relay limits connections so a flood or a slow sender cannot exhaust its file
+descriptors or hold slots. Every open TCP connection counts, whether or not it has joined yet:
+
+| Option | Environment variable | Default | Limit |
+| --- | --- | --- | --- |
+| `--max-connections N` | `SST_RELAY_MAX_CONNECTIONS` | 256 | open connections in total |
+| `--max-per-ip N` | `SST_RELAY_MAX_PER_IP` | 16 | open connections from one IPv4 address (or IPv6 /64) |
+| `--hello-timeout SEC` | `SST_RELAY_HELLO_TIMEOUT` | 10 | seconds a new connection has to send its join request |
+
+A flag overrides its environment variable, and `0` turns a limit off (without a join deadline the
+30 s idle timeout still applies). Over a connection limit the relay answers `Session full (relay at
+its N-connection limit)` or `Session full (N connections from your address)` and closes; like any
+`Session full`, the game keeps reconnecting until a slot frees. A connection that sends no join
+request in time is closed without a message, like the built-in host's 5 s pre-join drop. Players
+behind one NAT share an address, so raise `--max-per-ip` if more than 16 game copies join from one
+network. For example:
+`node server/relay.js --max-connections 64 --max-per-ip 8 7623`. The startup line prints the
+limits in force; `node server/relay.js --help` lists every option.
+
+### Keeping team progress across relay restarts
+
+By default the relay keeps each Team's shared progress (story flags, chest claims and pickup
+receipts) in memory only, so a crash, update or reboot loses a long campaign's shared progress and
+a late joiner can no longer catch up. Give it a directory to keep that progress on disk:
+
+```sh
+node server/relay.js --state-dir /var/lib/sst-relay 7623
+SST_RELAY_STATE_DIR=D:\sst-relay-state node server/relay.js
+```
+
+| Option | Environment variable | Default | Meaning |
+| --- | --- | --- | --- |
+| `--state-dir DIR` | `SST_RELAY_STATE_DIR` | off | directory for team files (created if missing) |
+| `--state-interval SEC` | `SST_RELAY_STATE_INTERVAL` | 5 | a changed team is written at most this often |
+| `--state-days N` | `SST_RELAY_STATE_DAYS` | 30 | a team file unused for N days is deleted (0: never) |
+| `--state-max-files N` | `SST_RELAY_STATE_MAX_FILES` | 10000 | at most N team files (0: no cap) |
+| `--state-max-mb N` | `SST_RELAY_STATE_MAX_MB` | 256 | at most N MiB of team files (0: no cap) |
+
+- **What is kept.** One JSON file per Room and Team holds the merged flags, chest claims, pickup
+  receipts and the pickup epoch counter. Poses, names, session tokens and addresses are never written.
+  The file name is a SHA-256 hash of the Room and Team, so a Room name never becomes a path. The file
+  also stores both names, and a file whose names do not match its hash is rejected.
+- **When it is written.** A changed Team is written at most once per interval. It is also written
+  at once when its last player leaves, and on Ctrl+C, `SIGTERM` or `SIGHUP`. A crash loses at most
+  the last interval. Each write goes to a temporary file, is flushed with fsync, then renamed over
+  the old file, so a crash mid-write leaves the previous file intact. Leftover temporary files are
+  removed at startup. A Team that only joined and looked around, with no flags, chests or receipts,
+  gets no file.
+- **When it is read.** A Team is read the first time one of its players joins and the relay holds
+  nothing for it in memory: after a restart, or after it dropped out of the 64 idle Teams kept in
+  memory. The file is validated strictly: exact fields and version, matching names, every flag and
+  chest checked as the wire handlers check it, receipts checked like live pickup claims, and a size
+  limit of 8 MiB (or the `--state-max-mb` cap if lower). A corrupt, truncated, oversized or foreign
+  file is ignored with a `state: ignored ...` log line, and the Team starts empty. The next save
+  replaces it.
+- **Same answers as without a restart.** Flags still OR-merge exactly as before, and a late
+  joiner's world replay is identical to one from a relay that never restarted. Pickup receipts are
+  written but not revived on load: the relay ends an area's receipts when the last teammate leaves
+  it, so a Team with nobody connected holds none on a relay that never restarted either. Only the
+  saved epoch counter continues, so new areas get the epochs they would have had. A crash inside
+  the write interval, or a Team with no file, restarts from the last saved counter.
+- **Failed writes.** A write that fails (a locked file, a full disk) is logged and retried after the
+  interval. A Team whose state is over the size limit is logged and not written.
+- **Housekeeping.** Expiry and the caps run at startup, hourly and after each write. They remove
+  the oldest files first and never touch a Team with a connected player. Files the relay did not
+  write (any name other than `<64 hex>.json`) are left alone.
+
+Back the directory up like any save data. Deleting a Team's file while the relay is stopped
+resets that Team's shared progress on the relay; each player's own save is not affected.
 
 
 The Multiplayer tab includes host/relay round trip, last-packet age and send-queue size for

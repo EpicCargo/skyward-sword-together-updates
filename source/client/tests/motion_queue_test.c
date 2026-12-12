@@ -139,7 +139,18 @@ int main(void) {
     // A lower eligible ID with no incumbent: the host would elect it, so our send does not mark us.
     motion_incumbent_at = 0; sst_net_send_motion(&mine); assert(!motion_incumbent_at);
     sock = SST_INVALID_SOCKET; free(sendbuf); sendbuf = NULL; send_len = send_cap = 0;
-    motion_n = 0; my_id = 0; cfg.team[0] = 0;
+    motion_n = 0;
+
+    // Session start through the network election: a just-eligible client whose same-area teammate
+    // has not posed yet does not claim inside its join window; truly alone it claims at once.
+    setup();
+    my_id = 4; snprintf(cfg.team, sizeof cfg.team, "team");
+    motion_incumbent_at = 0; motion_eligible_since = 0;
+    snprintf(players[0].team, sizeof players[0].team, "team"); // id 2, in the area, no pose yet
+    assert(sst_net_motion_owner(&area, true) == 0);
+    players[0].active = false;                                 // gone: id 3 is another team's
+    assert(sst_net_motion_owner(&area, true) == 4);
+    my_id = 0; cfg.team[0] = 0;
     puts("motion queue PASS: reconnect generation replaces pending old stream, same-generation ordering and unrelated queues preserved; own sends never overwrite a relayed owner");
     return 0;
 }

@@ -47,6 +47,46 @@ void sst_draw_rect_filled(float x, float y, float w, float h, unsigned col);
 #endif
 #endif
 
+// --- name text ---
+
+// Strict UTF-8 decode of one code point at s[0..n). Returns its byte length, or 0 when s does not
+// start a well-formed sequence (stray continuation, truncated, overlong, surrogate, > U+10FFFF,
+// or C0/C1/F5..FF lead bytes).
+static size_t utf8_valid_seq(const unsigned char *s, size_t n) {
+    unsigned char c = s[0];
+    if (c < 0x80) return 1;
+    size_t len; unsigned char lo = 0x80, hi = 0xbf;
+    if (c >= 0xc2 && c <= 0xdf) len = 2;
+    else if (c >= 0xe0 && c <= 0xef) { len = 3; if (c == 0xe0) lo = 0xa0; else if (c == 0xed) hi = 0x9f; }
+    else if (c >= 0xf0 && c <= 0xf4) { len = 4; if (c == 0xf0) lo = 0x90; else if (c == 0xf4) hi = 0x8f; }
+    else return 0;
+    if (n < len || s[1] < lo || s[1] > hi) return 0;
+    for (size_t i = 2; i < len; i++) if ((s[i] & 0xc0) != 0x80) return 0;
+    return len;
+}
+
+// Copies at most in_cap bytes of in (stopping at NUL) into out as valid UTF-8, replacing every
+// byte that does not start a well-formed sequence with U+FFFD. out_cap must hold 3*in_cap+1 bytes
+// for the worst case; output is always NUL-terminated and never ends mid-character. Returns the
+// number of code points written (the label width unit).
+static size_t sst_overlay_sanitize_name(char *out, size_t out_cap, const char *in, size_t in_cap) {
+    if (!out || !out_cap) return 0;
+    const unsigned char *u = (const unsigned char *)in;
+    size_t n = 0, o = 0, glyphs = 0;
+    while (in && n < in_cap && u[n]) n++;
+    for (size_t i = 0; i < n;) {
+        size_t len = utf8_valid_seq(u + i, n - i);
+        const unsigned char *src = len ? u + i : (const unsigned char *)"\xef\xbf\xbd";
+        size_t w = len ? len : 3;
+        if (o + w >= out_cap) break;
+        memcpy(out + o, src, w);
+        o += w; glyphs++;
+        i += len ? len : 1;
+    }
+    out[o] = 0;
+    return glyphs;
+}
+
 // --- the draw call ---
 
 #define TAG_OFFSET_Y 180.0f // game units above the player's feet
@@ -89,9 +129,14 @@ void sst_overlay_draw(const SstCamera *camera) {
             continue;
 
         // Name tag
-        char label[SST_STR + 8];
-        snprintf(label, sizeof label, "%s", remotes[i].name[0] ? remotes[i].name : "Player");
-        float tw = (float)strlen(label) * 7.0f; // approximate character width
+        // Names come from other players: keep only valid UTF-8 (bad bytes become U+FFFD) and centre
+        // by code points, not bytes, so accented/CJK names sit over the player. The engine's
+        // draw interface has no text-measure hook, so the per-glyph width stays approximate.
+        char label[3 * SST_STR + 1];
+        size_t glyphs = remotes[i].name[0]
+            ? sst_overlay_sanitize_name(label, sizeof label, remotes[i].name, sizeof remotes[i].name)
+            : sst_overlay_sanitize_name(label, sizeof label, "Player", 6);
+        float tw = (float)glyphs * 7.0f; // approximate character width
         sst_draw_text(sx - tw * 0.5f, sy - 18.0f, COL_WHITE, label);
 
         // Health bar background

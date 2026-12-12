@@ -1,5 +1,12 @@
 # Windows friend and internet testing
 
+Last reviewed 2026-12-11. **This file is history.** Builds, protocol numbers (22 to 45) and
+"unverified" statements below describe earlier deliveries. Current status (protocol 47) is in
+[COOP-REMAINING.md](../COOP-REMAINING.md): two full clients have since run live on one native
+Windows PC, but no two-PC internet session has been run with current builds. The "first two-PC
+internet playtest" mentioned below is the 2026-10-29 session, which used an old build. For a
+first two-PC session see [hosting](hosting.md).
+
 Current WSL continuation (2026-11-07): the experimental **network5 portable
 candidate** is saved under
 `D:\Skyward Sword Together WSL2\candidates\2026-11-07-Windows-network5-candidate`.
@@ -111,7 +118,10 @@ a teammate's area entrance. Full story routes and separate-PC internet play rema
 checker and small tests. It needs a MinGW compiler with winpthreads; it creates no game executable.
 `python3 scripts/test-windows-network.py` runs them in `build/wine-network-test`, an isolated
 Wine prefix, with two Windows/two Linux peers and both host platforms. Build the Linux C tests
-first. The script stops only that prefix's Wine server after testing.
+first. The script initializes the prefix with `wineboot --init`, bounds each test (`--timeout`),
+prints the failing log's tail and stops only that prefix's Wine server after testing. `--list`
+prints the tests and required binaries without running Wine; `--prefix`, `--wine`, `--out` and
+`--native` override paths. CI runs it in the `windows-runtime` job after cross-compiling.
 
 `python3 scripts/build-windows.py` builds the full runtime with one job in `engine/build/windows`
 and packages the ZIP separately from Linux objects. It needs the cached LLVM-MinGW toolchain,

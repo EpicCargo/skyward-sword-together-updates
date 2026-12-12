@@ -10,6 +10,10 @@ static bool link_kind(SstNoticeKind k) {
         k == SST_NOTICE_JOIN_FAILED;
 }
 
+static bool catchup_kind(SstNoticeKind k) { return k == SST_NOTICE_CATCHING_UP || k == SST_NOTICE_CAUGHT_UP; }
+// Notices replace others of their category: link news, catch-up progress, or news about one peer.
+static int category(SstNoticeKind k) { return link_kind(k) ? 1 : catchup_kind(k) ? 2 : 0; }
+
 // One short next step per first-join failure class; the full hint stays in the Multiplayer tab.
 static const char *join_hint(SstNetFailure f) {
     switch (f) {
@@ -27,11 +31,11 @@ static void drop_at(SstNoticeState *s, int i) {
     s->count--;
 }
 
-// Newest wins: one link notice at a time, one notice per peer.
+// Newest wins: one link notice at a time, one catch-up notice, one notice per peer.
 static SstNotice *push(SstNoticeState *s, SstNoticeKind kind, uint16_t peer, uint64_t now) {
     for (int i = s->count - 1; i >= 0; i--) {
         SstNoticeKind k = s->notices[i].kind;
-        if (link_kind(kind) ? link_kind(k) : (!link_kind(k) && s->notices[i].peer == peer)) drop_at(s, i);
+        if (category(k) == category(kind) && (category(kind) || s->notices[i].peer == peer)) drop_at(s, i);
     }
     if (s->count == SST_NOTICE_MAX) drop_at(s, 0);
     SstNotice *n = &s->notices[s->count++];
@@ -68,6 +72,48 @@ static void baseline(SstNoticeState *s, const SstNoticeSample *in) {
 }
 
 void sst_notice_init(SstNoticeState *s) { memset(s, 0, sizeof *s); }
+
+static void drop_kind(SstNoticeState *s, SstNoticeKind kind) {
+    for (int i = s->count - 1; i >= 0; i--) if (s->notices[i].kind == kind) drop_at(s, i);
+}
+
+// "Catching up with your team..." once gameplay has waited SST_NOTICE_CATCHUP_SLOW_MS for a
+// handshake catch-up, kept up while it runs, then "Caught up (...)". A catch-up that ends without
+// completing (link lost, reconnect) silently withdraws its notice; the reconnect's own catch-up
+// (a new serial) starts over, so stale counts are never reported.
+static void follow_catchup(SstNoticeState *s, const SstNoticeSample *in, uint64_t now) {
+    const SstNetCatchup *c = &in->catchup;
+    if (c->serial != s->catchup_serial) {
+        drop_kind(s, SST_NOTICE_CATCHING_UP);
+        s->catchup_serial = c->serial;
+        s->catchup_wait_ms = s->catchup_last_ms = 0;
+        s->catchup_announced = false;
+        s->catchup_closed = !c->serial;
+    }
+    s->catchup_moving = false;
+    if (s->catchup_closed) return;
+    bool live = in->status == SST_ONLINE && in->failure == SST_FAIL_NONE;
+    if (c->active && live) {
+        // Once the host has finished, the rest is the game draining its queues. While the game
+        // holds that (an event, a pause, a file hold) gameplay is not waiting on the catch-up:
+        // the wait clock stops and an announced notice is no longer held up.
+        s->catchup_moving = in->in_game && (!c->marker || c->drain_age_ms < SST_NOTICE_CATCHUP_STALL_MS);
+        if (!s->catchup_moving) { s->catchup_last_ms = 0; return; } // title/loading/held time does not count
+        if (s->catchup_last_ms && now > s->catchup_last_ms) s->catchup_wait_ms += now - s->catchup_last_ms;
+        s->catchup_last_ms = now;
+        if (!s->catchup_announced && s->catchup_wait_ms >= SST_NOTICE_CATCHUP_SLOW_MS) {
+            s->catchup_announced = true;
+            snprintf(push(s, SST_NOTICE_CATCHING_UP, 0, now)->text, SST_NOTICE_TEXT, "Catching up with your team...");
+        }
+        return;
+    }
+    s->catchup_closed = true;
+    drop_kind(s, SST_NOTICE_CATCHING_UP);
+    // Completed after an announcement, and still in gameplay: report what arrived.
+    if (c->complete && s->catchup_announced && in->in_game)
+        snprintf(push(s, SST_NOTICE_CAUGHT_UP, 0, now)->text, SST_NOTICE_TEXT, "Caught up (%u story flag%s, %u chest%s).",
+                 c->story_flags, c->story_flags == 1 ? "" : "s", c->chests, c->chests == 1 ? "" : "s");
+}
 
 static void diff_roster(SstNoticeState *s, const SstNoticeSample *in, uint64_t now) {
     int n = in->peer_count < 0 ? 0 : in->peer_count > SST_MAX_PLAYERS ? SST_MAX_PLAYERS : in->peer_count;
@@ -106,6 +152,10 @@ static void diff_roster(SstNoticeState *s, const SstNoticeSample *in, uint64_t n
 void sst_notice_observe(SstNoticeState *s, const SstNoticeSample *in, uint64_t now) {
     for (int i = s->count - 1; i >= 0; i--) {
         const SstNotice *n = &s->notices[i];
+        // Progress stays fully visible while its catch-up moves; it is removed once replaced or ended.
+        if (n->kind == SST_NOTICE_CATCHING_UP && s->catchup_moving && n->shown_ms &&
+            now - n->shown_ms > SST_NOTICE_SHOW_MS / 2)
+            s->notices[i].shown_ms = now - SST_NOTICE_SHOW_MS / 2;
         if (n->shown_ms ? now - n->shown_ms >= SST_NOTICE_SHOW_MS : now - n->born_ms >= SST_NOTICE_UNSHOWN_MS) {
             // Ongoing problems are not stale like roster news: re-announce once gameplay can show them.
             if (!n->shown_ms && n->kind == SST_NOTICE_JOIN_FAILED) s->join_failure = SST_FAIL_NONE;
@@ -189,6 +239,7 @@ void sst_notice_observe(SstNoticeState *s, const SstNoticeSample *in, uint64_t n
         s->status = in->status; s->generation = in->generation;
         s->peer_count = 0;
     }
+    if (s->started) follow_catchup(s, in, now);
     if (s->drawable)
         for (int i = 0; i < s->count; i++) if (!s->notices[i].shown_ms) s->notices[i].shown_ms = now ? now : 1;
 }

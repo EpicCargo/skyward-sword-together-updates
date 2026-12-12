@@ -189,6 +189,11 @@ $(B)/chest_test: tests/chest_test.c $(LIB) $(HDR) | $(B)
 $(B)/chest_rewards_test: tests/chest_rewards_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/chest_rewards_test.c $(LIB) $(LDLIBS)
 test: $(B)/chest_rewards_test
+# Engine world-bridge audit replicas (runtime/hle/sst_world.c): session-switch cache reset and
+# stale enemy actor / defeat FlagSpace writes, old and proposed logic side by side.
+$(B)/bridge_audit_test: tests/bridge_audit_test.c $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/bridge_audit_test.c $(LIB) $(LDLIBS)
+test: $(B)/bridge_audit_test
 
 $(B)/diagnostics_test: tests/diagnostics_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/diagnostics_test.c $(LIB) $(LDLIBS)
@@ -263,6 +268,7 @@ run/udp_e2e_relay: $(FIXTURES) FORCE
 test: run/presence_frame_test
 test: run/notice_test
 test: run/notice_net_test
+test: run/catchup_net_test
 test: run/scene_incarnation_test
 test: run/scene_reload_test
 test: run/prop_defeat_test
@@ -292,6 +298,10 @@ $(eval $(call check,relay_anim_test,node tests/relay_anim_test.js))
 $(eval $(call check,relay_id_wrap_test,node tests/relay_id_wrap_test.js))
 $(eval $(call check,relay_selftest_test,node tests/relay_selftest_test.js))
 $(eval $(call check,relay_udp_port0_test,node tests/relay_udp_port0_test.js))
+# Internet-facing limits: total and per-address connection caps, pre-HELLO deadline, stats.
+$(eval $(call check,relay_limits_test,node tests/relay_limits_test.js))
+# Optional --state-dir persistence: restart/crash replay parity, corrupt files, hostile names, debounce, caps.
+$(eval $(call check,relay_state_test,node tests/relay_state_test.js))
 $(eval $(call check,relay_parity_test,node tests/relay_parity_test.js $(B)/host_fixture,$(B)/host_fixture))
 # Seeded wire fuzz of server/relay.js and the room worker (a few seconds each, fixed seed);
 # `node tests/relay_fuzz_test.js --long` (and worker_fuzz_test.mjs --long) explore for 10 minutes.
@@ -344,10 +354,12 @@ test: run/defeat_test
 test: run/motion_test
 test: run/chest_test
 test: run/chest_rewards_test
+test: run/bridge_audit_test
 test: run/diagnostics_test
 test: run/netdiag_test
 test: run/rejoin_test
 test: run/host_id_wrap_test
+test: run/host_controls_test
 test: run/host_slow_reader_test
 test: run/skel_host_test
 test: run/fuzz_net_test
@@ -509,6 +521,12 @@ test: $(B)/host_id_wrap_test
 $(B)/host_id_wrap_test: tests/host_id_wrap_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -DSST_HOST_TEST_HOOKS -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ tests/host_id_wrap_test.c $(LIB) $(LDLIBS)
 
+# Host controls: list, remove (final for the client) and lock new joins.
+test: $(B)/host_controls_test
+
+$(B)/host_controls_test: tests/host_controls_test.c $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ tests/host_controls_test.c $(LIB) $(LDLIBS)
+
 # A maximal WORLD_REQUEST replay is paced by the host send queue; starved POSE spills are rate limited.
 test: $(B)/host_catchup_test
 
@@ -550,6 +568,13 @@ test: $(B)/notice_net_test
 $(B)/notice_net_test: tests/notice_net_test.c src/sst_notice.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ tests/notice_net_test.c src/sst_notice.c $(LIB) $(LDLIBS)
 
+# Late-joiner catch-up progress: real host with a maximal world, real client, 30 Hz game drain,
+# catch-up diagnostics and notices, a link lost mid catch-up and a quick reconnect (POSIX only).
+test: $(B)/catchup_net_test
+
+$(B)/catchup_net_test: tests/catchup_net_test.c src/sst_notice.c $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ tests/catchup_net_test.c src/sst_notice.c $(LIB) $(LDLIBS)
+
 # Seeded wire fuzz (internet play: hostile peers/relays). Every inbound parser on the client
 # (TCP frames, UDP movement, stream framing, notices) and the embedded host, under ASan/UBSan.
 # Fixed seed and a few seconds each; pass `./build/fuzz_net_test <seed> <cases>` to explore.
@@ -570,3 +595,61 @@ test: $(B)/soak4_agent
 
 $(B)/soak4_agent: tests/soak4_agent.c src/sst_notice.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ tests/soak4_agent.c src/sst_notice.c $(LIB) $(LDLIBS)
+
+# ThreadSanitizer run of the remote-avatar path on the engine's threads (render, guest actor, net,
+# rig loader; teardown reset on main). Separate from `test`: it needs clang/gcc TSan (not MinGW),
+# cannot share the ASan flags, and some kernels need ASLR off, hence `setarch -R` when present.
+# The --canary run adds an off-thread sst_remote_network_sample and must be reported by TSan.
+TSAN_SRC := src/sst_remote.c src/sst_pose_buffer.c src/sst_avatar.c src/sst_overlay.c $(RIG_SRC)
+TSAN_RUN := $(shell command -v setarch >/dev/null 2>&1 && echo setarch $$(uname -m) -R)
+$(B)/remote_thread_test: tests/remote_thread_test.c tests/rig_bench_test.c $(TSAN_SRC) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -DSST_OVERLAY_TEST -fsanitize=thread -o $@ tests/remote_thread_test.c $(TSAN_SRC) -lpthread -lm
+tsan-test: $(B)/remote_thread_test
+	TSAN_OPTIONS="halt_on_error=1 exitcode=66" $(TSAN_RUN) $(B)/remote_thread_test
+	@TSAN_OPTIONS="exitcode=66" $(TSAN_RUN) $(B)/remote_thread_test --canary >$(B)/remote_thread_canary.log 2>&1; \
+	  rc=$$?; if [ $$rc -eq 66 ] && grep -qE "Location is global '(frame_|slots|last_local)" $(B)/remote_thread_canary.log; then \
+	    echo "tsan canary: off-thread network_sample reported as expected"; \
+	  else echo "tsan canary NOT reported (rc=$$rc): TSan is not observing sst_remote"; cat $(B)/remote_thread_canary.log; exit 1; fi
+.PHONY: tsan-test
+
+# Line/function coverage (not part of `test`): clang source-based coverage in build-coverage/,
+# never build/. Builds the C tests below with their normal recipes (B=build-coverage), runs them
+# with one .profraw per process, merges, and writes build-coverage/report.txt (per file),
+# build-coverage/functions.txt (per function) and build-coverage/html/index.html.
+# Run it niced on shared machines: nice -n 19 make -j2 coverage
+COV := build-coverage
+COV_CC ?= clang
+COV_LLVM_MAJOR := $(shell $(COV_CC) -dumpversion 2>/dev/null | cut -d. -f1)
+COV_PROFDATA ?= $(firstword $(shell command -v llvm-profdata-$(COV_LLVM_MAJOR) llvm-profdata 2>/dev/null))
+COV_LLVM_COV ?= $(firstword $(shell command -v llvm-cov-$(COV_LLVM_MAJOR) llvm-cov 2>/dev/null))
+COV_CFLAGS := -O0 -g -Wall -Wextra -std=c11 -D_GNU_SOURCE -fprofile-instr-generate -fcoverage-mapping
+COV_TESTS := backup_safety_test chest_test chest_rewards_test pickup_state_test pickup_net_test pickup_host_test \
+	prop_state_test prop_roster_test prop_net_test prop_host_test prop_lifecycle_test prop_contention_test \
+	prop_event_net_test prop_event_host_test prop_defeat_test world_test spawn_test stream_test defeat_test \
+	motion_test animation_test avatar_test geometry_only_test phase_admission_test unit census_test \
+	scene_history_test scene_incarnation_test scene_reload_test flag_spill_test enemy_anim_test \
+	anim_net_test anim_host_test resource_pose_test resource_model_test resource_world_test rig_test \
+	remote_test remote_frame_test diagnostics_test session_lifecycle_test carry_context_test \
+	carry_cohort_test carry_transport_test carry_playout_test render_local_test sword_state_test \
+	drawn_context_test hand_offset_test pose_cadence_test motion_queue_test motion_reconcile_test \
+	protocol_compat_test net_regress_test enemy_motion_merge_test net_queue_alloc_test presence_frame_test \
+	debug_test teleport_test destinations_test dev_tools_test fuzz_net_test fuzz_host_test
+COV_BINS := $(addprefix $(COV)/,$(COV_TESTS) prop_capacity_test)
+# The build maps $(HOME) to ~ in recorded paths; map it back so sources match and open.
+COV_COMMA := ,
+COV_ARGS = -instr-profile=$(COV)/merged.profdata $(if $(HOME),-path-equivalence=~$(COV_COMMA)$(HOME)) $(firstword $(COV_BINS)) $(addprefix -object=,$(wordlist 2,999,$(COV_BINS))) src/*.c
+.PHONY: coverage
+coverage:
+	@test -n "$(COV_PROFDATA)" -a -n "$(COV_LLVM_COV)" || { echo "coverage: no llvm-profdata/llvm-cov matching $(COV_CC) $(COV_LLVM_MAJOR)"; exit 1; }
+	rm -rf $(COV)/prof $(COV)/html
+	$(MAKE) B=$(COV) CC=$(COV_CC) CFLAGS='$(COV_CFLAGS)' $(COV_BINS)
+	mkdir -p $(COV)/prof
+	@set -e; P='$(abspath $(COV))/prof/%m-%p.profraw'; \
+	for t in $(COV_TESTS); do echo "coverage run: $$t"; \
+	  LLVM_PROFILE_FILE=$$P ./$(COV)/$$t >$(COV)/prof/$$t.log 2>&1 || { tail -n 20 $(COV)/prof/$$t.log; exit 1; }; done; \
+	for m in 1 2 3; do LLVM_PROFILE_FILE=$$P ./$(COV)/prop_capacity_test $$m >$(COV)/prof/prop_capacity_test.log 2>&1; done
+	$(COV_PROFDATA) merge -sparse -o $(COV)/merged.profdata $(COV)/prof/*.profraw
+	$(COV_LLVM_COV) report $(COV_ARGS) >$(COV)/report.txt
+	$(COV_LLVM_COV) report -show-functions $(COV_ARGS) >$(COV)/functions.txt
+	$(COV_LLVM_COV) show -format=html -show-line-counts-or-regions -show-branches=count -output-dir=$(COV)/html $(COV_ARGS)
+	@tail -n 1 $(COV)/report.txt; echo "coverage: $(COV)/report.txt $(COV)/functions.txt $(COV)/html/index.html"

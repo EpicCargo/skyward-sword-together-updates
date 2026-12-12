@@ -393,7 +393,8 @@ bool sst_host_game(char *why, size_t cap) {
     sst_disconnect();
     if (!sst_host_start(g_sst.host_port, g_sst.room, why, cap)) {
         char text[200];
-        snprintf(text, sizeof text, "Could not start the local host: %.150s", why && cap && why[0] ? why : "unknown error");
+        const char *reason = why && cap && why[0] ? why : "unknown error"; // OS text may be localized UTF-8
+        snprintf(text, sizeof text, "Could not start the local host: %.*s", (int)sst_utf8_prefix(reason, 150), reason);
         sst_net_set_offline_error(SST_FAIL_SOCKET, text);
         return false;
     }
@@ -547,7 +548,7 @@ bool sst_settings_load(const char *key, const char *val) {
     if (!strcmp(key, "name")) sst_utf8_copy(g_sst.name, sizeof g_sst.name, val);
     else if (!strcmp(key, "room")) sst_utf8_copy(g_sst.room, sizeof g_sst.room, val);
     else if (!strcmp(key, "team")) sst_utf8_copy(g_sst.team, sizeof g_sst.team, val);
-    else if (!strcmp(key, "server")) snprintf(g_sst.server, sizeof g_sst.server, "%s", val);
+    else if (!strcmp(key, "server")) sst_utf8_copy(g_sst.server, sizeof g_sst.server, val);
     else if (!strcmp(key, "auto_reconnect")) g_sst.auto_reconnect = atoi(val) != 0;
     else if (!strcmp(key, "use_udp")) g_sst.use_udp = atoi(val) != 0;
     else if (!strcmp(key, "show_names")) g_sst.show_names = atoi(val) != 0;

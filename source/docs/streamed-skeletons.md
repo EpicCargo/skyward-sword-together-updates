@@ -1,5 +1,7 @@
 # Streamed skeletons (SKEL 0x12)
 
+Last reviewed 2026-12-11 (protocol 47).
+
 Remote Links used to be drawn by replaying skinning palettes that the *viewer's* own
 client had captured from its own Link (`sst_animation.c`). That design could only show
 animations the viewer had already performed, which caused the reported bugs:
@@ -26,8 +28,10 @@ streams it. Viewers rebuild the remote palettes with their own copy of the same 
    every protocol-45-or-newer host accepts them: segment 0 is the body (497 bytes), segment 1 the
    head/face/hands and up to 15 model-only parts. Quaternions and translations are int16
    (`1/32767`, `1/32` unit). Hosts and the Node relay forward SKEL like POSE (same
-   stage/room/layer) and drop it under backpressure. Older relays ignore the unknown type,
-   so mixed versions fall back to the legacy replay. The protocol number is unchanged.
+   stage/room/layer) and drop it under backpressure. Older relays ignore the unknown type.
+   SKEL itself did not change the protocol number when it was added (protocol 45); later
+   bumps to 46 and 47 were for other reasons. Hosts and `server/relay.js` reject any other
+   HELLO protocol (`Update the mod: protocol mismatch`), so all players run the same build.
 3. **Viewer**. Frames are kept per player and presence generation, interpolated by the
    same pose ticks the body placement uses (`SstRemote.tick_a/tick_c/tick_t`), and
    rebuilt with `sst_mdl0_palettes` for the model the local mesh belongs to. The mesh to

@@ -1,0 +1,64 @@
+From 04d1c60d06a672882d436fa6003e1749ce7b1973 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Fri, 11 Dec 2026 21:05:51 -0500
+Subject: [PATCH] Multiplayer tab: host player list with Remove (confirm) and
+ Lock session to new players
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/ui/multiplayer_tab.mm | 39 +++++++++++++++++++++++++++++++++++
+ 1 file changed, 39 insertions(+)
+
+diff --git a/runtime/ui/multiplayer_tab.mm b/runtime/ui/multiplayer_tab.mm
+index 32f336b..3289a7e 100644
+--- a/runtime/ui/multiplayer_tab.mm
++++ b/runtime/ui/multiplayer_tab.mm
+@@ -93,6 +93,45 @@ void tab_multiplayer(float scale) {
+     if (host_error[0]) ImGui::TextWrapped("%s", host_error);
+     if (sst_host_port()) ImGui::TextWrapped("Hosting on port %u. Friends join your IP and use the same room and team.", sst_host_port());
+     else ImGui::TextWrapped("Host a four-player game, or enter your friend's address and join.");
++    if (sst_host_port()) {
++        bool locked = sst_host_locked();
++        if (ImGui::Checkbox("Lock session to new players", &locked)) sst_host_lock(locked);
++        if (ImGui::IsItemHovered()) ImGui::SetTooltip("New players are refused. Players already in the session can still reconnect after a dropped link.");
++        SstHostPlayer hp[8];
++        int hn = (int)sst_host_players(hp, 8);
++        if (ImGui::BeginTable("##sst_host_players", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
++            ImGui::TableSetupColumn("Name");
++            ImGui::TableSetupColumn("Area");
++            ImGui::TableSetupColumn("Connected");
++            ImGui::TableSetupColumn("Host controls");
++            ImGui::TableHeadersRow();
++            for (int i = 0; i < hn; i++) {
++                bool self = hp[i].id == sst_net_my_id();
++                unsigned age = (unsigned)(hp[i].connected_ms / 1000);
++                ImGui::TableNextRow();
++                ImGui::TableNextColumn(); ImGui::Text("%s%s", hp[i].name, self ? " (you)" : "");
++                ImGui::TableNextColumn();
++                if (hp[i].stage[0]) ImGui::Text("%s / room %u", hp[i].stage, hp[i].room);
++                else ImGui::TextDisabled("not in game");
++                ImGui::TableNextColumn(); ImGui::Text("%u:%02u:%02u", age / 3600, age / 60 % 60, age % 60);
++                ImGui::TableNextColumn();
++                ImGui::PushID(hp[i].id);
++                ImGui::BeginDisabled(self);
++                if (ImGui::SmallButton("Remove")) ImGui::OpenPopup("##sst_remove");
++                ImGui::EndDisabled();
++                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Disconnect this player. Their game stops reconnecting automatically.");
++                if (ImGui::BeginPopup("##sst_remove")) {
++                    ImGui::Text("Remove %s from the session?", hp[i].name);
++                    if (ImGui::Button("Remove player")) { sst_host_kick(hp[i].id, NULL); ImGui::CloseCurrentPopup(); }
++                    ImGui::SameLine();
++                    if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
++                    ImGui::EndPopup();
++                }
++                ImGui::PopID();
++            }
++            ImGui::EndTable();
++        }
++    }
+     if (ImGui::Checkbox("Show player names", &g_sst.show_names)) settings_save();
+     if (ImGui::Checkbox("Show remote characters", &g_sst.show_avatars)) settings_save();
+     if (ImGui::Checkbox("Show connection notices", &g_sst.show_notices)) settings_save();
+-- 
+2.43.0
+

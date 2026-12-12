@@ -2,6 +2,7 @@
 **/*.pyc
 source/engine/
 source/build/
+source/client/build-coverage/
 source/.deps/
 **/node_modules/
 **/.wrangler/

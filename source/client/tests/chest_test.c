@@ -493,5 +493,49 @@ int main(void) {
         sst_world_protect_scene(&w, bit);
         assert(sst_scene_history_prune(&h, &w) == 1);
     }
+    // An uncatalogued scene identity: this player's native pickup metadata and a teammate's
+    // learned reward must agree. Either order of disagreement marks the identity conflicted, and
+    // a conflicted identity is never learned, received, confirmed or announced afterwards.
+    {
+        const unsigned index = sst_chest_index(true, 8, 3);
+        assert(!sst_chest_known_item(index));
+        SstChestReward native = {.index = index, .item = 3}, other = {.index = index, .item = 4};
+        assert(sst_chest_valid(&native) && sst_chest_valid(&other));
+        s = (SstChests){0};
+        sst_chest_remember_pickup(&s, &native);
+        assert(s.pickup[index - SST_TBOX_CHESTS] == 3 && !s.conflict[index]);
+        assert(!sst_chest_learn(&s, &other) && s.conflict[index] && !s.item[index]);
+        assert(!sst_chest_learn(&s, &native) && !sst_chest_receive(&s, &native) && !sst_chest_confirm(&s, &native));
+        sent = 0; sst_chest_announce(&s, send_reward, NULL); assert(sent == 0);
+        // Learned first, then a different native pickup at the same identity.
+        s = (SstChests){0};
+        assert(sst_chest_learn(&s, &native) && s.item[index] == 3);
+        sst_chest_remember_pickup(&s, &other);
+        assert(s.conflict[index] && s.pickup[index - SST_TBOX_CHESTS] == 4);
+        sent = 0; sst_chest_announce(&s, send_reward, NULL); assert(sent == 0);
+        // Two different native pickups at one identity conflict too; the first metadata stays.
+        s = (SstChests){0};
+        sst_chest_remember_pickup(&s, &native); sst_chest_remember_pickup(&s, &other);
+        assert(s.conflict[index] && s.pickup[index - SST_TBOX_CHESTS] == 3);
+        // The same pickup again is not a conflict.
+        s = (SstChests){0};
+        sst_chest_remember_pickup(&s, &native); sst_chest_remember_pickup(&s, &native);
+        assert(!s.conflict[index] && s.pickup[index - SST_TBOX_CHESTS] == 3);
+        // Non-scene identities and out-of-range items are ignored, never recorded.
+        s = (SstChests){0};
+        SstChestReward ignored[] = {{.index = 5, .item = 3}, {.index = index, .item = 0},
+            {.index = index, .item = 511}, {.index = SST_CONTAINER_CHESTS, .item = 3}, {.index = SST_CHESTS, .item = 3}};
+        for (unsigned i = 0; i < sizeof ignored / sizeof *ignored; i++) sst_chest_remember_pickup(&s, &ignored[i]);
+        static const SstChests empty;
+        assert(!memcmp(&s, &empty, sizeof s));
+        // A shared pickup (heart/crystal) is confirmed only from its own scene metadata.
+        assert(!sst_chest_confirm_pickup(NULL, index) && !sst_chest_confirm_pickup(&s, 5) &&
+               !sst_chest_confirm_pickup(&s, SST_CONTAINER_CHESTS));
+        sst_chest_remember_pickup(&s, &native);
+        assert(!sst_chest_confirm_pickup(&s, index)); // item 3 is not a shared pickup
+        // sst_chest_pickup refuses absent items and items beyond the 9-bit native ID.
+        assert(!sst_chest_pickup(0xff0c8000, 255, 0, 1, NULL));
+        assert(!sst_chest_pickup(0xff0c85ff, 255, 511, 1, NULL));
+    }
     puts("chests: TBox/scene receipt identities, permanent bounds, counter/heart rewards, dungeon keys and duplicates PASS");
 }
