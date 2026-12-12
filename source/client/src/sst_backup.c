@@ -303,9 +303,16 @@ bool sst_backup_saves_extra(const char *save_dir, const char *backup_root, int k
         else if (strncmp(e->d_name, "sst-", 4)) copied++; // SST's own sidecars (scene journal) are not saves
     }
     closedir(d);
-    // A backup without a game save protects nothing, yet it would count toward retention and prune
-    // real ones. SST's own sst-* sidecars are copied but do not count.
-    if (ok && !copied) ok = fail(why, why_size, "no save files in %s", save_dir);
+    // No game save yet (a new player before the first save): there is nothing to protect, so succeed
+    // without making a backup. An empty one would count toward retention and prune real ones, so no
+    // folder is created and nothing is pruned; out is "" and why says so. SST's own sst-* sidecars do
+    // not count as saves.
+    if (ok && !copied) {
+        remove_tree(staging);
+        if (out && out_size) out[0] = 0;
+        fail(why, why_size, "nothing to back up yet: no save files in %s", save_dir);
+        return true;
+    }
     if (ok && extra_name) {
         char dst[PATH_CAP];
         if (!join(dst, sizeof dst, staging, extra_name) || !write_file(dst, extra, extra_size))

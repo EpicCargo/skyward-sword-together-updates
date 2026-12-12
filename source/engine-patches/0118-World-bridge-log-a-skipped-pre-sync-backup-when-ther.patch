@@ -1,0 +1,32 @@
+From c73122af3a36e519342c687ce8d0ac3c8c6c2bee Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Sat, 12 Dec 2026 16:39:17 -0500
+Subject: [PATCH] World bridge: log a skipped pre-sync backup when there is no
+ save yet
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/hle/sst_world.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index f064ccd..c852968 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -219,7 +219,12 @@ static bool backup(uint64_t fm) {
+         notify(msg, false); backup_retry_at = now + 1000; return false;
+     }
+     backup_retry_at = 0;
+-    backed_up = true; LOG("[sst-world] pre-sync save backup: %s\n", dest); return true;
++    // No save yet (a new player before the first save): no backup was made and sync proceeds; the
++    // library already refused to create an empty backup that could prune real ones.
++    backed_up = true;
++    if (!dest[0]) LOG("[sst-world] pre-sync save backup skipped, %s\n", why);
++    else LOG("[sst-world] pre-sync save backup: %s\n", dest);
++    return true;
+ }
+ typedef struct { uint64_t mgr, raw, defs; unsigned count, words; } Flags;
+ static Flags flags(uint64_t global, unsigned count, unsigned words) {
+-- 
+2.43.0
+
