@@ -148,6 +148,25 @@ uses TCP). UDP movement only reaches teammates; another Team in the same area st
 `node server/relay.js --selftest [PORT]` checks the port binding and prints what to forward (see the checklist above). Neither transport currently provides encryption or account
 authentication. Room names separate groups; they are not passwords.
 
+An internet-facing relay limits connections so a flood or a slow sender cannot exhaust its file
+descriptors or hold slots. Every open TCP connection counts, whether or not it has joined yet:
+
+| Option | Environment variable | Default | Limit |
+| --- | --- | --- | --- |
+| `--max-connections N` | `SST_RELAY_MAX_CONNECTIONS` | 256 | open connections in total |
+| `--max-per-ip N` | `SST_RELAY_MAX_PER_IP` | 16 | open connections from one IPv4 address (or IPv6 /64) |
+| `--hello-timeout SEC` | `SST_RELAY_HELLO_TIMEOUT` | 10 | seconds a new connection has to send its join request |
+
+A flag overrides its environment variable, and `0` turns a limit off (without a join deadline the
+30 s idle timeout still applies). Over a connection limit the relay answers `Session full (relay at
+its N-connection limit)` or `Session full (N connections from your address)` and closes; like any
+`Session full`, the game keeps reconnecting until a slot frees. A connection that sends no join
+request in time is closed without a message, like the built-in host's 5 s pre-join drop. Players
+behind one NAT share an address, so raise `--max-per-ip` if more than 16 game copies join from one
+network. For example:
+`node server/relay.js --max-connections 64 --max-per-ip 8 7623`. The startup line prints the
+limits in force; `node server/relay.js --help` lists every option.
+
 
 The Multiplayer tab includes host/relay round trip, last-packet age and send-queue size for
 connection diagnosis. Paused map/inventory screens hold recovery until they close. If a recovery

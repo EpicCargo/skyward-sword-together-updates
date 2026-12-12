@@ -676,7 +676,9 @@ async function main() {
   for (let attempt = 0; ; attempt++) { // the UDP twin of a free TCP port can be taken; retry
     relayUdp = null;
     dgram.createSocket = (...args) => { const s = createSocket(...args); relayUdp = s; return s; };
-    relay = createRelay({ log: relayLog });
+    // Every fuzz client comes from loopback, 16 cases at a time plus crowded-room cases: lift the
+    // per-address cap (relay_limits_test.js covers it). The total cap and join deadline stay default.
+    relay = createRelay({ log: relayLog, maxPerIp: 0 });
     const { port, udp } = await relay.listen(0, '127.0.0.1');
     dgram.createSocket = createSocket;
     if (udp || attempt >= 16) { PORT = port; break; }
