@@ -160,6 +160,61 @@ flag 2x20 (c), Pumm chain starts 290/291/293/367 (b), Beedle cage 476 and Scrapp
 289 (a), and the Lanayru light pillar, which has no reviewed ID while Faron 46 and Eldin 47 are
 shared (c).
 
+## Campaign soft-lock audit (2026-12-12)
+
+Scope: can a team finish the game together. Evidence is the TSV, `sst_chest.c`, the bridge gates
+and vanilla quest order. There is still no event-flow data in the tree, so every item below that
+is not a code fact is marked as a live check. `scripts/tests/test_story_policy.py` now runs the
+bitmap `--check` and pins the rules in this section (main-quest gates stay shared, boss and
+encounter IDs are never shared, held IDs and their follow-ups stay local).
+
+Tools for the checks: `SST_TRACE=1` prints `[sst-world] applied kind=0 id=N` on the receiver.
+The test-only dev command `storyflag <id> <0|1>` (engine 0106) sets one flag on one client, which
+simulates "this flag was shared" without changing the policy. Use copies of saves.
+
+### The five held flags
+
+| ID | What it gates (from names and code) | Recommendation | Live check |
+| --- | --- | --- | --- |
+| 292 (+368) | Pumm's first job, hot soup delivered. No reward is known for this step. 291 and 293 are shared, so a teammate already ends up with "job 2 taken" (293) but "job 1 not done". | Share 292 and 368 together if the check passes. Otherwise make 293 local too, so each player runs the whole chain. | Host delivers the soup; note the host's rupees and pouch before and after. If nothing is paid: on the joiner run `storyflag 292 1` and `storyflag 368 1`, talk to Pumm. Pass: he offers or continues the pumpkin job, nothing repeats. Repeat once while the joiner carries hot soup. |
+| 294 | Pumm's second job, pumpkins carried for Kina. No item reward is known. | Same as 292: share only if the host is paid nothing. | Host finishes the carry; note rupees and pouch. Joiner: `storyflag 294 1`, talk to Pumm and Kina. Pass: the harp job is offered and the barn is in a sane state. |
+| 296 (+688) | Pumm's last job, the harp performance. Vanilla pays a Piece of Heart, and there is no reward transaction for it. | Keep local for good, like 511. Sharing needs a heart-piece transaction first. | Host finishes the performance. Pass: no `applied kind=0 id=296` on the joiner, and the joiner (who has 291/293 but not 292/294) can still walk the chain and earn their own heart piece. If the joiner's chain is stuck, 293 must become local. |
+| 399 | The one free dive Dodoh gives after his party wheel comes back. A per-player allowance worth 20 rupees. Nothing else reads it as far as the names show. | Keep local for good. No live check needed. | None. |
+| 581 | Mallara's 20-rupee step. The 575 pack already pays the receiver 5 crystals and 20 rupees and repairs 361 (`sst_chest_quest_aux`), but it does not set 581. | Do not share it as a plain flag. If the check fails, add 581 as a second repair flag of pack 575. | Host cleans Pipit's house and collects. Joiner receives the pack, then talks to Mallara. Pass: no second 20 rupees and no second cleaning offer. Fail: she pays or asks again. |
+
+### Main quest walk: risks
+
+Bosses stay personal (5, 7, 11, 13, 15; triggers 136, 288, 775). Required items travel: sword
+tiers (items 9-14), Sailcloth 15, Harp 16, tablets 177-179, songs 186-193, tools and traversal
+gear by receipt, Triforces. The 120 and 22 gates hold. Open risks, most serious first:
+
+1. **Gate of Time (c).** No reviewed ID covers raising or opening the Gate of Time (nothing is
+   reviewed in 331-348 except 343), and 136 is excluded. 349, 350, 798 and 484 are shared. Every
+   player must walk through the gate to reach the ending. Check: host save after the True Master
+   Sword, fresh joiner. Pass: the joiner can enter the past through the gate, or can still fight
+   the Imprisoned and open it. If not, find the gate flag with `storyflag` and review it.
+2. **Bokoblin Base (b).** The Eldin song part starts with the player's items taken away. Sword and
+   reward delivery wait for the normal inventory, but story application does not. Check: joiner
+   inside the base while the host receives the Eldin part (19, 170). Pass: the joiner still gets
+   every item back and can leave. If not, the bridge needs a normal-inventory gate for story flags.
+3. **Carried quest items (b).** The "collected" flag is shared, but only the collector holds the
+   item: Sacred Water (64 then 65/85), water basin (677 then 187), windmill propeller (324 then
+   325/661), Life Tree seedling and fruit (750, 794, then 21/462), Beedle's cage (476). It
+   resolves for everyone when the holder finishes. If the holder leaves first, check that a
+   teammate can still pick the item up again. If not, the fix is a hold like 120: keep the
+   "collected" flag back until the completion flag arrives.
+4. **Tadtones (b).** 80/81 and 18 are shared; the count is personal. If the note groups are scene
+   switches, a teammate's groups vanish without their count rising. Check: host collects some
+   groups, then stops. Pass: the joiner can still reach the full count alone.
+5. **Skipped boss, later layer (a).** Post-boss world flags are shared (52/69, 64/65, 8, 140/141,
+   194, 369, 350, 484). A player who never beat that boss may find the dungeon on its later layer
+   and lose the personal heart container (item 93). Progress itself continues. Check: joiner who
+   has not beaten Ghirahim receives 64/65, then enters Skyview. Note which boss room loads.
+6. **Lanayru pillar (c, minor).** 46 and 47 are shared; the Lanayru pillar has no reviewed ID
+   (48 by position, unconfirmed). Each player owns the Amber Tablet (item 179) and can place it,
+   so this is a repeat step, not a lock. Check: `storyflag 48 1` on a save without the pillar.
+7. **Pumm chain order (b).** See 292/296 above: 293 is shared while 292 is local.
+
 ## Previously admitted scene history
 
 World revision scenes48 stores a fixed 436-byte journal beside the native save-data
