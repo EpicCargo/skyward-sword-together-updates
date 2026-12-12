@@ -27,9 +27,9 @@ PATH_GATES = {
 # Boss completions and encounter triggers: each player finishes their own (client/tests/world_test.c).
 ENCOUNTER = (5, 7, 11, 13, 15, 136, 288, 775)
 # A follow-up state must not travel while the completion it follows is held back.
-FOLLOWS = {368: 292, 688: 296}
+FOLLOWS = {293: 292, 368: 292, 688: 296}
 # Held until the live checks in docs/world-sync.md pass.
-HELD = (292, 294, 296, 399, 581)
+HELD = (292, 293, 294, 296, 399, 581)
 
 
 def rows():
