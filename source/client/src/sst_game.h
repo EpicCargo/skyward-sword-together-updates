@@ -113,6 +113,8 @@ typedef struct {
     bool show_notices; // on-screen co-op link/teammate notices (SST_NO_NOTICES=1 also hides them)
     bool hide_peers_in_events; // opt-in, default off: hide teammates during my cutscenes and dialogue
     bool save_bind; // opt-in: pause progress sharing in a save file other than the one joined with (SST_SAVE_BIND=1 too)
+    bool sync_enemy_anim;      // experimental, default off: ENEMY_ANIM 0x35 (SST_ENEMY_ANIM overrides)
+    bool sync_enemy_anim_rate; // experimental, default off: also mirror the owner's rate (SST_ENEMY_RATE overrides)
 } SstSettings;
 
 extern SstSettings g_sst;
@@ -141,6 +143,15 @@ bool sst_settings_load(const char *key, const char *val);
 // Opt-in teammate hiding during the local player's scripted events: the saved setting or
 // SST_HIDE_PEERS_IN_EVENTS=1 (any value other than empty or "0"). Default off.
 bool sst_game_hide_peers_in_events(void);
+// Experimental enemy animation sync (docs/enemy-animation-sync.md), default off. An environment
+// variable that is set and non-empty overrides the saved setting in both directions: exactly "1"
+// forces it on, any other value forces it off. Unset or empty: the saved setting. Neither variable is
+// ever written back into g_sst or the settings file. Rate mirroring only acts while anim sync is on.
+bool sst_game_env_switch(const char *name, bool setting);
+bool sst_game_enemy_anim(void);      // SST_ENEMY_ANIM or sst_sync_enemy_anim
+bool sst_game_enemy_anim_rate(void); // SST_ENEMY_RATE or sst_sync_enemy_anim_rate
+// Name of the variable overriding the setting right now, or NULL (for the Multiplayer tab).
+const char *sst_game_env_override(const char *name);
 void sst_settings_save(FILE *f);
 
 #ifdef __cplusplus

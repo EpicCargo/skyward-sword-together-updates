@@ -408,3 +408,20 @@ void sst_anim_rate_unapply(SstAnimState *s, uint64_t key, uint32_t instance, uin
         return;
     }
 }
+
+void sst_anim_rate_forget(SstAnimState *s) {
+    if (!s) return;
+    for (unsigned i = 0; i < SST_ENEMIES; i++) {
+        SstAnimTrack *a = &s->actors[i];
+        a->has_applied_rate = false; a->applied_rate = 0; a->applied_rate_ms = 0;
+        a->rate_clip = 0; a->rate_clip_serial = 0; a->rate_hold_until_ms = 0;
+    }
+}
+
+void sst_anim_reset(SstAnimSender *tx, SstAnimState *rx) {
+    sst_anim_sender_pause(tx);
+    if (!rx) return;
+    SstAnimPolicy p = rx->policy;
+    memset(rx, 0, sizeof *rx);
+    rx->policy = p;
+}

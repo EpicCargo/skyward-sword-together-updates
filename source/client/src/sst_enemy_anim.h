@@ -172,7 +172,7 @@ bool sst_anim_policy_parse(const char *text, SstAnimPolicy *out);
 // written: another action, a different clip/mode/length than native, or a non-finite result.
 // Loops wrap into [0,length), one-shots clamp to [0,length-1] like fanm_c::play.
 bool sst_anim_frame_to_write(const SstAnimCommand *c, const SstAnimNative *native, float *out);
-// Rate mirroring (engine: AnmMdlWrapper::setRate, opt-in SST_ENEMY_RATE=1). The wire carries the
+// Rate mirroring (engine: AnmMdlWrapper::setRate; opt-in setting or SST_ENEMY_RATE=1). The wire carries the
 // owner's native AnmObj rate (+0x2C, frames per game frame); followers copy it directly, so an owner
 // whose game runs below 30 fps does not slow followers down. Only when the owner rate is unknown (0)
 // is the wall-clock speed (frames per second) converted at SST_ANIM_RATE_FPS as a fallback.
@@ -194,6 +194,14 @@ bool sst_anim_rate_to_write(SstAnimState *s, uint64_t key, uint32_t instance, co
 // The bridge did not make the write (dry run, failed re-validation): forget it without counting a
 // native override, and wait SST_ANIM_RATE_HOLD_MS before proposing it again.
 void sst_anim_rate_unapply(SstAnimState *s, uint64_t key, uint32_t instance, uint64_t now);
+// Rate mirroring was switched off (setting or SST_ENEMY_RATE) while anim sync stays on: forget every
+// track's rate bookkeeping so a later re-enable starts fresh (no false native-override hold). A rate
+// already written stays on the enemy until native AI sets its own, as when the owner stops sending.
+void sst_anim_rate_forget(SstAnimState *s);
+// Anim sync is off (or this client is neither owner nor follower): pause the sender (sequences and
+// serials kept, so followers accept its next packet) and drop every follower track and target, so
+// nothing stale is steered after a re-enable. Keeps the policy. NULL arguments are ignored.
+void sst_anim_reset(SstAnimSender *tx, SstAnimState *rx);
 #ifdef __cplusplus
 }
 #endif
