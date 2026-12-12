@@ -44,7 +44,7 @@ Host, before inviting anyone:
    through the PC firewall. Or use a VPN such as Tailscale and give its address instead.
 4. Press **Host game**. A line about UDP being unavailable means another program holds UDP 7623;
    co-op still works over TCP.
-5. While you host, your friend enters `PUBLIC-IP:7623`, Room and Team under **Direct host** in the
+5. While you host, your friend enters `PUBLIC-IP:7623`, Room and Team under **Connect by address** in the
    launcher and clicks **Test connection** (or runs `sst-network-check.exe PUBLIC-IP:7623 "Room" "Team" --udp`,
    omitting blank Room/Team). The button shows the checker's lines and hint and gives up after 25 s. `PASS` plus `UDP PASS` is ideal; `PASS` with `UDP unavailable` can still play.
    The self-check cannot see your router, public IP or carrier-grade NAT; this check can.

@@ -22,12 +22,12 @@ SECONDS=float(os.environ.get('SST_FUZZ_SECONDS','0'))  # 0: fixed iteration coun
 TIMEOUT=10
 GET_PATHS=['/','/api/status','/api/backups','/api/nope','/api/status?x=1','//api/status','/api/../api/status']
 POST_PATHS=['/api/config','/api/browse','/api/diagnostics','/api/restore-preview','/api/restore','/api/action','/api/online',
-            '/api/network-check','/api/recent','/api/unknown']  # /api/quit only in the auth test: it ends the server
+            '/api/network-check','/api/recent','/api/ui','/api/unknown']  # /api/quit only in the auth test: it ends the server
 BASES={'/api/config':{'feed':'updates/sst-updates.json','game_dir':'','data_dir':'DATA','setup_jobs':'2','room_service':'https://rooms.example'},
        '/api/browse':{},'/api/diagnostics':{'folder':''},'/api/restore-preview':{'backup':'20260101-120000'},
        '/api/restore':{'backup':'20260101-120000','confirm':True},'/api/action':{'action':'check'},
        '/api/online':{'action':'leave','code':''},'/api/network-check':{'address':'203.0.113.5:7623','room':'r','team':'t'},
-       '/api/recent':{'action':'forget','id':'room:K7QM3X'},'/api/unknown':{}}
+       '/api/recent':{'action':'forget','id':'room:K7QM3X'},'/api/ui':{'section':'settings','open':True},'/api/unknown':{}}
 
 def fuzz_iterations(default,share):
     """Fixed count by default; in long mode, as many as fit this test's share of SECONDS."""
@@ -330,7 +330,7 @@ class Concurrency(FuzzBase):
         def worker(n):
             rng=random.Random(SEED+n)
             for _ in range(12):
-                path=rng.choice(POST_PATHS[:1]+POST_PATHS[2:]+['GET'])
+                path=rng.choice([p for p in POST_PATHS if p not in ('/api/browse','/api/ui')]+['GET'])
                 try:
                     if path=='GET':results.append(('GET',)+self.request('GET','/api/status')[:1])
                     else:
@@ -344,6 +344,8 @@ class Concurrency(FuzzBase):
         self.assertEqual(errors,[])
         self.assertTrue(self.app.status['busy']);self.assertEqual(self.calls,['update'],'a second action started')
         self.assertEqual(self.persisted(),before)
+        status,_,body=self.request('POST','/api/ui',b'{"section":"settings","open":true}')  # allowed while busy
+        self.assertEqual((status,json.loads(body)['ui_open']['settings']),(200,True))
         for path,st in results:
             if path=='/api/config':self.assertEqual(st,400)  # settings stay locked while busy
             if path=='GET':self.assertEqual(st,200)
@@ -356,7 +358,7 @@ CONFIG_BLOBS=[b'',b'\x00\xff\xfe',b'{',b'{"feed":',b'null',b'[]',b'"text"',b'123
               b'{"feed":5,"fallback_feed":[],"game_dir":null,"data_dir":{"x":1},"room_service":false,"setup_jobs":"many"}',
               b'{"setup_jobs":NaN,"recent":[{"kind":"room","code":"K7QM3X","time":NaN},{"kind":"direct","address":"1.2.3.4","time":Infinity},{"kind":"room","code":"ABC234","time":-Infinity},5,null]}',
               b'{"recent":{"kind":"room"},"data_dir":"a\\u0000b","feed":"'+b'x'*5000+b'"}',
-              b'{"extra":NaN,"data_dir":"/tmp/sst-fuzz-ok"}',b'{"recent":[{"kind":"direct","address":"'+b'a'*100000+b'","time":5}]}']
+              b'{"extra":NaN,"data_dir":"/tmp/sst-fuzz-ok"}',b'{"ui_open":{"settings":NaN,"recent-box":true,"bogus":true}}',b'{"ui_open":[1,2]}',b'{"recent":[{"kind":"direct","address":"'+b'a'*100000+b'","time":5}]}']
 STATE_BLOBS=[b'',b'{',b'null',b'[]',b'7',b'{"active":"v1"}',b'{"active":{"id":5}}',b'{"active":{"id":"../../etc"}}',b'{"active":[],"previous":{}}',
              b'{"active":{"id":"v1"},"previous":"x"}',b'['*100000,b'{"active":{"id":"v1","sequence":"x"}}',b'{"active":{"id":"v1","sequence":NaN,"protocol":Infinity}}']
 MANIFEST_BLOBS=[b'',b'{',b'null',b'[]',b'[1]',b'"x"',b'{"files":[]}',b'{"schema":1,"app":"skyward-sword-together","files":{"../x":{"sha256":"0","size":-1}},"entrypoint":5}',
@@ -374,6 +376,7 @@ class StartupCorruption(unittest.TestCase):
         snap=app.snapshot();json.loads(json.dumps(snap,allow_nan=False))  # the page must be able to parse it
         for key in ('feed','fallback_feed','game_dir','data_dir','room_service'):self.assertIsInstance(app.config[key],str,key)
         self.assertIn(app.config['setup_jobs'],(1,2,4,8))
+        self.assertTrue(all(type(v) is bool for v in snap['ui_open'].values()),snap['ui_open'])
         for key in ('active','previous'):
             value=app.state.get(key);self.assertTrue(value is None or isinstance(value,dict) and isinstance(value.get('id'),str),key)
         return app
