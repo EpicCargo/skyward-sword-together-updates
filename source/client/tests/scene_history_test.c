@@ -74,6 +74,52 @@ int main(void) {
     assert(sst_scene_history_prune(&h,&protected)==1 && h.dirty);
     assert(!(h.bits[15]&128) && (h.bits[15]&64));
     assert(!sst_scene_history_prune(&h,&protected));
+    before=loaded;
+    // Header fields: bit count and stored checksum are both checked.
+    for(unsigned at=8;at<=16;at+=8) {
+        uint8_t altered[500];memcpy(altered,bytes,n);altered[at]^=1;
+        f=fopen(bad,"wb");assert(f && fwrite(altered,1,n,f)==n);fclose(f);
+        assert(sst_scene_history_load(&loaded,bad)==SST_HISTORY_INVALID && !memcmp(&loaded,&before,sizeof loaded));
+    }
+    {   // Empty file and an oversized file are invalid, not partial loads.
+        f=fopen(bad,"wb");assert(f);fclose(f);assert(sst_scene_history_load(&loaded,bad)==SST_HISTORY_INVALID);
+        uint8_t big[1000]={0};memcpy(big,bytes,n);
+        f=fopen(bad,"wb");assert(f && fwrite(big,1,sizeof big,f)==sizeof big);fclose(f);
+        assert(sst_scene_history_load(&loaded,bad)==SST_HISTORY_INVALID && !memcmp(&loaded,&before,sizeof loaded));
+    }
+#ifndef _WIN32
+    {   // Open errors other than "missing" are I/O errors, never MISSING (which would reset history).
+        char through[1200];snprintf(through,sizeof through,"%s/x",bad); // a file used as a directory
+        assert(sst_scene_history_load(&loaded,through)==SST_HISTORY_IO);
+        assert(sst_scene_history_load(&loaded,block)==SST_HISTORY_IO); // a directory: read fails
+        assert(!memcmp(&loaded,&before,sizeof loaded));
+    }
+#endif
+    {   // Save refusals keep the dirty flag so a later save retries.
+        char missing[1200];snprintf(missing,sizeof missing,"%s/no-such-dir/scenes.bin",dir);
+        h.dirty=true;assert(!sst_scene_history_save(&h,missing) && h.dirty);
+        char longpath[1300];memset(longpath,'a',sizeof longpath-1);longpath[sizeof longpath-1]=0;
+        assert(!sst_scene_history_save(&h,longpath) && h.dirty);
+        // Every alternative temporary name taken: refuse, and clobber none of them.
+        char names[8][1200];
+        for(unsigned i=0;i<8;i++) {
+            if(i)snprintf(names[i],sizeof names[i],"%s.tmp.%lu.%u",path,(unsigned long)history_test_pid(),i);
+            else snprintf(names[i],sizeof names[i],"%s.tmp.%lu",path,(unsigned long)history_test_pid());
+            f=fopen(names[i],"wb");assert(f);fputs("keep",f);fclose(f);
+        }
+        assert(!sst_scene_history_save(&h,path) && h.dirty);
+        for(unsigned i=0;i<8;i++) {
+            char kept[16]={0};f=fopen(names[i],"rb");assert(f && fread(kept,1,sizeof kept-1,f)==4);fclose(f);
+            assert(!strcmp(kept,"keep"));assert(!remove(names[i]));
+        }
+        assert(sst_scene_history_load(&loaded,path)==SST_HISTORY_OK); // the old file is untouched
+    }
+    {   // Record refusals: pending (not applied), already receipted, out of range.
+        SstWorld fresh={0};SstSceneHistory empty={0};
+        assert(sst_world_receive(&fresh,SST_WORLD_SCENE,120,1));assert(!sst_scene_history_record(&empty,&fresh,120));
+        assert(sst_world_learn(&fresh,SST_WORLD_SCENE,121));sst_world_protect_scene(&fresh,121);
+        assert(!sst_scene_history_record(&empty,&fresh,121) && !empty.dirty);
+    }
     remove(path);remove(bad);rmdir(block);rmdir(dir);
     puts("scene history: admitted/applied proof, ownership intersection, protected receipts, atomic replacement, corruption/version/truncation, and failed-write preservation PASS");
 }

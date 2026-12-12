@@ -58,5 +58,41 @@ int main(void) {
     }
     assert(sst_hand_stats().entries==512 && sst_hand_stats().ready==512);
     sst_hand_reset();assert(!sst_hand_stats().entries);
+    {   // Observation refuses out-of-range inputs: none may create an entry or a parent.
+        SstPose p=pose;
+        sst_hand_observe(64,&p,6,368*48,368*48,joint,model);            // mesh out of table
+        sst_hand_observe(52,NULL,6,368*48,368*48,joint,model);
+        sst_hand_observe(52,&p,6,368*48,0x10000+48,joint,model);        // normals too large
+        sst_hand_observe(52,&p,6,368*48,47,joint,model);                // normals not whole matrices
+        const float frames[]={NAN,INFINITY,-1.f,65537.f};
+        for(unsigned i=0;i<4;i++){p=pose;p.anim_frame=frames[i];sst_hand_observe(52,&p,6,368*48,368*48,joint,model);}
+        p=pose;p.equip_flags=0x08;sst_hand_observe(52,&p,6,368*48,368*48,joint,model); // unknown context
+        float singular[12]={0},nonfinite[12];memcpy(nonfinite,joint,sizeof nonfinite);nonfinite[5]=INFINITY;
+        sst_hand_observe(52,&pose,6,368*48,368*48,singular,model);
+        sst_hand_observe(52,&pose,6,368*48,368*48,nonfinite,model);
+        sst_hand_observe(52,&pose,6,368*48,368*48,joint,NULL);
+        sst_hand_observe(52,&pose,6,368*48,368*48,NULL,model);
+        // Child translation 300 (scale 2 joint, +600 model) is beyond the 256 local bound.
+        float farmodel[12];memcpy(farmodel,joint,sizeof farmodel);farmodel[3]+=600;
+        sst_hand_observe(52,&pose,6,368*48,368*48,joint,farmodel);
+        SstHandStats st=sst_hand_stats();assert(!st.entries && !st.blocked_parents);
+        // Lookup refuses the same malformed peer pose fields.
+        twice(52);assert(sst_hand_lookup(52,&pose,false,0,&got));
+        assert(!sst_hand_lookup(52,&pose,false,0,NULL));
+        assert(!sst_hand_lookup(64,&pose,false,0,&got) && !got.body);
+        assert(!sst_hand_lookup(52,NULL,false,0,&got));
+        for(unsigned i=0;i<4;i++){p=pose;p.anim_frame=frames[i];assert(!sst_hand_lookup(52,&p,false,0,&got) && !got.body);}
+        p=pose;p.equip_flags=0x08;assert(!sst_hand_lookup(52,&p,false,0,&got));
+        // Contexts are separate banks: drawn-sword evidence never serves the sheathed pose.
+        p=pose;p.equip_flags=0x02;assert(!sst_hand_lookup(52,&p,false,0,&got));
+        observe(52,&p,local);p.tick++;observe(52,&p,local);assert(sst_hand_lookup(52,&p,false,0,&got));
+        p.equip_flags=0x04|0x02;assert(!sst_hand_lookup(52,&p,false,0,&got));
+        // A looping clip matches across the wrap point; a non-looping one does not.
+        sst_hand_reset();p=pose;p.anim_frame=1;observe(52,&p,local);p.tick++;observe(52,&p,local);
+        p.anim_frame=39;assert(sst_hand_lookup(52,&p,true,40,&got));
+        assert(!sst_hand_lookup(52,&p,false,40,&got) && !sst_hand_lookup(52,&p,true,NAN,&got));
+        assert(!sst_hand_compose(joint,local,NULL));
+    }
+    sst_hand_reset();
     puts("hand offsets: nonidentity placement, distinct ticks, action/clip/phase/layout fencing, independent-side rejection, invalid transforms and512-entry bound passed");
 }
