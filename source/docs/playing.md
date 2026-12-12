@@ -46,11 +46,20 @@ example `K7QM3X`). Friends type it and click **Join & Play**. No router setup is
 launcher running while you play. A room ends when the host leaves or after 6 hours; then the host
 makes a new one. **Leave room** ends the online connection; the game can continue offline.
 
+**Recent sessions.** The launcher lists the last 8 room codes you joined and direct hosts that
+passed **Test connection**, with how long ago. **Join again** rejoins a room code (codes older than
+6 hours have expired); **Use again** fills in a direct address. **Forget** and **Clear list** remove
+entries. Only the code or address and the time are kept, in the launcher settings: no names, Room,
+Team or passwords.
+
 **Direct host or join (in game).** Open **ESC -> Multiplayer**. Everyone enters a name; Room and
 Team must match the host exactly (case-sensitive; a blank Room is the same as `public`).
 The host presses **Host game** (default port 7623). Friends type the host's address, such as
 `192.168.1.50:7623`, and press **Join game**. On a LAN use the host's LAN address; over the
-internet the host must forward ports or use a VPN such as Tailscale.
+internet the host must forward ports or use a VPN such as Tailscale. Before joining, a friend can
+enter the host's address, Room and Team under **Direct host** in the launcher and click **Test
+connection**: it runs the bundled network checker (with the UDP check) and shows its PASS/FAIL lines
+and hint. It works while the game is running.
 
 **Relay.** A standalone relay (`node server/relay.js`) can run on any reachable PC. Everyone uses
 **Join game** with the relay's address. It is mainly for development and compatibility.
@@ -196,8 +205,8 @@ client/src/sst_backup.c (YYYYmmdd-HHMMSS[-NN] names, oldest backup kept as basel
 highest used); client/src/sst_backup.h (retention, baseline never pruned);
 engine/runtime/hle/sst_world.c:190-209 (relative "sst-backups/save_0", keep 20, "Sync waiting: save
 backup failed"); engine/runtime/paths.c:88-118 (chdir to data root, honours LARECOMP_DATA_ROOT);
-launcher/sst_launcher.py:778 (sets LARECOMP_DATA_ROOT to the Save and settings folder);
-engine/runtime/services/fs.c:21 (save dir "save"); launcher/sst_launcher.py:1323 (rollback text);
+launcher/sst_launcher.py:917 (sets LARECOMP_DATA_ROOT to the Save and settings folder);
+engine/runtime/services/fs.c:21 (save dir "save"); launcher/sst_launcher.py:1476 (rollback text);
 launcher/sst_launcher.py list_backups, restore_preview, restore_backup and _safety_backup (running
 check, confirmation, safety backup named after the newest, staged and verified copies, links refused,
 nothing deleted); launcher/tests/test_save_restore.py; docs/world-sync.md "Late join/recovery" (host
