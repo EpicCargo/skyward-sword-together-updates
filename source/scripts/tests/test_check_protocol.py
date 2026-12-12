@@ -48,6 +48,44 @@ DRIFTS = [
      ('docs/protocol.md', 'client/src/sst_host.c')),
     ('client/src/sst_pickup.h', 'SST_PICKUP_WIRE_MAX 96', 'SST_PICKUP_WIRE_MAX 95', 'pickup.wire_max',
      ('client/src/sst_pickup.h',)),
+    # Directions: the table's arrows against who parses, sends and emits each type.
+    ('docs/protocol.md', '| 0x24 | WORLD_DONE | s→c |', '| 0x24 | WORLD_DONE | c→s→c |', 'dir.WORLD_DONE.up',
+     ('docs/protocol.md', 'client/src/sst_host.c', 'server/relay.js')),
+    ('client/src/sst_host.c', 'packet(p, WELCOME, &w);', 'packet(p, PONG, &w);', 'dir.WELCOME.down',
+     ('client/src/sst_host.c', 'docs/protocol.md')),
+    # ERROR texts and the fatal set.
+    ('server/relay.js', "'no protocol sent'", "'no version sent'", 'error.proto.missing',
+     ('server/relay.js', 'client/src/sst_host.c', 'docs/protocol.md')),
+    ('server/relay.js', " [T.PING]: 'Invalid ping',", '', 'error.fatal_types', ('server/relay.js', 'client/src/sst_host.c')),
+    ('client/src/sst_net.c', 's.reject = !strncmp(last_error, "Session full", 12)',
+     's.reject = !strncmp(last_error, "Session full", 11)', 'error.session_full_prefix', ('client/src/sst_net.c',)),
+    # Limits and timings repeated as literals.
+    ('docs/protocol.md', 'rooms and teams are at most 63 bytes', 'rooms and teams are at most 64 bytes', 'str.max',
+     ('docs/protocol.md', 'client/src/sst_net.h')),
+    ('server/relay.js', 'history[nextHistory++ % 32]', 'history[nextHistory++ % 16]', 'host.history',
+     ('server/relay.js', 'client/src/sst_host.c')),
+    ('server/relay.js', 'b.rate + 500 : 24000', 'b.rate + 500 : 25000', 'udp.rate.max', ('server/relay.js', 'client/src/sst_udp.h')),
+    ('docs/protocol.md', 'Probes run every 500 ms', 'Probes run every 250 ms', 'udp.probe_ms',
+     ('docs/protocol.md', 'client/src/sst_udp.h')),
+    ('server/relay.js', 'const MOTION_INCUMBENT_MS = 1000;', 'const MOTION_INCUMBENT_MS = 1200;', 'motion.incumbent_ms',
+     ('server/relay.js', 'client/src/sst_enemy_motion.h')),
+    ('server/relay.js', 'p.pose.readUInt16LE(30) > 0;', 'p.pose.readUInt16LE(32) > 0;', 'pose.offset.health',
+     ('server/relay.js', 'docs/protocol.md')),
+    ('server/relay.js', 'writableLength < 6144', 'writableLength < 8192', 'skel.drop_backlog',
+     ('server/relay.js', 'client/src/sst_host.c')),
+    ('client/src/sst_host.c', 'p->last_request >= 1000', 'p->last_request >= 500', 'resync.gap_ms',
+     ('client/src/sst_host.c', 'server/relay.js')),
+    ('docs/protocol.md', 'local claims retry every 250 ms', 'local claims retry every 500 ms', 'pickup.retry_ms',
+     ('docs/protocol.md', 'client/src/sst_pickup.h')),
+    # Room transport: worker, launcher bridge and the rooms README.
+    ('server/rooms/worker.mjs', 'const MAX_GUESTS = 3;', 'const MAX_GUESTS = 4;', 'coop.players',
+     ('server/rooms/worker.mjs', 'client/src/sst_host.h')),
+    ('launcher/sst_online_transport.py', 'result.get("envelope_bytes") != 8', 'result.get("envelope_bytes") != 16',
+     'rooms.nonce', ('launcher/sst_online_transport.py', 'server/rooms/worker.mjs')),
+    ('server/rooms/README.md', '`room_full` 409', '`room_full` 403', 'rooms.error.room_full',
+     ('server/rooms/README.md', 'server/rooms/worker.mjs')),
+    ('launcher/sst_online_transport.py', '    "room_gone": ', '    "room_closed": "Closed.",\n    "room_gone": ',
+     'rooms.error_mapped.room_closed', ('server/rooms/worker.mjs', 'launcher/sst_online_transport.py')),
 ]
 
 
@@ -62,6 +100,12 @@ def report(err, fact):
             break
         block.append(line.strip())
     return block
+
+
+def value(line):
+    """The value column of a report line: padded to 24 characters (it may hold spaces, like an
+    ERROR text), or a longer single token."""
+    return line[:24].rstrip() if len(line) > 24 and line[24] == ' ' else line.split()[0]
 
 
 def run(root):
@@ -106,7 +150,7 @@ class CheckProtocolTests(unittest.TestCase):
                 shutil.copyfile(ROOT / rel, self.root / rel)
                 self.assertEqual(code, 1, err)
                 block = report(err, fact)
-                self.assertGreater(len({line.split()[0] for line in block}), 1, err)
+                self.assertGreater(len({value(line) for line in block}), 1, err)
                 for source in sources:
                     self.assertTrue(any(source in line for line in block), f'{source} not in {block}')
 
