@@ -1,5 +1,11 @@
 Skyward Sword Together - Windows test build, revision phase71, SkyRecomp2.0.2, protocol47
 
+Current status (2026-12-12): everyone needs the same protocol 47 build. Two full clients
+have been played on one native Windows PC; separate-PC internet play is still untested.
+The revision notes below are kept from earlier builds: protocol numbers and "not yet
+tested on Windows" lines in them describe those builds. See docs/playing.md and
+COOP-REMAINING.md in the SST source for the current state.
+
 Phase71: reject animation source phases beyond their known native duration.
 
 A known45-frame clip can no longer teach phase46 and reuse it as valid phase1
@@ -116,8 +122,8 @@ containers, the Sealed Temple’s filled potion bottle, Potion Lady’s first gi
 and Parrow’s final crystal/bottle bundle use native pouch
 transactions. Full or locked pouches hold delivery until a usable slot is free.
 A prior personal Parrow loan grants crystals alone and preserves existing contents.
-All thirteen vanilla NPC five-crystal locations have reward adapters. Batreaux’s seven reviewed threshold rewards now share wallets, a heart piece and
-rupee bundles. Higher wallets, extra-wallet purchases and held rupees are preserved.
+All thirteen vanilla NPC five-crystal locations have reward adapters. Batreaux’s seven reviewed threshold rewards now share wallets and a heart piece;
+rupee bundles stay with the collector. Higher wallets, extra-wallet purchases and held rupees are preserved.
 Human transformation pairs with the Tycoon Wallet. All seven medals and nine
 spare ammo pouch variants share from containers using native quantities. Completed
 receipts prevent refills after use or storage. Batreaux’s Cursed Medal chest and

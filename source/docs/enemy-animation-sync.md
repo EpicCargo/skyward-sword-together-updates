@@ -5,7 +5,7 @@ follower ownership/ordering, steering policy, client queue, embedded host, Node 
 engine bridge is engine patch 0063 (`SST_ENEMY_ANIM=1`, default off). It covers the Bokoblin
 (0x17E) only. It has run live with two full Windows clients on one PC (Faron Woods,
 2026-12-09; see "Remaining work"). What it does live and what is still dry-run: see "Engine
-bridge (patch 0063)" below. Last reviewed 2026-12-11 (protocol 47).
+bridge (patch 0063)" below. Last reviewed 2026-12-12 (protocol 47).
 
 ## Problem
 

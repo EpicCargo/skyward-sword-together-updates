@@ -79,6 +79,11 @@ enter the host's address, room name and team name under **Connect by address** i
 connection**: it runs the bundled network checker (with the UDP check) and shows its PASS/FAIL lines
 and hint. It works while the game is running.
 
+**Host controls.** The in-game host sees a player list in **ESC -> Multiplayer**. **Remove**
+disconnects a player; the host refuses that player (same name and team) for 3 minutes. **Lock
+session to new players** refuses newcomers; players already in can still reconnect. A standalone
+relay has no host controls.
+
 **Relay.** A standalone relay (`node server/relay.js`) can run on any reachable PC. Everyone uses
 **Join game** with the relay's address. It is mainly for development and compatibility.
 
@@ -90,7 +95,9 @@ code, no router setup, 6 hours), main steps 1-5 (name, Room/Team match, blank Ro
 port 7623, example address, LAN/VPN/forwarding, load your own saves), "Disconnecting the host ends the
 session", "Optional standalone relay"; launcher/README.txt (close the game first, leave the launcher
 running, Leave room ends that online connection while the game can continue offline);
-engine/runtime/ui/multiplayer_tab.mm:69-90 (field and button labels; restored from engine-patches). -->
+engine/runtime/ui/multiplayer_tab.mm:69-90 (field and button labels; restored from engine-patches);
+engine-patches/0108 and 0116 (Remove, Lock session to new players, tooltips);
+client/src/sst_host.h SST_HOST_KICK_HOLD_MS 180000; docs/protocol.md Rules (relay has no host controls). -->
 
 ### Where are my teammates?
 
@@ -202,16 +209,17 @@ You can turn them off with **Show connection notices** in **ESC -> Multiplayer**
 | `Co-op movement uses TCP: the host never answered UDP. Host: allow and forward UDP on the game port.` | You are playing fine, but movement may be less smooth. The host can forward UDP 7623. |
 | `Catching up with your team...` | After a join or reconnect, the team's progress is still arriving after 1.5 seconds of gameplay. It stays up until the catch-up ends. |
 | `Caught up (N story flags, M chests).` | That catch-up finished: the counts are what the host replayed, not only what was new to you. |
+| `Co-op progress paused: this is not the save file you joined with. ...` | Only with the save-file option on (see [Save safety](#save-safety)). Load that file again, or disconnect and join again. |
+| `Co-op progress sharing resumed.` | Sharing is back after that pause. |
 
 A quick catch-up, or one that finishes on the title screen, shows nothing. If the link drops during a
-catch-up its notice disappears without a "Caught up"; the reconnect starts a fresh catch-up. The two
-catch-up notices need the engine to pass `diag.catchup` into the notice sample (see
-client/src/sst_notice.h); without it they never appear.
+catch-up its notice disappears without a "Caught up"; the reconnect starts a fresh catch-up.
 
 A link loss waits 1 second before it shows, so a quick drop does not flash "lost" then "restored".
 A teammate who drops and rejoins within 1.5 seconds shows nothing. The UDP notice shows once per
-session, not after every reconnect. A normal first join and a deliberate Disconnect show no notice. These notices are new and have not
-yet been seen in a live session.
+session, not after every reconnect. A normal first join and a deliberate Disconnect show no notice.
+The link-lost notice has been seen in a live session. Waiting out cutscenes, the "dropped briefly"
+merge and `NAME is back` are tested without the game only.
 
 <!-- Sources: client/src/sst_notice.c (all notice texts and hints: "%s joined the session.",
 "%s left the session.", "Co-op link lost: %s. Reconnecting...", "Co-op link lost: %s.",
@@ -222,8 +230,9 @@ Disconnect is silent); client/src/sst_notice.h (SST_NOTICE_SHOW_MS 4000, LINK_GR
 LEAVE_SETTLE_MS 1500, REJOIN_MS 10000; roster notices only in game; `held` set by engine patch 0113);
 engine/runtime/ui/multiplayer_tab.mm:98 ("Show connection notices"; added by
 engine-patches/0091-In-game-co-op-notices-link-lost-reconnecting-restore.patch);
-docs/hosting.md failure table (Room/Team and protocol mismatch are final); COOP-REMAINING.md priority 6
-("not yet seen live"). -->
+docs/hosting.md failure table (Room/Team and protocol mismatch are final);
+client/src/sst_notice.c save-binding notices; engine-patches/0107 (passes diag.catchup);
+validation/windows-live-20261211.json notices (link-lost toast seen live). -->
 
 ## Hiding teammates during your cutscenes
 
@@ -307,16 +316,19 @@ lag. Not yet tested live:
 
 - A real session between two PCs over the internet.
 - A real 3 or 4 player session.
-- Cutscenes and death transitions with a teammate; changing rooms or dying while carrying a pot.
+- Cutscenes with a teammate; walking through a loading zone, pausing, a bomb blast or a void-out
+  while carrying a pot. (Dying or warping while carrying was checked live.)
 - Long quest and save sequences across players, and a full playthrough.
 - Uncatalogued chests: a teammate's opened chest now pays you when you visit that area, not at once.
 - Switches flipped while disconnected being sent on reconnect.
+- The save-file option, hiding teammates during cutscenes, and the teammate Area/Status table.
 
 Also:
 
-- Story flags 292, 293, 294, 296, 399 and 581 stay unshared until they are checked live.
-- Each Windows client used about 3.9 GB of memory in testing; PCs with less than 20 GiB RAM use a
-  lighter mode that has not been measured live.
+- Story flags 292, 294 and 581 stay unshared until they are checked live. 293, 296 and 399 stay
+  per-player for good.
+- Each Windows client used about 3.9 GB of memory in testing. PCs with less than 20 GiB RAM use a
+  lighter mode; in one live test it cut a client to about 1.1 GB at the same frame rate.
 - Windows Smart App Control can block unsigned SST builds.
 - The connection is not encrypted and has no accounts. Room names are not passwords.
 
@@ -325,7 +337,8 @@ two-PC internet session has not been run yet"), priorities 2 (cutscenes and deat
 tested), 5 (room and event changes while carrying not live tested), 6 (relay blackout tests on one PC),
 7 (campaign progress untested live; flags 292/294/296/399/581 open; offline scene catch-up needs a live
 check), 7a (uncatalogued chest behaviour change), 7b (~3.9 GB, 20 GiB threshold, not measured live),
-7c (3-4 player session needs live), 10 (Smart App Control); docs/hosting.md ("Neither transport
+7c (3-4 player session needs live), 7e/7h (live checks: death and warp while carrying, link-lost
+toast, copied vertices ~1069 MiB), 10 (Smart App Control); docs/hosting.md ("Neither transport
 currently provides encryption or account authentication. Room names separate groups; they are not
 passwords."). -->
 
@@ -338,5 +351,5 @@ passwords."). -->
 
 See [hosting.md](hosting.md) for more on collecting logs.
 
-<!-- Sources: "Save diagnostics" is being added to the launcher in parallel (named only here);
+<!-- Sources: launcher "Save diagnostics" (COOP-REMAINING.md 7d);
 docs/hosting.md log collection section (screenshots of the Multiplayer tab, both players). -->

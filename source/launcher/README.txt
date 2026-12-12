@@ -1,5 +1,5 @@
 Skyward Sword Together — Update & Play
-Last reviewed 2026-12-11 (protocol 47). Current status: COOP-REMAINING.md.
+Last reviewed 2026-12-12 (protocol 47). Current status: COOP-REMAINING.md.
 
 Players
 Extract the entire SST-Launcher-Windows.zip once and open SST Update and Play.exe.
