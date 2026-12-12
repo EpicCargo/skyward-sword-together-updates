@@ -17,6 +17,7 @@ extern "C" {
 // actors are refreshed so late joiners and dropped packets converge.
 #define SST_ANIM_REFRESH_MS 250
 #define SST_ANIM_MIN_GAP_MS 30
+#define SST_ANIM_OBSERVE_GAP_MS 250   // owner observations further apart do not measure a speed
 // Follower steering.
 #define SST_ANIM_TIMEOUT_MS 600       // stop steering without fresh data (native AI continues)
 #define SST_ANIM_EXTRAP_MS 400        // predict the owner frame for at most this long
@@ -63,8 +64,10 @@ typedef struct {
     SstAnimSource actors[SST_ENEMIES];
 } SstAnimSender;
 void sst_anim_sender_begin(SstAnimSender *s, const SstScene *scene, uint32_t load);
-// Menu/event/ownership pause: forget observations and rates but keep each actor's sequence and
-// serials, so followers (which still hold the last sample) accept the next packet on resume.
+// Menu/event pause: forget observations and rates but keep each actor's sequence and serials, so
+// followers (which still hold the last sample) accept the next packet on resume. The engine does
+// not call this while another player owns the area; observe() handles that gap by itself
+// (SST_ANIM_OBSERVE_GAP_MS): serials and change detection continue, only the speed is re-measured.
 void sst_anim_sender_pause(SstAnimSender *s);
 // Feed one native observation. Returns true and fills *out when a packet should be sent now.
 bool sst_anim_sender_observe(SstAnimSender *s, uint64_t key, uint32_t instance, uint16_t profile,
@@ -129,7 +132,9 @@ typedef struct {
     float frame, blend, speed;
 } SstAnimCommand;
 // Decide what to do with one native enemy this tick. Records applied clips/states in the track
-// so a native that refuses or overrides a change is not forced again every tick.
+// so a native that refuses or overrides a change is not forced again every tick. NONE unless the
+// sample came from the elected owner (or the previous one within SST_ANIM_HANDOFF_MS). A one-shot
+// the owner has finished never moves the follower's frame (KEEP): it would skip a local run.
 SstAnimCommand sst_anim_steer(SstAnimState *s, uint64_t key, uint32_t instance,
                               const SstAnimNative *native, uint64_t now);
 
