@@ -1,8 +1,8 @@
-From 28c5310e588f2edede1f17920e82c32e72620e6a Mon Sep 17 00:00:00 2001
+From f4cb352342c9b306677dca3a189fe28917f55ba1 Mon Sep 17 00:00:00 2001
 From: SST continuation <sst-continuation@localhost>
 Date: Sat, 12 Dec 2026 01:55:29 -0500
-Subject: [PATCH] World bridge: hold teammate story flags during a temporary
- inventory; test-only SST_STORY_TRIAL
+Subject: [PATCH 115/115] World bridge: hold teammate story flags during a
+ temporary inventory; test-only SST_STORY_TRIAL
 
 A story flag from a teammate could be written while the local player's items are taken
 away (Bokoblin Base) and end that sequence early. Story application now waits for the
@@ -18,10 +18,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 19 insertions(+)
 
 diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
-index 15aa4d3..da19913 100644
+index be92238..f064ccd 100644
 --- a/runtime/hle/sst_world.c
 +++ b/runtime/hle/sst_world.c
-@@ -256,8 +256,20 @@ static bool tool_owned(Flags f, uint16_t item) {
+@@ -264,8 +264,20 @@ static bool tool_owned(Flags f, uint16_t item) {
      uint64_t a; uint16_t mask;
      return location(&f, item, &a, &mask) && (r16(a) & mask);
  }
@@ -42,10 +42,10 @@ index 15aa4d3..da19913 100644
      for (unsigned id = 0; id < f.count; id++) {
          if (!sst_world_flag_allowed(k, id)) continue;
          if (k == SST_WORLD_ITEM && sst_world_song(id)) continue; // checked permanent-song path
-@@ -2745,6 +2757,13 @@ void sst_world_game_tick(Cpu *c) {
-         notify("World sync requires the supported SSHD 1.0.0 executable", false); goto done;
-     }
-     bool progress, enemy; sst_world_options(&progress, &enemy);
+@@ -2841,6 +2853,13 @@ void sst_world_game_tick(Cpu *c) {
+     // sent, applied, queued offline or backed up, and lifting it requests the team state again.
+     bool bind_paused = save_bind_tick(now, file_hold);
+     if (bind_paused) progress = false;
 +    // Test-only: extra shared story IDs for a live check (docs/world-sync.md, Gate of Time).
 +    static bool story_trial_read;
 +    if (!story_trial_read) {

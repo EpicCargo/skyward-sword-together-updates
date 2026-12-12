@@ -1,8 +1,8 @@
-From 4b3ffe6ff66a8fb42e14f8f3f3597f9b8f35ce84 Mon Sep 17 00:00:00 2001
+From 69d56ab498eb7f5900d6b3a298231f7d393f6ba4 Mon Sep 17 00:00:00 2001
 From: SST continuation <sst-continuation@localhost>
 Date: Sat, 12 Dec 2026 01:51:53 -0500
-Subject: [PATCH] World bridge: opt-in save binding pauses progress sharing in
- a different save file
+Subject: [PATCH 110/115] World bridge: opt-in save binding pauses progress
+ sharing in a different save file
 
 Off unless SST_SAVE_BIND=1 or the Multiplayer tab option is on. The session
 binds to the save file in play at join (its position inside wiiking2.sav,

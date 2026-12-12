@@ -1120,7 +1120,7 @@ backs up/applies a host save or grants rewards. Normal background story sharing
 still follows the user's multiplayer settings. Peer departure/rejoin, changed
 areas/connections, invalid/dead/stale poses and timeouts cancel the request.
 
-Unsafe teleports refuse with a notice instead of loading (engine patch 0117):
+Unsafe teleports refuse with a notice instead of loading (engine patch 0114):
 - Boss rooms are per player. A teammate in a catalogue boss room is never
   loaded toward. A teammate in a miniboss fight (published boss bit) is refused.
 - A teammate in a cutscene, menu, flight or other busy action is waited for

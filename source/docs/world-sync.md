@@ -214,7 +214,7 @@ gear by receipt, Triforces. The 120 and 22 gates hold. Open risks, most serious 
 1. **Gate of Time (c). Still open; see "Gate of Time: what is known" below.** No reviewed ID
    covers raising or opening the gate, and 136 is excluded. 349, 350, 798 and 484 are shared.
    Every player must walk through the gate to reach the ending.
-2. **Bokoblin Base (b). Gated in engine 0118, needs one live check.** A teammate's story flags
+2. **Bokoblin Base (b). Gated in engine 0115, needs one live check.** A teammate's story flags
    are now held while the local inventory is temporary (`sst_world_apply_held`), the same test
    that already holds sword, song and reward delivery. They stay pending and are written when
    the inventory is normal again. The player's own flags are still sent. Scene switches and

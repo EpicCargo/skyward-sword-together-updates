@@ -1,21 +1,21 @@
-From 1c4ccb08badb075d023362605087436420d55c2a Mon Sep 17 00:00:00 2001
+From e7287aafbb99cc0cf77705a8471eba6ed2f92946 Mon Sep 17 00:00:00 2001
 From: SST continuation <sst-continuation@localhost>
 Date: Sat, 12 Dec 2026 01:46:32 -0500
-Subject: [PATCH] Co-op notices: wait during cutscenes, dialogue, pause and
- death; problem colours
+Subject: [PATCH 113/115] Co-op notices: wait during cutscenes, dialogue, pause
+ and death; problem colours
 
 Set SstNoticeSample.held from the same gate the name tags use (pose flag bit 6 outside Silent Realm trials, or no health), so notices are deferred instead of drawn over native scenes. Join failures use the red accent and blocked UDP the amber one.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- runtime/ui/multiplayer_tab.mm | 9 ++++++++-
- 1 file changed, 8 insertions(+), 1 deletion(-)
+ runtime/ui/multiplayer_tab.mm | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
 
 diff --git a/runtime/ui/multiplayer_tab.mm b/runtime/ui/multiplayer_tab.mm
-index 3289a7e..4b065dc 100644
+index 80aa612..858f29c 100644
 --- a/runtime/ui/multiplayer_tab.mm
 +++ b/runtime/ui/multiplayer_tab.mm
-@@ -286,6 +286,11 @@ bool sst_notice_frame(bool menu_closed) {
+@@ -314,6 +314,11 @@ bool sst_notice_frame(bool menu_closed) {
      SstLocal local = g_start_screen ? SstLocal{} : sst_game_local();
      in.in_game = local.valid && local.pose.max_health;  // roster news off-game is dropped, not deferred
      in.drawable = enabled && menu_closed && in.in_game;
@@ -27,17 +27,20 @@ index 3289a7e..4b065dc 100644
      uint64_t now = sst_now_ms();
      sst_notice_observe(&g_notice, &in, now);
      SstNotice shown[SST_NOTICE_MAX];
-@@ -311,7 +316,9 @@ void sst_notice_draw(ImVec2 display, float scale) {
+@@ -339,8 +344,11 @@ void sst_notice_draw(ImVec2 display, float scale) {
          float x = (display.x - w) * 0.5f;
          ImU32 accent;
          switch (v[i].kind) {
 -        case SST_NOTICE_LINK_LOST: accent = IM_COL32(242, 102, 89, (int)(255 * a)); break;
+-        case SST_NOTICE_RECONNECTING: case SST_NOTICE_SAVE_PAUSED: accent = IM_COL32(237, 194, 84, (int)(255 * a)); break;
 +        case SST_NOTICE_LINK_LOST:
 +        case SST_NOTICE_JOIN_FAILED: accent = IM_COL32(242, 102, 89, (int)(255 * a)); break;
 +        case SST_NOTICE_UDP_BLOCKED:
-         case SST_NOTICE_RECONNECTING: accent = IM_COL32(237, 194, 84, (int)(255 * a)); break;
++        case SST_NOTICE_SAVE_PAUSED:
++        case SST_NOTICE_RECONNECTING: accent = IM_COL32(237, 194, 84, (int)(255 * a)); break;
          case SST_NOTICE_RECONNECTED: accent = IM_COL32(115, 217, 115, (int)(255 * a)); break;
          default: accent = IM_COL32(200, 200, 200, (int)(255 * a)); break;
+         }
 -- 
 2.43.0
 

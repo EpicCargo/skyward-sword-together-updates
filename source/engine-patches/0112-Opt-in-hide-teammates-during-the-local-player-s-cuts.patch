@@ -1,7 +1,8 @@
-From aabe656dd26a174a52a247c38fa1f746498abea1 Mon Sep 17 00:00:00 2001
+From 47ff80f843d3255fda060be2f4ab8d9699b1450c Mon Sep 17 00:00:00 2001
 From: SST continuation <sst-continuation@localhost>
 Date: Sat, 12 Dec 2026 01:42:30 -0500
-Subject: [PATCH] Opt-in: hide teammates during the local player's cutscenes
+Subject: [PATCH 112/115] Opt-in: hide teammates during the local player's
+ cutscenes
 
 Reports event && !trial && opt-in to sst_remote_set_event_hide each world tick
 and false on offline/loading ticks. Multiplayer tab checkbox (default off).
@@ -14,7 +15,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 27 insertions(+)
 
 diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
-index 15aa4d3..5a179a3 100644
+index d79bdd6..be92238 100644
 --- a/runtime/hle/sst_world.c
 +++ b/runtime/hle/sst_world.c
 @@ -6,6 +6,7 @@
@@ -24,8 +25,8 @@ index 15aa4d3..5a179a3 100644
 +#include "../sst/sst_remote.h"
  #include <ctype.h>
  #include <math.h>
- #include <string.h>
-@@ -2100,6 +2101,25 @@ static bool event_active(void) {
+ #include <stdlib.h>
+@@ -2107,6 +2108,25 @@ static bool event_active(void) {
      uint64_t e = r64(0x700182ded8ull);
      return !ptr(e, 0x24c) || r32(e + 0x248) != 0;
  }
@@ -51,7 +52,7 @@ index 15aa4d3..5a179a3 100644
  static bool valid_stage(const char *s) {
      size_t n = strnlen(s, SST_STR);
      if (n < 2 || n > 7 || (s[0] != 'F' && s[0] != 'D')) return false;
-@@ -2751,6 +2771,7 @@ void sst_world_game_tick(Cpu *c) {
+@@ -2827,6 +2847,7 @@ void sst_world_game_tick(Cpu *c) {
          sst_world_rewards_set((SstRewardStatus){.pause = SST_REWARDS_OFFLINE});
          recovery = 0; memset(&enemy_inbox, 0, sizeof enemy_inbox);
          recovery_load_action = SST_RECOVER_NONE;
@@ -59,7 +60,7 @@ index 15aa4d3..5a179a3 100644
          offline_scenes(now, progress, file_hold); // keeps scene_primed only while observing
          motion_clear(); sst_net_poll_motion(NULL, NULL); goto done;
      }
-@@ -2761,11 +2782,15 @@ void sst_world_game_tick(Cpu *c) {
+@@ -2837,11 +2858,15 @@ void sst_world_game_tick(Cpu *c) {
          prop_tick((SstLocal){0}, 0, false, false);
          pickup_tick(c,(SstLocal){0},0,false);
          sst_world_rewards_set((SstRewardStatus){.pause = SST_REWARDS_LOADING});
@@ -76,10 +77,10 @@ index 15aa4d3..5a179a3 100644
      bool raw_boss = false;
      if (trial) {
 diff --git a/runtime/ui/multiplayer_tab.mm b/runtime/ui/multiplayer_tab.mm
-index 3289a7e..aee284a 100644
+index 40ec226..80aa612 100644
 --- a/runtime/ui/multiplayer_tab.mm
 +++ b/runtime/ui/multiplayer_tab.mm
-@@ -134,6 +134,8 @@ void tab_multiplayer(float scale) {
+@@ -139,6 +139,8 @@ void tab_multiplayer(float scale) {
      }
      if (ImGui::Checkbox("Show player names", &g_sst.show_names)) settings_save();
      if (ImGui::Checkbox("Show remote characters", &g_sst.show_avatars)) settings_save();

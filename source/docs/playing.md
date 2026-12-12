@@ -113,7 +113,7 @@ fully disconnects leaves the list and a notice says so. The host's own player li
 area names.
 
 <!-- Sources: client/src/sst_teammate.c (status rules, 3 s silence, 100 units/m),
-client/src/sst_destinations.c sst_destination_area_name (room-zone names), engine-patches/0113
+client/src/sst_destinations.c sst_destination_area_name (room-zone names), engine-patches/0111
 (Players table Area/Status columns, host list), docs/protocol.md equip_flags bits 6/7 and
 area-scoped pose streaming. -->
 
@@ -219,7 +219,7 @@ yet been seen in a live session.
 "Co-op reconnect stopped%s%s.", "Co-op join failed: %s. %sRetrying...", "Co-op join %s: %s." with
 "rejected"/"failed", "Co-op connected.", the UDP text; intentional
 Disconnect is silent); client/src/sst_notice.h (SST_NOTICE_SHOW_MS 4000, LINK_GRACE_MS 1000, FLAP_QUIET_MS 30000,
-LEAVE_SETTLE_MS 1500, REJOIN_MS 10000; roster notices only in game; `held` set by engine patch 0115);
+LEAVE_SETTLE_MS 1500, REJOIN_MS 10000; roster notices only in game; `held` set by engine patch 0113);
 engine/runtime/ui/multiplayer_tab.mm:98 ("Show connection notices"; added by
 engine-patches/0091-In-game-co-op-notices-link-lost-reconnecting-restore.patch);
 docs/hosting.md failure table (Room/Team and protocol mismatch are final); COOP-REMAINING.md priority 6
@@ -245,7 +245,7 @@ Not yet tried in a live session.
 
 <!-- Sources: client/src/sst_remote.h (sst_remote_set_event_hide, SST_REMOTE_EVENT_HIDE_MS 500, filter
 in sst_remote_network_sample); client/src/sst_game.c (sst_game_hide_peers_in_events,
-sst_hide_peers_in_events setting); engine-patches/0114 (engine/runtime/hle/sst_world.c reports
+sst_hide_peers_in_events setting); engine-patches/0112 (engine/runtime/hle/sst_world.c reports
 event && !trial each tick (fail-open read) and false on offline/loading ticks; SST_TRACE "[sst-event]" words; carried pot of an undrawn carrier parks at its rest pose in
 engine/runtime/hle/sst_prop_bridge.h prop_display_pose caller for a
 future cutscene/dialogue split; engine/runtime/ui/multiplayer_tab.mm checkbox);

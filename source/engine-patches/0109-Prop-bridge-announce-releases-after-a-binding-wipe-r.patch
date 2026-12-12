@@ -1,8 +1,8 @@
-From b985b1a77088174f646c42b5a459d44f72bb310d Mon Sep 17 00:00:00 2001
+From f17d1d10e392ac1ab658065e70c687332e7125aa Mon Sep 17 00:00:00 2001
 From: SST continuation <sst-continuation@localhost>
 Date: Sat, 12 Dec 2026 01:52:52 -0500
-Subject: [PATCH] Prop bridge: announce releases after a binding wipe; re-rest
- an orphaned throw
+Subject: [PATCH 109/115] Prop bridge: announce releases after a binding wipe;
+ re-rest an orphaned throw
 
 A boss/trial latch or a failed discovery wipes the bindings' local_held while the ledger, the host and every peer still have this client as the holder, so a release inside that window was never announced. After a complete discovery the ledger now hands each held key back to its live actor (CARRY continues, or THROW/PLACE goes out); a held key with no actor left gets one DROP; a key a teammate owns by then just ends. A same-area reload seen by the game thread first sends its DROPs there.
 
