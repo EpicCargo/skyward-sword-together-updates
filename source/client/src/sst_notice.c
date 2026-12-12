@@ -2,6 +2,7 @@
 #include "sst_notice.h"
 #include "sst_udp.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -31,23 +32,58 @@ static void drop_at(SstNoticeState *s, int i) {
     s->count--;
 }
 
-// Newest wins: one link notice at a time, one catch-up notice, one notice per peer.
+bool sst_notice_is_problem(SstNoticeKind k) {
+    return k == SST_NOTICE_LINK_LOST || k == SST_NOTICE_RECONNECTING || k == SST_NOTICE_JOIN_FAILED ||
+        k == SST_NOTICE_UDP_BLOCKED;
+}
+
+// Control bytes (a newline in a name or a host's reason) would break the one-box toast layout.
+static void plain(char *t) {
+    for (; *t; t++) if ((unsigned char)*t < 0x20 || *t == 0x7f) *t = ' ';
+}
+
+// Newest wins: one link notice at a time, one catch-up notice, one notice per peer. When the queue
+// is full the oldest notice of the same or lower priority makes room; if every queued notice is a
+// problem and the new one is only news, the news is dropped (NULL).
 static SstNotice *push(SstNoticeState *s, SstNoticeKind kind, uint16_t peer, uint64_t now) {
     for (int i = s->count - 1; i >= 0; i--) {
         SstNoticeKind k = s->notices[i].kind;
         if (category(k) == category(kind) && (category(kind) || s->notices[i].peer == peer)) drop_at(s, i);
     }
-    if (s->count == SST_NOTICE_MAX) drop_at(s, 0);
+    if (s->count == SST_NOTICE_MAX) {
+        int victim = -1; // the oldest news, else (for a new problem) the oldest problem
+        for (int i = 0; i < s->count && victim < 0; i++) if (!sst_notice_is_problem(s->notices[i].kind)) victim = i;
+        if (victim < 0 && sst_notice_is_problem(kind)) victim = 0;
+        if (victim < 0) return NULL;
+        drop_at(s, victim);
+    }
     SstNotice *n = &s->notices[s->count++];
     memset(n, 0, sizeof *n);
     n->kind = kind; n->peer = peer; n->born_ms = now;
     return n;
 }
 
-// The network reason without a trailing period, so it can be embedded in a sentence.
-static void reason(const char *why, char *out, size_t cap) {
-    snprintf(out, cap, "%.150s", why);
-    size_t len = strlen(out);
+// push + text. The text is cut on a UTF-8 boundary and kept to one line.
+static SstNotice *say(SstNoticeState *s, SstNoticeKind kind, uint16_t peer, uint64_t now, const char *fmt, ...) {
+    SstNotice *n = push(s, kind, peer, now);
+    if (!n) return NULL;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(n->text, sizeof n->text, fmt, ap);
+    va_end(ap);
+    n->text[sst_utf8_prefix(n->text, sizeof n->text - 1)] = 0;
+    plain(n->text);
+    return n;
+}
+
+// The network reason without a trailing period, so it can be embedded in a sentence. At most max
+// bytes, never splitting a UTF-8 character (OS error texts can be localized).
+static void reason(const char *why, char *out, size_t cap, size_t max) {
+    if (max > cap - 1) max = cap - 1;
+    size_t len = sst_utf8_prefix(why, max);
+    memcpy(out, why, len);
+    out[len] = 0;
+    plain(out);
     while (len && (out[len - 1] == '.' || out[len - 1] == ' ')) out[--len] = 0;
 }
 
@@ -68,6 +104,7 @@ static void baseline(SstNoticeState *s, const SstNoticeSample *in) {
     for (int i = 0; i < n; i++) {
         s->peers[i] = in->peers[i];
         s->peers[i].name[sst_utf8_prefix(s->peers[i].name, SST_STR - 1)] = 0;
+        plain(s->peers[i].name);
     }
 }
 
@@ -103,7 +140,7 @@ static void follow_catchup(SstNoticeState *s, const SstNoticeSample *in, uint64_
         s->catchup_last_ms = now;
         if (!s->catchup_announced && s->catchup_wait_ms >= SST_NOTICE_CATCHUP_SLOW_MS) {
             s->catchup_announced = true;
-            snprintf(push(s, SST_NOTICE_CATCHING_UP, 0, now)->text, SST_NOTICE_TEXT, "Catching up with your team...");
+            say(s, SST_NOTICE_CATCHING_UP, 0, now, "Catching up with your team...");
         }
         return;
     }
@@ -111,7 +148,7 @@ static void follow_catchup(SstNoticeState *s, const SstNoticeSample *in, uint64_
     drop_kind(s, SST_NOTICE_CATCHING_UP);
     // Completed after an announcement, and still in gameplay: report what arrived.
     if (c->complete && s->catchup_announced && in->in_game)
-        snprintf(push(s, SST_NOTICE_CAUGHT_UP, 0, now)->text, SST_NOTICE_TEXT, "Caught up (%u story flag%s, %u chest%s).",
+        say(s, SST_NOTICE_CAUGHT_UP, 0, now, "Caught up (%u story flag%s, %u chest%s).",
                  c->story_flags, c->story_flags == 1 ? "" : "s", c->chests, c->chests == 1 ? "" : "s");
 }
 
@@ -129,8 +166,26 @@ static void diff_roster(SstNoticeState *s, const SstNoticeSample *in, uint64_t n
         // sample between them must not announce the existing players as new arrivals.
         if (now < s->roster_settle_ms) continue;
         SstNoticePeer named = *p; named.name[sst_utf8_prefix(named.name, SST_STR - 1)] = 0;
-        snprintf(push(s, SST_NOTICE_PEER_JOINED, p->id, now)->text, SST_NOTICE_TEXT, "%s joined the session.",
-                 peer_name(&named));
+        plain(named.name);
+        // Back soon after a "left": one notice for the round trip. If the "left" was never seen
+        // (menu open, cutscene), the round trip is not news at all.
+        bool back = false;
+        for (int j = 0; j < SST_MAX_PLAYERS; j++)
+            if (s->left[j].id == p->id) {
+                back = now - s->left[j].at_ms < SST_NOTICE_REJOIN_MS;
+                s->left[j].id = 0;
+            }
+        if (back) {
+            bool unseen = false;
+            for (int k = s->count - 1; k >= 0; k--)
+                if (s->notices[k].kind == SST_NOTICE_PEER_LEFT && s->notices[k].peer == p->id) {
+                    unseen = !s->notices[k].shown_ms;
+                    drop_at(s, k);
+                }
+            if (!unseen) say(s, SST_NOTICE_PEER_JOINED, p->id, now, "%s is back.", peer_name(&named));
+            continue;
+        }
+        say(s, SST_NOTICE_PEER_JOINED, p->id, now, "%s joined the session.", peer_name(&named));
     }
     for (int i = 0; i < s->peer_count; i++) {
         if (find(in->peers, n, s->peers[i].id)) continue;
@@ -144,8 +199,14 @@ static void diff_roster(SstNoticeState *s, const SstNoticeSample *in, uint64_t n
         if (!s->leaving[j].used || now - s->leaving[j].at_ms < SST_NOTICE_LEAVE_SETTLE_MS) continue;
         s->leaving[j].used = false;
         if (!s->in_game) continue;
-        snprintf(push(s, SST_NOTICE_PEER_LEFT, s->leaving[j].peer.id, now)->text, SST_NOTICE_TEXT,
-                 "%s left the session.", peer_name(&s->leaving[j].peer));
+        uint16_t id = s->leaving[j].peer.id;
+        if (!say(s, SST_NOTICE_PEER_LEFT, id, now, "%s left the session.", peer_name(&s->leaving[j].peer))) continue;
+        int slot = 0; // remember it for "is back": a free slot, else the oldest
+        for (int k = 0; k < SST_MAX_PLAYERS; k++) {
+            if (s->left[k].id == id || !s->left[k].id) { slot = k; break; }
+            if (s->left[k].at_ms < s->left[slot].at_ms) slot = k;
+        }
+        s->left[slot].id = id; s->left[slot].at_ms = now;
     }
 }
 
@@ -156,14 +217,17 @@ void sst_notice_observe(SstNoticeState *s, const SstNoticeSample *in, uint64_t n
         if (n->kind == SST_NOTICE_CATCHING_UP && s->catchup_moving && n->shown_ms &&
             now - n->shown_ms > SST_NOTICE_SHOW_MS / 2)
             s->notices[i].shown_ms = now - SST_NOTICE_SHOW_MS / 2;
-        if (n->shown_ms ? now - n->shown_ms >= SST_NOTICE_SHOW_MS : now - n->born_ms >= SST_NOTICE_UNSHOWN_MS) {
+        // A link that is still down in gameplay is not stale: a long cutscene must not swallow it.
+        bool ongoing = (n->kind == SST_NOTICE_LINK_LOST || n->kind == SST_NOTICE_RECONNECTING) && in->in_game &&
+            in->status != SST_ONLINE && s->lost;
+        if (n->shown_ms ? now - n->shown_ms >= SST_NOTICE_SHOW_MS : !ongoing && now - n->born_ms >= SST_NOTICE_UNSHOWN_MS) {
             // Ongoing problems are not stale like roster news: re-announce once gameplay can show them.
             if (!n->shown_ms && n->kind == SST_NOTICE_JOIN_FAILED) s->join_failure = SST_FAIL_NONE;
             if (!n->shown_ms && n->kind == SST_NOTICE_UDP_BLOCKED) s->udp_noticed = false;
             drop_at(s, i);
         }
     }
-    s->drawable = in->drawable;
+    s->drawable = in->drawable && !in->held;
     s->in_game = in->in_game;
     if (!s->started) {
         // Whatever is already true at startup is not news. An online sample with a torn roster
@@ -176,14 +240,23 @@ void sst_notice_observe(SstNoticeState *s, const SstNoticeSample *in, uint64_t n
         if (in->roster_valid) {
             if (s->status != SST_ONLINE || in->generation != s->generation) {
                 // A handshake completed: its WELCOME roster is the new baseline, not news.
-                if (s->lost) snprintf(push(s, SST_NOTICE_RECONNECTED, 0, now)->text, SST_NOTICE_TEXT,
-                                      "Co-op link restored.");
-                else if (s->join_failure != SST_FAIL_NONE)
-                    snprintf(push(s, SST_NOTICE_RECONNECTED, 0, now)->text, SST_NOTICE_TEXT, "Co-op connected.");
+                if (s->lost && now - s->lost_at_ms < SST_NOTICE_LINK_GRACE_MS) {
+                    // Back within the grace: the loss was never shown. One short notice for the
+                    // blip, and none for further blips soon after (a flapping link is not spam).
+                    for (int i = s->count - 1; i >= 0; i--) if (link_kind(s->notices[i].kind)) drop_at(s, i);
+                    if (!s->blip_ms || now - s->blip_ms >= SST_NOTICE_FLAP_QUIET_MS) {
+                        s->blip_ms = now ? now : 1;
+                        say(s, SST_NOTICE_RECONNECTED, 0, now, "Co-op link dropped briefly and is back.");
+                    }
+                } else if (s->lost) {
+                    say(s, SST_NOTICE_RECONNECTED, 0, now, "Co-op link restored.");
+                } else if (s->join_failure != SST_FAIL_NONE) {
+                    say(s, SST_NOTICE_RECONNECTED, 0, now, "Co-op connected.");
+                }
                 s->lost = false;
                 s->join_failure = SST_FAIL_NONE;
-                s->udp_noticed = false;
                 clear_leaving(s);
+                memset(s->left, 0, sizeof s->left);
                 baseline(s, in);
                 s->roster_settle_ms = now + SST_NOTICE_ROSTER_SETTLE_MS;
                 s->status = SST_ONLINE; s->generation = in->generation;
@@ -195,41 +268,44 @@ void sst_notice_observe(SstNoticeState *s, const SstNoticeSample *in, uint64_t n
         }
         if (in->failure == SST_FAIL_NONE && in->udp_state == SST_UDP_STATE_BLOCKED && !s->udp_noticed) {
             s->udp_noticed = true;
-            snprintf(push(s, SST_NOTICE_UDP_BLOCKED, 0, now)->text, SST_NOTICE_TEXT,
-                     "Co-op movement uses TCP: the host never answered UDP. Host: allow and forward UDP on the game port.");
+            say(s, SST_NOTICE_UDP_BLOCKED, 0, now,
+                "Co-op movement uses TCP: the host never answered UDP. Host: allow and forward UDP on the game port.");
         }
     } else {
-        char why[160];
-        reason(in->why, why, sizeof why);
+        char why[160], short_why[160];
+        reason(in->why, why, sizeof why, 150);
+        reason(in->why, short_why, sizeof short_why, 110);
         clear_leaving(s);
         // Stopped, or a fresh sst_net_start (it clears the failure): the next problem is news again.
+        // A new session (Disconnect, or a Join after a final failure) may reach another host: say
+        // UDP is blocked again. Auto-reconnect retries keep the flag, so a flapping link is quiet.
+        if (in->status == SST_OFFLINE || in->status == SST_FAILED) s->udp_noticed = false;
         if (in->status == SST_OFFLINE || in->failure == SST_FAIL_NONE) s->join_failure = SST_FAIL_NONE;
         else if (s->status != SST_ONLINE && !s->lost && why[0] && in->failure != SST_FAIL_NONE &&
                  in->failure != s->join_failure) {
             // A join that has never reached ONLINE: once per failure class, not on every backoff retry.
             s->join_failure = in->failure;
-            SstNotice *n = push(s, SST_NOTICE_JOIN_FAILED, 0, now);
             if (in->status == SST_CONNECTING)
-                snprintf(n->text, SST_NOTICE_TEXT, "Co-op join failed: %.110s. %sRetrying...", why, join_hint(in->failure));
+                say(s, SST_NOTICE_JOIN_FAILED, 0, now, "Co-op join failed: %s. %sRetrying...", short_why,
+                    join_hint(in->failure));
             else
-                snprintf(n->text, SST_NOTICE_TEXT, "Co-op join %s: %.150s.",
-                         in->failure == SST_FAIL_REJECTED ? "rejected" : "failed", why);
+                say(s, SST_NOTICE_JOIN_FAILED, 0, now, "Co-op join %s: %s.",
+                    in->failure == SST_FAIL_REJECTED ? "rejected" : "failed", why);
         }
         if (s->status == SST_ONLINE && why[0]) {
             s->lost = true;
-            if (in->status == SST_CONNECTING)
-                snprintf(push(s, SST_NOTICE_RECONNECTING, 0, now)->text, SST_NOTICE_TEXT,
-                         "Co-op link lost: %s. Reconnecting...", why);
-            else
-                snprintf(push(s, SST_NOTICE_LINK_LOST, 0, now)->text, SST_NOTICE_TEXT, "Co-op link lost: %s.", why);
+            s->lost_at_ms = now;
+            SstNotice *n = in->status == SST_CONNECTING
+                ? say(s, SST_NOTICE_RECONNECTING, 0, now, "Co-op link lost: %s. Reconnecting...", why)
+                : say(s, SST_NOTICE_LINK_LOST, 0, now, "Co-op link lost: %s.", why);
+            if (n) n->hold_until_ms = now + SST_NOTICE_LINK_GRACE_MS; // a quick restore replaces it unseen
         } else if (s->lost && s->status == SST_CONNECTING && in->status != SST_CONNECTING) {
             // sst_net's retry loop only ever leaves CONNECTING for ONLINE or for FAILED (a final
             // rejection). OFFLINE from CONNECTING means sst_net_stop ran (Disconnect, a new Join,
             // the session lease ending): it keeps the last retry's error text, so the reason is
             // stale and must not be shown as why retrying stopped.
             if (in->status == SST_FAILED)
-                snprintf(push(s, SST_NOTICE_LINK_LOST, 0, now)->text, SST_NOTICE_TEXT, "Co-op reconnect stopped%s%s.",
-                         why[0] ? ": " : "", why);
+                say(s, SST_NOTICE_LINK_LOST, 0, now, "Co-op reconnect stopped%s%s.", why[0] ? ": " : "", why);
             else
                 for (int i = s->count - 1; i >= 0; i--) if (link_kind(s->notices[i].kind)) drop_at(s, i);
             s->lost = false;
@@ -241,16 +317,19 @@ void sst_notice_observe(SstNoticeState *s, const SstNoticeSample *in, uint64_t n
     }
     if (s->started) follow_catchup(s, in, now);
     if (s->drawable)
-        for (int i = 0; i < s->count; i++) if (!s->notices[i].shown_ms) s->notices[i].shown_ms = now ? now : 1;
+        for (int i = 0; i < s->count; i++)
+            if (!s->notices[i].shown_ms && now >= s->notices[i].hold_until_ms) s->notices[i].shown_ms = now ? now : 1;
 }
 
 int sst_notice_visible(const SstNoticeState *s, uint64_t now, SstNotice *out, int max) {
     if (!s->drawable) return 0;
     int n = 0;
-    for (int i = 0; i < s->count && n < max; i++) {
-        const SstNotice *v = &s->notices[i];
-        if (v->shown_ms && now - v->shown_ms < SST_NOTICE_SHOW_MS) out[n++] = *v;
-    }
+    for (int pass = 0; pass < 2; pass++) // problems first, so news never sits on top of an error
+        for (int i = 0; i < s->count && n < max; i++) {
+            const SstNotice *v = &s->notices[i];
+            if (sst_notice_is_problem(v->kind) != !pass) continue;
+            if (v->shown_ms && now - v->shown_ms < SST_NOTICE_SHOW_MS) out[n++] = *v;
+        }
     return n;
 }
 
