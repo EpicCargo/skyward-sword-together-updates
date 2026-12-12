@@ -155,7 +155,7 @@ Needs a live check (do not change without one): Sky Keep Triforce 17/728/729/730
 Zelda/Demise follow-ups 349/798 (b), Sealed Grounds statue 484 (b; may be the ending statue drop,
 not the first descent), water basin 677 and escorts 743/744/706 (b), Lanayru SotH ordering 465
 (b), Life Tree 750/794 versus the personal Lightning Round 511 (a), Thunderhead 194 versus scene
-flag 2x20 (c), Pumm chain starts 290/291/293/367 (b), Beedle cage 476 and Scrapper pickups
+flag 2x20 (c), Pumm chain starts 290/291/367 (b; 293 is local), Beedle cage 476 and Scrapper pickups
 372/397/673/687 (a), Orielle bird 1082 (a), item-seller stock 127/809 (a), Owlan's wooden shield
 289 (a), and the Lanayru light pillar, which has no reviewed ID while Faron 46 and Eldin 47 are
 shared (c).
@@ -176,9 +176,9 @@ simulates "this flag was shared" without changing the policy. Use copies of save
 
 | ID | What it gates (from names and code) | Recommendation | Live check |
 | --- | --- | --- | --- |
-| 292 (+368) | Pumm's first job, hot soup delivered. No reward is known for this step. 291 and 293 are shared, so a teammate already ends up with "job 2 taken" (293) but "job 1 not done". | Share 292 and 368 together if the check passes. Otherwise make 293 local too, so each player runs the whole chain. | Host delivers the soup; note the host's rupees and pouch before and after. If nothing is paid: on the joiner run `storyflag 292 1` and `storyflag 368 1`, talk to Pumm. Pass: he offers or continues the pumpkin job, nothing repeats. Repeat once while the joiner carries hot soup. |
+| 292 (+368) | Pumm's first job, hot soup delivered. No reward is known for this step. 291 is shared. 293 (job 2 taken) is local since 2026-12-12, so each player runs the chain in order. | Share 292, 293 and 368 together if the check passes. Otherwise leave all three local. | Host delivers the soup; note the host's rupees and pouch before and after. If nothing is paid: on the joiner run `storyflag 292 1` and `storyflag 368 1`, talk to Pumm. Pass: he offers or continues the pumpkin job, nothing repeats. Repeat once while the joiner carries hot soup. |
 | 294 | Pumm's second job, pumpkins carried for Kina. No item reward is known. | Same as 292: share only if the host is paid nothing. | Host finishes the carry; note rupees and pouch. Joiner: `storyflag 294 1`, talk to Pumm and Kina. Pass: the harp job is offered and the barn is in a sane state. |
-| 296 (+688) | Pumm's last job, the harp performance. Vanilla pays a Piece of Heart, and there is no reward transaction for it. | Keep local for good, like 511. Sharing needs a heart-piece transaction first. | Host finishes the performance. Pass: no `applied kind=0 id=296` on the joiner, and the joiner (who has 291/293 but not 292/294) can still walk the chain and earn their own heart piece. If the joiner's chain is stuck, 293 must become local. |
+| 296 (+688) | Pumm's last job, the harp performance. Vanilla pays a Piece of Heart, and there is no reward transaction for it. | Keep local for good, like 511. Sharing needs a heart-piece transaction first. | Host finishes the performance. Pass: no `applied kind=0 id=296` on the joiner, and the joiner (who has 291 but not 292/293/294) can still walk the chain and earn their own heart piece. |
 | 399 | The one free dive Dodoh gives after his party wheel comes back. A per-player allowance worth 20 rupees. Nothing else reads it as far as the names show. | Keep local for good. No live check needed. | None. |
 | 581 | Mallara's 20-rupee step. The 575 pack already pays the receiver 5 crystals and 20 rupees and repairs 361 (`sst_chest_quest_aux`), but it does not set 581. | Do not share it as a plain flag. If the check fails, add 581 as a second repair flag of pack 575. | Host cleans Pipit's house and collects. Joiner receives the pack, then talks to Mallara. Pass: no second 20 rupees and no second cleaning offer. Fail: she pays or asks again. |
 
@@ -188,15 +188,19 @@ Bosses stay personal (5, 7, 11, 13, 15; triggers 136, 288, 775). Required items 
 tiers (items 9-14), Sailcloth 15, Harp 16, tablets 177-179, songs 186-193, tools and traversal
 gear by receipt, Triforces. The 120 and 22 gates hold. Open risks, most serious first:
 
-1. **Gate of Time (c).** No reviewed ID covers raising or opening the Gate of Time (nothing is
-   reviewed in 331-348 except 343), and 136 is excluded. 349, 350, 798 and 484 are shared. Every
-   player must walk through the gate to reach the ending. Check: host save after the True Master
-   Sword, fresh joiner. Pass: the joiner can enter the past through the gate, or can still fight
-   the Imprisoned and open it. If not, find the gate flag with `storyflag` and review it.
-2. **Bokoblin Base (b).** The Eldin song part starts with the player's items taken away. Sword and
-   reward delivery wait for the normal inventory, but story application does not. Check: joiner
-   inside the base while the host receives the Eldin part (19, 170). Pass: the joiner still gets
-   every item back and can leave. If not, the bridge needs a normal-inventory gate for story flags.
+1. **Gate of Time (c). Still open; see "Gate of Time: what is known" below.** No reviewed ID
+   covers raising or opening the gate, and 136 is excluded. 349, 350, 798 and 484 are shared.
+   Every player must walk through the gate to reach the ending.
+2. **Bokoblin Base (b). Gated in engine 0118, needs one live check.** A teammate's story flags
+   are now held while the local inventory is temporary (`sst_world_apply_held`), the same test
+   that already holds sword, song and reward delivery. They stay pending and are written when
+   the inventory is normal again. The player's own flags are still sent. Scene switches and
+   plain item flags are not held. The test (`normal_inventory`: story 166 clear, two memory
+   checks) dates from engine 0001 and nothing in the tree records that it was seen false inside
+   the base. Check: joiner inside the base (F202) with `SST_TRACE=1`, host sets `storyflag 19 1`
+   and `storyflag 170 1`. Pass: the joiner logs `story application held: temporary inventory`,
+   no `applied kind=0 id=19`, gets every item back, leaves, then logs `resumed` and the two
+   applies. If `held` never prints in the base, the inventory test needs a new marker.
 3. **Carried quest items (b).** The "collected" flag is shared, but only the collector holds the
    item: Sacred Water (64 then 65/85), water basin (677 then 187), windmill propeller (324 then
    325/661), Life Tree seedling and fruit (750, 794, then 21/462), Beedle's cage (476). It
@@ -213,7 +217,41 @@ gear by receipt, Triforces. The 120 and 22 gates hold. Open risks, most serious 
 6. **Lanayru pillar (c, minor).** 46 and 47 are shared; the Lanayru pillar has no reviewed ID
    (48 by position, unconfirmed). Each player owns the Amber Tablet (item 179) and can place it,
    so this is a repeat step, not a lock. Check: `storyflag 48 1` on a save without the pillar.
-7. **Pumm chain order (b).** See 292/296 above: 293 is shared while 292 is local.
+7. **Pumm chain order (b). Fixed by policy.** 293 (job 2 taken) is now local, so it can no
+   longer arrive before the player's own 292. Each player walks jobs 1 to 3 in vanilla order.
+   Not checked: a save that already received 293 without 292 from an older build.
+
+### Gate of Time: what is known
+
+Evidence quality: weak. The tree has names only for reviewed IDs, no engine symbols for the gate
+and no event-flow data. No ID was picked, because a wrong one could skip a required cutscene.
+Three ways the gate state can be stored, and what each means for a teammate:
+
+- **A story flag in the unreviewed range (331-348 is the gap between reviewed neighbours).** It
+  is never sent. If 141 (shared) makes Impa's harp scene unavailable while the raise flag is
+  missing, the teammate is locked. This is the only locking case.
+- **A Sealed Temple (F402) scene switch.** Live rises are already shared; F402 is not a boss
+  stage, so the encounter filter does not drop them. A late joiner does not get old switches,
+  but owns the harp and sword and can repeat the step if the scene is still offered.
+- **The story layer alone.** F402 has layers 0-7 and 13-19. If the layer picked from 349/350
+  shows the gate open, nothing is missing.
+
+Live check, one client, debug data on, copies of saves:
+
+1. Load a save from before the gate is raised (after the Harp). Run `storyflag` for 141, 349,
+   350, 798 and 484. Have item 14 (True Master Sword) or accept that step 3 may fail for that.
+2. Dev `warp` to a Sealed Temple entry. Note the log line `game selected story layer N`.
+3. Pass: the gate stands open and can be entered, or it can still be raised and struck.
+4. Fail: no gate and no way to raise it. Load a save from after the gate was opened, note its
+   layer, then go back to the first save and set IDs 331-348 one at a time with `storyflag`,
+   reloading the area after each, until the gate appears. Stop at the first that works.
+5. Confirm with two clients: start both with `SST_STORY_TRIAL=<id>` (and the raise ID too, if
+   two were found: `SST_STORY_TRIAL=340,341`). The host plays the step. Pass: the joiner logs
+   `applied kind=0 id=<id>` and can use the gate. Then add the row to the TSV as `shared`.
+
+`SST_STORY_TRIAL` is the prepared change. It is test-only (needs `LARECOMP_DEBUG_DATA`), off by
+default, takes at most 16 IDs, and refuses reward-reserved and encounter IDs. Every client needs
+the same list. It adds IDs to the shared set for that run only and writes nothing to disk.
 
 ## Previously admitted scene history
 

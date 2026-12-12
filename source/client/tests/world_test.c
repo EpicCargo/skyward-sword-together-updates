@@ -364,6 +364,38 @@ int main(void) {
     assert(!sst_world_receive(&w, SST_WORLD_STORY, 288, 1)); // Bilocyte event trigger
     assert(!sst_world_receive(&w, SST_WORLD_STORY, 775, 1)); // boss refight dialogue
     assert(!sst_world_receive(&w, 255, 65535, 1));
+    // Temporary inventory (Bokoblin Base): a teammate's story flag stays pending, is not lost, and
+    // local flags are still learned. The inventory marker itself (story 166) is never shared.
+    assert(sst_world_apply_held(SST_WORLD_STORY, false) && !sst_world_apply_held(SST_WORLD_STORY, true));
+    assert(!sst_world_apply_held(SST_WORLD_ITEM, false) && !sst_world_apply_held(SST_WORLD_SCENE, false));
+    assert(!sst_world_flag_allowed(SST_WORLD_STORY, 166) && !sst_world_receive(&w, SST_WORLD_STORY, 166, 1));
+    {
+        SstWorld base = {0}; unsigned written = 0;
+        assert(sst_world_receive(&base, SST_WORLD_STORY, 19, 1) && sst_world_receive(&base, SST_WORLD_STORY, 170, 1));
+        for (unsigned tick = 0; tick < 3; tick++) for (unsigned id = 0; id < 1202; id++) {
+            bool normal = tick == 2; // items are back on the third pass
+            if (!sst_world_pending(&base, SST_WORLD_STORY, id) || sst_world_apply_held(SST_WORLD_STORY, normal)) continue;
+            sst_world_applied(&base, SST_WORLD_STORY, id); written++;
+            assert(tick == 2 && (id == 19 || id == 170));
+        }
+        assert(written == 2 && !sst_world_pending(&base, SST_WORLD_STORY, 19));
+        assert(sst_world_learn(&base, SST_WORLD_STORY, 46)); // own progress is still announced while held
+    }
+    // Test-only trial list (SST_STORY_TRIAL): off by default, strict, never admits reserved or encounter IDs.
+    assert(!sst_world_flag_allowed(SST_WORLD_STORY, 340) && !sst_world_flag_allowed(SST_WORLD_STORY, 341));
+    assert(sst_world_story_trial("340,341") == 2);
+    assert(sst_world_flag_allowed(SST_WORLD_STORY, 340) && sst_world_flag_allowed(SST_WORLD_STORY, 341));
+    assert(sst_world_receive(&w, SST_WORLD_STORY, 340, 1) && sst_world_flag_allowed(SST_WORLD_STORY, 46));
+    for (unsigned i = 0; i < 9; i++) {
+        const char *bad = (const char *[]){"136", "340,5", "360", "1202", "340,", ",340", "340;341", "34x", "99999999999"}[i];
+        assert(sst_world_story_trial(bad) == 0);
+        assert(!sst_world_flag_allowed(SST_WORLD_STORY, 340)); // a bad list also drops the previous one
+        assert(!sst_world_flag_allowed(SST_WORLD_STORY, 136) && !sst_world_flag_allowed(SST_WORLD_STORY, 360));
+    }
+    assert(sst_world_story_trial("1,2,3,4,6,8,9,10,12,14,16,17,18,19,20,21") == 16);
+    assert(sst_world_story_trial("1,2,3,4,6,8,9,10,12,14,16,17,18,19,20,21,22") == 0);
+    assert(sst_world_story_trial(NULL) == 0 && sst_world_story_trial("") == 0);
+    assert(!sst_world_pending(&w, SST_WORLD_STORY, 340)); // pending bits of a dropped trial ID are inert
     assert(!sst_world_flag_allowed(SST_WORLD_ITEM, 180)); // Stone needs its trial receipt
     assert(!sst_world_receive(&w,SST_WORLD_ITEM,180,1));
     assert(!sst_world_flag_allowed(SST_WORLD_ITEM, 2)); // rupees
@@ -418,8 +450,8 @@ int main(void) {
     assert(sst_world_flag_allowed(SST_WORLD_STORY, 512)); // Hylian Shield travels by receipt 5378
     // Policy "local" (2026-12-11 later-game audit): per-player allowances, NPC payouts held
     // until a live check, their follow-up states, UI settings and a counter never travel.
-    for (unsigned i = 0; i < 10; i++) {
-        unsigned id = (unsigned[]){292,294,296,368,399,581,688,840,846,1087}[i];
+    for (unsigned i = 0; i < 11; i++) {
+        unsigned id = (unsigned[]){292,293,294,296,368,399,581,688,840,846,1087}[i];
         assert(!sst_world_flag_allowed(SST_WORLD_STORY, id));
         assert(!sst_world_receive(&w, SST_WORLD_STORY, id, 1));
         assert(!sst_world_learn(&w, SST_WORLD_STORY, id)); // never announced either

@@ -10,9 +10,32 @@ bool sst_world_song(unsigned item) { return item>=186 && item<=193; }
 bool sst_world_boolean_definition(uint8_t word, uint8_t sw, unsigned words) {
     return word < words && (sw & 15) == 0; // low nibble is width minus one
 }
+static uint8_t story_trial[(1202 + 7) / 8]; // set once at start-up, before the bridge runs
+static bool story_encounter(unsigned b) {
+    return b == 5 || b == 7 || b == 11 || b == 13 || b == 15 || b == 136 || b == 288 || b == 775;
+}
+unsigned sst_world_story_trial(const char *list) {
+    uint8_t next[sizeof story_trial] = {0}; unsigned count = 0;
+    memset(story_trial, 0, sizeof story_trial);
+    if (!list || !*list) return 0;
+    for (const char *p = list;;) {
+        unsigned id = 0, digits = 0;
+        for (; *p >= '0' && *p <= '9' && digits < 5; p++, digits++) id = id * 10 + (unsigned)(*p - '0');
+        if (!digits || id >= 1202 || count == 16 || sst_chest_quest_reserved(id) ||
+            sst_chest_trial_reserved(id) || story_encounter(id)) return 0;
+        next[id / 8] |= (uint8_t)(1u << (id % 8)); count++;
+        if (!*p) break;
+        if (*p++ != ',') return 0;
+    }
+    memcpy(story_trial, next, sizeof story_trial);
+    return count;
+}
+bool sst_world_apply_held(unsigned k, bool normal_inventory) {
+    return k == SST_WORLD_STORY && !normal_inventory;
+}
 bool sst_world_flag_allowed(unsigned k, unsigned b) {
     if (k == SST_WORLD_STORY) return b < 1202 && !sst_chest_quest_reserved(b) && !sst_chest_trial_reserved(b) &&
-        (story_policy[b / 8] & (1u << (b % 8)));
+        ((story_policy[b / 8] | story_trial[b / 8]) & (1u << (b % 8)));
     if (k == SST_WORLD_ITEM) {
         if (b >= 510) return false;
         if (sst_world_song(b)) return true;

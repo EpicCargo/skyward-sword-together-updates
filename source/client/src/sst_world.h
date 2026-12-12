@@ -9,6 +9,14 @@ extern "C" {
 enum { SST_WORLD_STORY, SST_WORLD_ITEM, SST_WORLD_SCENE, SST_WORLD_DUNGEON,
        SST_WORLD_KINDS, SST_WORLD_BITS = 26 * 128, SST_WORLD_BYTES = SST_WORLD_BITS / 8 };
 bool sst_world_flag_allowed(unsigned kind, unsigned bit);
+// A teammate's story flag is not written while the local inventory is temporary (items taken
+// away, as in the Bokoblin Base): it could end the sequence before the items are returned. The
+// flag stays pending and is applied once the inventory is normal. Local flags are still sent.
+bool sst_world_apply_held(unsigned kind, bool normal_inventory);
+// Test-only: extra story IDs to share for a live check (SST_STORY_TRIAL="340,341", at most 16,
+// the same list on every client). Reward-reserved and encounter IDs are refused. A bad list
+// shares nothing extra. Returns the number of IDs admitted. Call before flags are exchanged.
+unsigned sst_world_story_trial(const char *list);
 bool sst_world_song(unsigned item);
 bool sst_world_boolean_definition(uint8_t word, uint8_t shift_width, unsigned words);
 bool sst_world_boss_profile(uint16_t profile);

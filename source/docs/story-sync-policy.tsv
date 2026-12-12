@@ -147,7 +147,7 @@ id	description	policy	reason
 290	set after breaking chandelier in Lumpy pumkin	shared	
 291	Set after taking first Quest from Pumm (deliver hot pumpkin soup)	shared	
 292	Set after delivering hot pumpkin soup	local	local: Pumm soup delivery completion may own a personal NPC reward; held until a live check
-293	Set after 2nd Quest from Pumm (harvest Pumkins)	shared	
+293	Set after 2nd Quest from Pumm (harvest Pumkins)	local	local: taking job 2 follows the local completion of job 1 (292); shared alone it left a teammate with job 2 taken and job 1 not done
 294	Finish carrying pumpkins for Kina	local	local: Kina pumpkin-carrying completion may own a personal NPC reward; held until a live check
 296	Finished last Quest for Pumm	local	local: last Pumm quest (harp with Kina); vanilla pays a Piece of Heart here and no reward transaction exists (same class as 511), so it stays local; confirm live
 299	Wryna asks Link for help	shared	
