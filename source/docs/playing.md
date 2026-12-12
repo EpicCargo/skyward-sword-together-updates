@@ -189,7 +189,7 @@ To restore a backup, use the launcher:
 
 1. Close the game. The launcher refuses to restore while SST is running.
 2. Open **Restore a save backup** and click **Show backups**. Each backup shows its time, size and save
-   files. The oldest one is marked **pre-co-op baseline**.
+   files. The one the game never prunes (normally the oldest) is marked **pre-co-op baseline**.
 3. Click **Restore** on the backup you want. The launcher lists every save file it will replace or
    add, then asks you to confirm.
 4. The launcher first copies your current `save/save_0/` into a new backup in the same folder, so

@@ -1221,7 +1221,14 @@ class Launcher:
                         except (OSError,UpdateError) as exc:item.update(usable=False,problem=str(exc),files=[],size=0)
                     found.append(item)
         found.sort(key=lambda x:x['name'])
-        if found:found[0]['baseline']=True  # the game's prune never removes the oldest backup
+        if found:
+            # The game never prunes the backup named in .baseline (sst_backup.c); without a usable record, the oldest.
+            mark=''
+            with contextlib.suppress(OSError,ValueError):
+                record=root/'.baseline'
+                if record.is_file() and not _is_link(record):
+                    with open(record,'rb') as f:mark=f.read(32).decode('ascii').strip()
+            next((b for b in found if b['name']==mark),found[0])['baseline']=True
         return {'save_folder':str(save),'backup_folder':str(root),'backups':found}
 
     def _backup(self, root, name):

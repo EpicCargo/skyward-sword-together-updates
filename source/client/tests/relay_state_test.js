@@ -469,7 +469,9 @@ async function evictedRetry() {
   for (const o of others) send(o, FLAG, flag(0, 100, 1));
   await syncAll(...others);
   await Promise.all(others.map(quit));
-  await wait(50); // 65 idle teams: the victim is evicted from memory
+  // 65 idle teams: the victim is evicted from memory
+  for (let i = 0; i < 100 && !r.lines.some(l => l.includes('team "victim" left memory')); i++) await wait(20);
+  assert.ok(r.lines.some(l => l.includes('team "victim" left memory')), 'the victim team was evicted with its retry pending');
   fs.rmdirSync(file); fs.writeFileSync(file, good); // the disk recovers with the last good state
   await wait(1700); // past the retry interval
   assert.strictEqual(fs.readFileSync(file, 'utf8'), good, 'an evicted team must not overwrite its saved progress');
