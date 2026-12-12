@@ -226,8 +226,11 @@ SST_RELAY_STATE_DIR=D:\sst-relay-state node server/relay.js
 
 - **What is kept.** One JSON file per Room and Team holds the merged flags, chest claims, pickup
   receipts and the pickup epoch counter. Poses, names, session tokens and addresses are never written.
-  The file name is a SHA-256 hash of the Room and Team, so a Room name never becomes a path. The file
-  also stores both names, and a file whose names do not match its hash is rejected.
+  The file name is a SHA-256 hash of the Room and Team bytes, so a Room name never becomes a path.
+  Room and Team match byte for byte, like the in-game host: two names that are not valid UTF-8 are
+  two Teams. (Older relays merged such names; their file is still read, under its old name, until
+  the Team's next save writes its own.) The file also stores both names, and a file whose names do
+  not match its hash is rejected.
 - **When it is written.** A changed Team is written at most once per interval. It is also written
   at once when its last player leaves, and on Ctrl+C, `SIGTERM` or `SIGHUP`. A crash loses at most
   the last interval. Each write goes to a temporary file, is flushed with fsync, then renamed over
@@ -238,9 +241,14 @@ SST_RELAY_STATE_DIR=D:\sst-relay-state node server/relay.js
   nothing for it in memory: after a restart, or after it dropped out of the 64 idle Teams kept in
   memory. The file is validated strictly: exact fields and version, matching names, every flag and
   chest checked as the wire handlers check it, receipts checked like live pickup claims, and a size
-  limit of 8 MiB (or the `--state-max-mb` cap if lower). A corrupt, truncated, oversized or foreign
-  file is ignored with a `state: ignored ...` log line, and the Team starts empty. The next save
-  replaces it.
+  limit of 8 MiB (or the `--state-max-mb` cap if lower). One entry that this build no longer accepts
+  (for example a flag or chest whose catalogue entry changed in an update) is dropped alone with a
+  `state: dropped ...` log line, and the rest loads; the original file is first copied to
+  `<name>.json.bad`. A corrupt, truncated, oversized or foreign file is moved to `<name>.json.bad`
+  with a `state: ignored ...` log line, and the Team starts empty. An existing `.bad` is never
+  replaced (the next one is `.bad.2`, `.bad.3`, ...); if the copy cannot be made, the relay does not
+  save over that file. `.bad` files are left for the operator: restore one by renaming it back while
+  the relay is stopped.
 - **Same answers as without a restart.** Flags still OR-merge exactly as before, and a late
   joiner's world replay is identical to one from a relay that never restarted. Pickup receipts are
   written but not revived on load: the relay ends an area's receipts when the last teammate leaves

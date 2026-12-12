@@ -386,7 +386,7 @@ function createPickupHost(serial = 0, onChange = () => {}) {
 }
 
 // Shared-flag keys the relay never caches or forwards (receipt/pouch transactions, quest and
-// trial bookkeeping): FLAG ignores them, and a saved team state holding one is rejected.
+// trial bookkeeping): FLAG ignores them, and a saved team state entry holding one is dropped.
 function flagIgnored(kind, index) {
   if (kind === 0 && (questReserved.has(index) || index >= 206 && index <= 210)) return true;
   if (kind === 1 && (index === 199 || index === 490 || index === 508 || index === 180 || index === 113 || pouchItems.has(index) || index >= 108 && index <= 111)) return true; // receipt/pouch transactions only
@@ -529,8 +529,29 @@ function ipKey(address) {
 const STATE = { VERSION: 1, FILE_MAX: 8 * 1024 * 1024, DAYS: 30, MAX_FILES: 10000, MAX_BYTES: 256 * 1024 * 1024,
   INTERVAL_MS: 5000, SWEEP_MS: 60 * 60 * 1000 };
 const STATE_NAME = /^[0-9a-f]{64}\.json$/, STATE_TEMP = /^[0-9a-f]{64}\.json\.tmp-/;
+// Room and team keys are byte-exact like sst_host.c (strcmp on the raw bytes): a name that is valid
+// UTF-8 is keyed by its text; any other byte string by NAME_RAW plus its bytes as latin1. A lone
+// surrogate never comes out of decoding valid UTF-8, so the two forms cannot collide. Before, every
+// invalid name decoded lossily (U+FFFD), so different byte strings shared one team and state file.
+const NAME_RAW = '\udc00';
+function nameKey(b) {
+  const text = b.toString('utf8');
+  return Buffer.from(text, 'utf8').equals(b) ? text : NAME_RAW + b.toString('latin1');
+}
+function nameBytes(key) {
+  if (Buffer.isBuffer(key)) return key;
+  return key.startsWith(NAME_RAW) ? Buffer.from(key.slice(NAME_RAW.length), 'latin1') : Buffer.from(key, 'utf8');
+}
+// The hash covers the raw name bytes, so a valid UTF-8 name keeps the file name it always had.
 function stateFileName(room, team) { // room and team names never hold NUL
-  return crypto.createHash('sha256').update(`sst-relay-state-v${STATE.VERSION}\0${room}\0${team}`, 'utf8').digest('hex') + '.json';
+  return crypto.createHash('sha256').update(Buffer.concat([Buffer.from(`sst-relay-state-v${STATE.VERSION}\0`), nameBytes(room),
+    Buffer.from([0]), nameBytes(team)])).digest('hex') + '.json';
+}
+// The file name an invalid UTF-8 name had before keys were byte-exact (lossy text), or null.
+function legacyStateFileName(room, team) {
+  const r = nameBytes(room), t = nameBytes(team);
+  if (nameKey(r) === r.toString('utf8') && nameKey(t) === t.toString('utf8')) return null;
+  return stateFileName(r.toString('utf8'), t.toString('utf8'));
 }
 function encodeTeamState(room, team, flags, chests, pickups) {
   const byKey = (a, b) => a[0] - b[0];
@@ -540,57 +561,69 @@ function encodeTeamState(room, team, flags, chests, pickups) {
 const isInt = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
 const exactKeys = (o, keys) => !!o && typeof o === 'object' && !Array.isArray(o) &&
   Object.keys(o).length === keys.length && keys.every(k => Object.prototype.hasOwnProperty.call(o, k));
-function tuples(list, what, max, width) {
-  if (!Array.isArray(list) || list.length > max) throw new Error(`bad ${what} list`);
-  for (const t of list) if (!Array.isArray(t) || t.length !== width) throw new Error(`bad ${what} entry`);
-  return list;
+function list(l, what, max) {
+  if (!Array.isArray(l) || l.length > max) throw new Error(`bad ${what} list`);
+  return l;
 }
-// Throws with a reason unless `text` is exactly a state this relay could have written for room/team.
+// Throws with a reason unless `text` is a state file this relay could have written for room/team
+// (whole-file problems: not JSON, unexpected fields, version, another room or team, a list that is
+// not one). Entries are checked one by one against today's catalogue and live-claim rules: one that
+// fails (a flag id that is now reserved, a chest whose reward changed, a pickup receipt that is no
+// longer valid) is dropped alone and named in `dropped`, so the rest of the team's progress loads.
 // Pickup receipts are checked like live claims; only the epoch counter is restored (see restoreTeam).
-function decodeTeamState(text, room, team) {
+// lossy: a legacy file keyed by the lossy text of an invalid UTF-8 name (legacyStateFileName).
+function decodeTeamState(text, room, team, lossy = false) {
   let d;
   try { d = JSON.parse(text); } catch { throw new Error('not valid JSON (truncated or corrupt)'); }
   if (!exactKeys(d, ['v', 'room', 'team', 'flags', 'chests', 'pickups'])) throw new Error('unexpected fields');
   if (d.v !== STATE.VERSION) throw new Error(`unsupported version ${JSON.stringify(d.v)}`);
-  if (d.room !== room || d.team !== team) throw new Error('belongs to another room or team');
+  const want = lossy ? [nameBytes(room).toString('utf8'), nameBytes(team).toString('utf8')] : [room, team];
+  if (d.room !== want[0] || d.team !== want[1]) throw new Error('belongs to another room or team');
+  const dropped = [], drop = (what, entry) => dropped.push(`${what} ${JSON.stringify(entry)}`);
+  const flags = new Map(), chests = new Map();
   let last = -1;
-  for (const [key, value] of tuples(d.flags, 'flag', 16 * 65536, 2)) {
-    if (!isInt(key, last + 1, 0xfffff) || !isInt(value, 1, 255) || flagIgnored(key >>> 16, key & 0xffff))
-      throw new Error(`bad flag ${JSON.stringify([key, value])}`);
+  for (const t of list(d.flags, 'flag', 16 * 65536)) {
+    const [key, value] = Array.isArray(t) && t.length === 2 ? t : [];
+    if (!isInt(key, last + 1, 0xfffff) || !isInt(value, 1, 255) || flagIgnored(key >>> 16, key & 0xffff)) { drop('flag', t); continue; }
+    flags.set(key, value);
     last = key;
   }
   last = -1;
-  for (const [index, item] of tuples(d.chests, 'chest', 5388, 2)) {
-    if (!isInt(index, last + 1, 5387) || !isInt(item, 0, 0xffff) || !chestAllowed(index, item))
-      throw new Error(`bad chest ${JSON.stringify([index, item])}`);
+  for (const t of list(d.chests, 'chest', 5388)) {
+    const [index, item] = Array.isArray(t) && t.length === 2 ? t : [];
+    if (!isInt(index, last + 1, 5387) || !isInt(item, 0, 0xffff) || !chestAllowed(index, item)) { drop('chest', t); continue; }
+    chests.set(index, item);
     last = index;
   }
   const k = d.pickups;
   if (!exactKeys(k, ['serial', 'areas', 'receipts']) || !isInt(k.serial, 0, 0xffffffff)) throw new Error('bad pickup state');
   const areas = new Map();
   last = -1;
-  for (const [slot, stage, aroom, layer, epoch] of tuples(k.areas, 'pickup area', PICKUP.AREAS, 5)) {
+  for (const t of list(k.areas, 'pickup area', PICKUP.AREAS)) {
+    const [slot, stage, aroom, layer, epoch] = Array.isArray(t) && t.length === 5 ? t : [];
     const scene = { stage, room: aroom, layer };
     if (!isInt(slot, last + 1, PICKUP.AREAS - 1) || typeof stage !== 'string' || !propStageLength(stage) ||
       !isInt(aroom, 0, 255) || !isInt(layer, 0, 255) || !isInt(epoch, 1, k.serial) ||
-      [...areas.values()].some(a => a.epoch === epoch || sameArea(a.scene, scene))) throw new Error('bad pickup area');
+      [...areas.values()].some(a => a.epoch === epoch || sameArea(a.scene, scene))) { drop('pickup area', t); continue; }
     areas.set(slot, { scene, epoch, receipts: [] });
     last = slot;
   }
   last = -1;
-  for (const [slot, area, from, epoch, entrance, placed, params, item, sequence, token] of
-    tuples(k.receipts, 'pickup receipt', PICKUP.RECORDS, 10)) {
+  for (const t of list(k.receipts, 'pickup receipt', PICKUP.RECORDS)) {
+    const [slot, area, from, epoch, entrance, placed, params, item, sequence, token] = Array.isArray(t) && t.length === 10 ? t : [];
     const a = areas.get(area);
-    if (!isInt(slot, last + 1, PICKUP.RECORDS - 1) || !a || !isInt(from, 1, 0xffff) || epoch !== a.epoch ||
-      !isInt(entrance, 0, 255) || !isInt(placed, 0, 0xffff) || !isInt(params, 0, 0xffffffff) || !isInt(item, 0, 0xffff) ||
-      !isInt(sequence, 1, 0xffffffff) || typeof token !== 'string' || !/^[0-9a-f]{16}$/.test(token)) throw new Error('bad pickup receipt');
-    const p = { scene: { ...a.scene, entrance }, placed, params, item, sequence, token: Buffer.from(token, 'hex') };
-    if (!pickupValid(p) || a.receipts.length >= PICKUP.PER_AREA ||
-      a.receipts.some(o => pickupKeyEqual(o.p, o.from, p, from))) throw new Error('bad pickup receipt');
+    let ok = isInt(slot, last + 1, PICKUP.RECORDS - 1) && !!a && isInt(from, 1, 0xffff) && epoch === a.epoch &&
+      isInt(entrance, 0, 255) && isInt(placed, 0, 0xffff) && isInt(params, 0, 0xffffffff) && isInt(item, 0, 0xffff) &&
+      isInt(sequence, 1, 0xffffffff) && typeof token === 'string' && /^[0-9a-f]{16}$/.test(token);
+    const p = ok && { scene: { ...a.scene, entrance }, placed, params, item, sequence, token: Buffer.from(token, 'hex') };
+    try {
+      ok = ok && pickupValid(p) && a.receipts.length < PICKUP.PER_AREA && !a.receipts.some(o => pickupKeyEqual(o.p, o.from, p, from));
+    } catch { ok = false; }
+    if (!ok) { drop('pickup receipt', t); continue; }
     a.receipts.push({ p, from });
     last = slot;
   }
-  return { flags: new Map(d.flags), chests: new Map(d.chests), serial: k.serial };
+  return { flags, chests, serial: k.serial, dropped };
 }
 // The directory: an in-memory index of its state files (name -> size, mtime), expiry after `days`
 // (0: never), and caps on file count and total bytes (0: none) that remove the oldest files first,
@@ -599,7 +632,7 @@ function createStateStore({ dir, days, maxFiles, maxBytes, fileMax, log }) {
   dir = path.resolve(dir);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const files = new Map();
-  const counters = { loads: 0, writes: 0, rejected: 0, expired: 0, evicted: 0, failures: 0 };
+  const counters = { loads: 0, writes: 0, rejected: 0, dropped: 0, expired: 0, evicted: 0, failures: 0 };
   const limit = maxBytes ? Math.min(fileMax, maxBytes) : fileMax;
   const expired = f => days > 0 && Date.now() - f.mtimeMs > days * 86400000;
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -629,34 +662,80 @@ function createStateStore({ dir, days, maxFiles, maxBytes, fileMax, log }) {
       if (remove(name, 'state directory over its size or file cap')) { total -= f.size; counters.evicted++; }
     }
   }
+  // Names whose file could not be read or decoded and could not be moved aside: never overwritten.
+  const blocked = new Set();
+  // A file this relay failed to decode, in whole or in part, is kept before anything replaces it:
+  // <name>.bad, or .bad.2, .bad.3 ... when an earlier one is still there (never replaced). These
+  // are not state files: the sweep, expiry and caps leave them to the operator.
+  function badName(name) {
+    for (let n = 1; ; n++) {
+      const bad = `${name}.bad${n > 1 ? `.${n}` : ''}`;
+      if (!fs.existsSync(path.join(dir, bad))) return bad;
+    }
+  }
+  function keepBad(name, move) {
+    const bad = badName(name);
+    try {
+      if (move) fs.renameSync(path.join(dir, name), path.join(dir, bad));
+      else fs.copyFileSync(path.join(dir, name), path.join(dir, bad), fs.constants.COPYFILE_EXCL);
+    } catch (e) {
+      blocked.add(name);
+      log(`state: could not keep a copy of ${name} as ${bad} (${e.code || e.message}); not saving over it`);
+      return null;
+    }
+    if (move) files.delete(name);
+    return bad;
+  }
+  function readState(name) {
+    const fd = fs.openSync(path.join(dir, name), 'r');
+    try {
+      const st = fs.fstatSync(fd);
+      if (!st.isFile()) throw new Error('not a file');
+      if (st.size > limit) throw new Error(`${st.size} bytes, over the ${limit}-byte limit`);
+      const buf = Buffer.alloc(st.size);
+      let o = 0;
+      while (o < buf.length) { const n = fs.readSync(fd, buf, o, buf.length - o, o); if (!n) break; o += n; }
+      return buf.subarray(0, o).toString('utf8');
+    } finally { fs.closeSync(fd); }
+  }
   function load(room, team) {
-    const name = stateFileName(room, team), f = files.get(name), full = path.join(dir, name);
+    let name = stateFileName(room, team), lossy = false;
+    // A team whose name is not valid UTF-8 may still have a file under its old lossy name: it is
+    // read from there (and left in place) until the team's first save writes its own file.
+    const legacy = !files.has(name) && legacyStateFileName(room, team);
+    if (legacy && files.has(legacy)) { name = legacy; lossy = true; }
+    const f = files.get(name);
     if (!f) return null;
     if (expired(f)) { if (remove(name, `unused for over ${days} days`)) counters.expired++; return null; }
+    let saved;
     try {
-      const fd = fs.openSync(full, 'r');
-      let text;
-      try {
-        const st = fs.fstatSync(fd);
-        if (!st.isFile()) throw new Error('not a file');
-        if (st.size > limit) throw new Error(`${st.size} bytes, over the ${limit}-byte limit`);
-        const buf = Buffer.alloc(st.size);
-        let o = 0;
-        while (o < buf.length) { const n = fs.readSync(fd, buf, o, buf.length - o, o); if (!n) break; o += n; }
-        text = buf.subarray(0, o).toString('utf8');
-      } finally { fs.closeSync(fd); }
-      const saved = decodeTeamState(text, room, team);
-      counters.loads++;
-      return saved;
+      saved = decodeTeamState(readState(name), room, team, lossy);
     } catch (e) {
       if (e.code === 'ENOENT') { files.delete(name); return null; }
       counters.rejected++;
-      log(`state: ignored ${name} for room "${room}" team "${team}": ${e.code || e.message}`);
+      const why = e.code || e.message;
+      // A legacy file that belongs to another team (its lossy text matched) is left as it is.
+      const bad = lossy ? null : keepBad(name, true);
+      log(`state: ignored ${name} for room "${room}" team "${team}": ${why}${bad ? `; moved to ${bad}` : ''}`);
       return null;
     }
+    if (saved.dropped.length) {
+      counters.dropped += saved.dropped.length;
+      for (const what of saved.dropped.slice(0, 8)) log(`state: dropped ${what} from ${name} (not valid in this build)`);
+      if (saved.dropped.length > 8) log(`state: dropped ${saved.dropped.length - 8} more entries from ${name}`);
+      const bad = keepBad(name, false);
+      if (bad) log(`state: kept the original of ${name} as ${bad}`);
+    }
+    if (lossy) log(`state: room "${room}" team "${team}" loaded its pre-byte-exact file ${name}; its next save writes ${stateFileName(room, team)}`);
+    counters.loads++;
+    return saved;
   }
   function save(room, team, text, keep) {
     const name = stateFileName(room, team), buf = Buffer.from(text, 'utf8');
+    if (blocked.has(name)) {
+      counters.failures++;
+      return 'refused'; // its undecodable file could not be moved aside (logged on load)
+    }
     if (buf.length > limit) {
       counters.failures++;
       log(`state: not saving room "${room}" team "${team}": ${buf.length} bytes, over the ${limit}-byte limit`);
@@ -690,7 +769,8 @@ function createStateStore({ dir, days, maxFiles, maxBytes, fileMax, log }) {
     for (const f of files.values()) bytes += f.size;
     return { dir, files: files.size, bytes, ...counters };
   }
-  return { load, save, sweep, stats, dir, has: (room, team) => files.has(stateFileName(room, team)) };
+  return { load, save, sweep, stats, dir,
+    has: (room, team) => files.has(stateFileName(room, team)) || files.has(legacyStateFileName(room, team)) };
 }
 
 // udp: bind the optional UDP movement socket on the TCP port once the server listens (false: TCP only).
@@ -838,7 +918,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true, idleTimeoutMs
   }
   function release(p, s) {
     log(`release #${p.id} ${p.name}: send queue full (${s.writableLength} bytes), not reading`);
-    p.replay = null;
+    p.replay = null; p.flagDefer = null;
     s.pause();
     s.end(() => s.destroy());
   }
@@ -858,6 +938,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true, idleTimeoutMs
     w.chests = extendPass(w.chests, sortedKeys(chestCache(p)));
     const before = w.flags;
     w.flags = extendPass(w.flags, sortedKeys(teamCache(p)));
+    p.flagDefer = null; // a full flag turn sends every held-back key, merged
     const f = w.flags, n = f.keys.length;
     if (body.length === 4) {
       w.cookie = Buffer.from(body); w.doneLeft = f.left; w.doneKey = n ? f.keys[f.at % n] : 0; w.doneMoved = false;
@@ -895,9 +976,35 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true, idleTimeoutMs
     if (!cache.sorted || cache.sorted.length !== cache.size) cache.sorted = [...cache.keys()].sort((a, b) => a - b);
     return cache.sorted;
   }
+  // sst_host.c forward(): a live FLAG forward to a teammate whose queue is at least half full (or
+  // who is still owed earlier ones) is deferred as a key range; pump() later sends every cached key
+  // in it, merged, as sender 0, at the replay's pace. Before, thousands of forwards (a teammate
+  // re-announcing its flags after a restart) on top of a half-full replay passed TX_MAX and the
+  // reader was released.
+  function forwardFlag(o, key, out) {
+    if (!o.flagDefer && o.sock.writableLength < TX_MAX / 2) { send(o, out); return; }
+    const d = o.flagDefer || (o.flagDefer = { lo: key, hi: key });
+    if (key < d.lo) d.lo = key;
+    if (key > d.hi) d.hi = key;
+  }
   function pump(p) {
+    const s = p.sock;
+    if (!s || s.destroyed || s.writableEnded) return;
+    if (p.replay) pumpReplay(p);
+    const d = p.flagDefer;
+    if (!d || p.replay) return;
+    const sys = { id: 0 }, cache = teamCache(p), keys = sortedKeys(cache);
+    let lo = 0, hi = keys.length;
+    while (lo < hi) { const mid = (lo + hi) >>> 1; if (keys[mid] < d.lo) lo = mid + 1; else hi = mid; }
+    for (let i = lo; i < keys.length && keys[i] <= d.hi && s.writableLength < TX_MAX / 2 && !s.writableEnded; i++) {
+      const key = keys[i], value = cache.get(key);
+      d.lo = key + 1;
+      if (value) send(p, forwarded(T.FLAG, sys, Buffer.from([key >>> 16, key & 0xff, (key >>> 8) & 0xff, value])));
+    }
+    if (p.flagDefer === d && (d.lo > d.hi || !keys.length || keys[keys.length - 1] < d.lo)) p.flagDefer = null;
+  }
+  function pumpReplay(p) {
     const w = p.replay, s = p.sock;
-    if (!w || !s || s.destroyed || s.writableEnded) return;
     const room = () => s.writableLength < TX_MAX / 2 && !s.writableEnded;
     const sys = { id: 0 };
     while (w.chests.left && room()) {
@@ -1013,7 +1120,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true, idleTimeoutMs
   function resetConnection(p) {
     p.scene = { stage: '', room: 0, layer: 0, entrance: 0 }; p.sceneBody = Buffer.from([0, 0, 0, 0]);
     p.pose = null; p.poseTime = 0; p.motionAt = 0; p.propRate = null; p.lastRequest = 0; p.pickupLast = null;
-    p.replay = null;
+    p.replay = null; p.flagDefer = null;
     // sst_host.c starts every connection from a zeroed Peer: a new UDP offer, sequences, endpoint,
     // budget and spill state. The previous connection's token stops matching at once.
     udpForget(p);
@@ -1037,7 +1144,8 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true, idleTimeoutMs
     // SST_STR-1 bytes, cut on a code-point boundary. Keep the bytes, not a lossy decoded string.
     const nameBytes = Buffer.from(utf8Prefix(r.hstr(), 63)), name = nameBytes.toString('utf8');
     // The UI labels an empty Room as public: either spelling joins the same room (sst_host.c hello).
-    const roomName = r.hstr().toString('utf8') || 'public', teamRaw = r.hstr(), team = teamRaw.toString('utf8');
+    // Room and team group byte-exact like sst_host.c's strcmp (nameKey), not by decoded text.
+    const roomName = nameKey(r.hstr()) || 'public', teamRaw = r.hstr(), team = nameKey(teamRaw);
     // Teammates get the team's raw bytes like the name's (sst_host.c str()), not a re-encoded string:
     // invalid UTF-8 would otherwise turn into U+FFFD bytes the host never sends.
     const teamBytes = Buffer.from(utf8Prefix(teamRaw, 63));
@@ -1314,7 +1422,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true, idleTimeoutMs
         cache.set(key, merged);
         markDirty(p.room, p.team);
         const out = forwarded(T.FLAG, p, Buffer.from([kind, body[1], body[2], merged]));
-        for (const o of others(p)) if (o.team === p.team) send(o, out);
+        for (const o of others(p)) if (o.team === p.team) forwardFlag(o, key, out); // paced, see forwardFlag
         break;
       }
       case T.WORLD_REQUEST: {
@@ -1762,7 +1870,7 @@ async function selftest({ port = 7623, host = '0.0.0.0', out = console.log, time
 }
 
 module.exports = { createRelay, selftest, PROTO, T, UDP, frame, strBuf, udpPack, udpCrc, COOP_PLAYERS, LIMITS, ipKey,
-  STATE, stateFileName, addressScope, natVerdict, lanAddresses, addressAdvice };
+  STATE, stateFileName, nameKey, addressScope, natVerdict, lanAddresses, addressAdvice };
 
 // `--name value`, `--name=value` or the environment variable; null when neither is given.
 const CLI_LIMITS = [

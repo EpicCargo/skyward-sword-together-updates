@@ -748,7 +748,12 @@ again once progress resumes): a request in the middle of a pass extends the ches
 one full turn from their cursors, wrapping round, rather than restarting them. Only the latest
 token is acknowledged, after its own full flag turn; later untagged requests never hold it back,
 though each re-owes one chest turn (at most about 59 KB) before the flags continue.
-The Node relay paces and extends its replay the same way. All messages use reliable TCP.
+Live FLAG forwards are paced too: to a peer whose queue is at least half full, or that is still
+owed earlier held-back ones, a forward is not queued but its key widens that peer's held-back key
+range. Once no flag turn is running, every cached key in the range is sent by key as sender 0 with
+its merged value, at the same pace; a request (one full flag turn) clears the range. A teammate
+re-announcing thousands of flags after a restart can no longer overflow a slow reader mid-replay.
+The Node relay paces and extends its replay (and holds back FLAG forwards) the same way. All messages use reliable TCP.
 
 The request sent after every handshake is tagged too (same form, no wire change), with its own
 token from the same serial as tracked requests, so the client can tell when the join catch-up ends.

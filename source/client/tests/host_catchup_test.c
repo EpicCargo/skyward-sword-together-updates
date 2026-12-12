@@ -181,10 +181,56 @@ static void pose_spill_rate(void) {
     free(h);
 }
 
+// Live FLAG forwards are paced like the replay. A joiner that stops reading with its queue held at
+// half by a WORLD_REQUEST replay, while a teammate re-announces thousands of flags (after a host or
+// relay restart), was closed for passing TX_MAX. Now the forwards are deferred and merged: the
+// joiner stays and, once it reads again, gets every key with its merged value.
+static void paced_flag_forwards(void) {
+    Host *h = calloc(1, sizeof *h); assert(h); setup(h);
+    enum { N = 8000, M = 12000 };
+    for (unsigned k = 0; k < N; k++) h->flags[3 * 65536 + k] = (uint8_t)(1 + k % 200);
+    Peer *joiner = &h->peer[0], *teammate = &h->peer[1];
+    world_request(h, joiner, 7);
+    for (unsigned i = 0; i < 4; i++) catchup(h, joiner);
+    assert(joiner->tx_n >= TX_MAX / 2 && joiner->flag_left);
+    for (unsigned i = 0; i < M; i++) {
+        uint8_t b[4] = {4, (uint8_t)i, (uint8_t)(i >> 8), 1};
+        receive_frame(h, teammate, FLAG, b, sizeof b);
+    }
+    uint8_t again[4] = {3, 5, 0, 0x80}; // new bits on a key the replay already sent
+    receive_frame(h, teammate, FLAG, again, sizeof again);
+    assert(!joiner->closing && joiner->tx_n <= TX_MAX);
+    uint8_t *seen = calloc(sizeof h->flags, 1); assert(seen);
+    unsigned keys = 0, done = 0;
+    for (unsigned rounds = 0; rounds < 100000; rounds++) {
+        size_t off = 0;
+        while (joiner->tx_n - off >= 5) {
+            uint32_t len = rd32(joiner->tx + off); const uint8_t *body = joiner->tx + off + 5;
+            if (joiner->tx[off + 4] == FLAG) {
+                unsigned k = (unsigned)body[2] << 16 | rd16(body + 3);
+                if (!seen[k]) keys++;
+                seen[k] = body[5];
+            } else if (joiner->tx[off + 4] == WORLD_DONE) done++;
+            off += 4 + len;
+        }
+        joiner->tx_n = 0;
+        catchup(h, joiner);
+        if (!joiner->tx_n) break;
+    }
+    assert(!joiner->closing && done == 1);
+    assert(keys == N + M);
+    assert(seen[3 * 65536 + 5] == (6 | 0x80));
+    for (unsigned k = 0; k < sizeof h->flags; k++) assert(seen[k] == h->flags[k]);
+    for (unsigned i = 2; i < 4; i++) assert(!h->peer[i].closing); // the other stalled teammates too
+    fprintf(stderr, "  %u live FLAG forwards to a stalled reader mid-replay: deferred and merged\n", M);
+    free(seen); free(h);
+}
+
 int main(void) {
     maximal_catchup();
     for (unsigned m = 0; m < 4; m++) mid_pass_request(m & 1, m & 2);
     pose_spill_rate();
+    paced_flag_forwards();
     puts("host catch-up PASS: a maximal world replay with a mid-replay request stays within the send queue and loses nothing; a request mid-pass gets every chest and flag once; starved POSE spills are rate limited per sender");
     return 0;
 }
