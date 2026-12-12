@@ -92,6 +92,59 @@ int main(void) {
     b.n=0;put32(&b,barrier);on_frame(T_PONG,b.b,b.n);incoming(c);drain(0);
     b.n=0;put32(&b,again);on_frame(T_PONG,b.b,b.n);c.epoch=28;c.snapshot=true;incoming(c);drain(1);
     assert(delivered.epoch==28);
+    // Review 2026-12-12: a LIVE team commit for the area we enter that the host queued before it
+    // processed our barrier PING is dropped too. That loses nothing: commits are inventory-neutral
+    // for every receiver (collector-only: the gain is the collector's own native pickup), and the
+    // host/relay handle PING then SCENE in stream order, so the same receipt (same epoch, key and
+    // collector) follows the PONG as a snapshot (relay_parity_test "races a joiner's barrier").
+    // Fed through the engine's receipt steps (pickup_incoming), the end state matches a joiner
+    // that took the live commit, for a teammate's commit and for our own ACK, with no second
+    // delivery. Only a receipt of an incarnation that ended before our SCENE is never replayed.
+    for(unsigned own=0;own<2;own++) {
+        static SstPickupState raced,direct;SstPickupOutgoing claims[2][1];
+        for(unsigned k=0;k<2;k++) {
+            SstPickupState *s=k?&direct:&raced;sst_pickup_reset(s);sst_pickup_begin(s,&area,0);
+            claims[k][0]=(SstPickupOutgoing){.request=sample(50,3),.generation=42,.queued=true};
+            SstPickup mine=sample(50,3);if(own)assert(sst_pickup_local(s,1,&mine,sst_now_ms()));
+        }
+        setup();my_scene=away;sock=1;send_len=0;sst_net_send_scene(&area);
+        uint32_t token;memcpy(&token,sendbuf+5,4);assert(sendbuf[4]==T_PING && scene_barrier);
+        SstPickupCommit live={.pickup=sample(50,3),.from=own?1:2,.epoch=7};
+        SstPickupCommit got[2];unsigned n_got[2];
+        for(unsigned k=0;k<2;k++) {
+            if(k){setup();my_scene=area;scene_barrier=false;incoming(live);}  // the non-racing joiner
+            else {
+                incoming(live);drain(0);                                           // raced: dropped
+                b.n=0;put32(&b,token);on_frame(T_PONG,b.b,b.n);
+                SstPickupCommit snap=live;snap.snapshot=true;incoming(snap);        // the SCENE's replay
+            }
+            count=0;sst_net_poll_pickups(consume,NULL);n_got[k]=count;got[k]=delivered;
+            SstPickupState *s=k?&direct:&raced;
+            if(sst_world_same_area(&s->scene,&got[k].pickup.scene))sst_pickup_begin(s,&got[k].pickup.scene,got[k].epoch);
+            SstPickupDecision d=sst_pickup_accept(s,&got[k],sst_now_ms());
+            assert(d==(own?SST_PICKUP_LOCAL:k?SST_PICKUP_NEW:SST_PICKUP_SNAPSHOT));
+            if(d==SST_PICKUP_NEW)assert(sst_pickup_applied(s,&got[k]));
+            sst_pickup_outgoing_receipt(claims[k],1,1,42,&got[k]);
+            assert(!claims[k][0].queued); // a receipt for the placed key retires our claim either way
+        }
+        assert(n_got[0]==1 && n_got[1]==1 && got[0].snapshot && !got[1].snapshot);
+        assert(raced.epoch==7 && direct.epoch==7);
+        unsigned pending=0;
+        for(unsigned i=0;i<SST_PICKUP_RECORDS;i++) {
+            const SstPickupClientRecord *x=&raced.records[i],*y=&direct.records[i];
+            assert(x->used==y->used && x->has_commit==y->has_commit && x->applied==y->applied &&
+                   x->local==y->local && x->source==y->source);
+            if(x->used)assert(x->commit.epoch==y->commit.epoch && x->commit.from==y->commit.from &&
+                sst_pickup_key_equal(&x->commit.pickup,x->source,&y->commit.pickup,y->source) &&
+                x->applied && x->has_commit);
+            pending+=x->used && x->has_commit && !x->applied;
+        }
+        assert(!pending);
+        // A repeated delivery of either form is recognized as already processed: no second effect.
+        SstPickupCommit again=live;
+        assert(sst_pickup_accept(&raced,&again,sst_now_ms())==SST_PICKUP_SEEN);
+        again.snapshot=true;assert(sst_pickup_accept(&direct,&again,sst_now_ms())==SST_PICKUP_SEEN);
+    }
     sock=SST_INVALID_SOCKET;free(sendbuf);sendbuf=NULL;send_len=send_cap=0;
     puts("pickup transport PASS: refusals, direction, cross-area authority, collector ACK, retained commits, snapshot scope, bounded queue, reconnect reset");
     return 0;
