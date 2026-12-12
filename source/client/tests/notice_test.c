@@ -428,10 +428,11 @@ static void test_save_bind_notice(void) {
     // A link drop says nothing about the save ("resumed" would be wrong); the link notices keep
     // their own slot, and a pause still on when the link returns is said again.
     SstNoticeSample lost = offline(SST_CONNECTING, 1, "timed out"); lost.save_paused = true;
-    sst_notice_observe(&st, &lost, 6100);
-    CHECK(has(&st, 6100, SST_NOTICE_RECONNECTING, NULL) && !has(&st, 6100, SST_NOTICE_SAVE_RESUMED, NULL));
-    SstNoticeSample back = online(2, 0); back.save_paused = true; sst_notice_observe(&st, &back, 6200);
-    CHECK(has(&st, 6200, SST_NOTICE_RECONNECTED, NULL) && has(&st, 6200, SST_NOTICE_SAVE_PAUSED, NULL));
+    // (A link loss is held for its 1 s grace before it is shown.)
+    sst_notice_observe(&st, &lost, 6100); sst_notice_observe(&st, &lost, 7200);
+    CHECK(has(&st, 7200, SST_NOTICE_RECONNECTING, NULL) && !has(&st, 7200, SST_NOTICE_SAVE_RESUMED, NULL));
+    SstNoticeSample back = online(2, 0); back.save_paused = true; sst_notice_observe(&st, &back, 7300);
+    CHECK(has(&st, 7300, SST_NOTICE_RECONNECTED, NULL) && has(&st, 7300, SST_NOTICE_SAVE_PAUSED, NULL));
     back.save_paused = false; sst_notice_observe(&st, &back, 12000);
     CHECK(has(&st, 12000, SST_NOTICE_SAVE_RESUMED, "resumed"));
     // Disconnected (or never connected) with another file loaded: no co-op toast at all.

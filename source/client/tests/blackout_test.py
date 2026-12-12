@@ -424,7 +424,9 @@ class Scenario:
         while now() < start + seconds:
             age = now() - start
             sk = self.stats(self.keep)
-            self.outage_checks(start, sk)
+            # Stats read after the path came back (the proxy restores on its own timer) are not outage evidence.
+            if now() < start + seconds - 0.3:
+                self.outage_checks(start, sk)
             if not flagged and age > 1:
                 self.keep.command("flags 40 201")  # story progress Dark misses while dark
                 self.dark.command("flags 40 202")  # and progress Dark makes while it cannot send
