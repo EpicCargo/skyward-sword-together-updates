@@ -187,6 +187,28 @@ static void test_small_clock_step_back_keeps_order(void) {
     CHECK(exists(out));
 }
 
+// A backup named by a clock far in the past (dead RTC battery, no time sync yet) sorts before the
+// baseline. Later backups must still keep the real pre-co-op copy, not adopt the misdated one.
+static void test_misdated_backup_never_replaces_the_baseline(void) {
+    char dir[600], out[1024], why[256], baseline[1024], p[1200];
+    snprintf(dir, sizeof dir, "%s/misdated", root);
+    CHECK(sst_backup_saves(saves, dir, 2, baseline, sizeof baseline, why, sizeof why));
+    snprintf(p, sizeof p, "%s/19990101-000000", dir); CHECK(!mkdir(p, 0755)); // made later, wrong clock
+    for (int i = 0; i < 5; i++) CHECK(sst_backup_saves(saves, dir, 2, out, sizeof out, why, sizeof why));
+    CHECK(exists(baseline));
+    CHECK(exists(out));
+    int complete, staging;
+    count(dir, &complete, &staging);
+    CHECK(complete == 3); // bounded: baseline + newest 2; the misdated one went like any old backup
+    // A damaged or stale record falls back to the oldest backup and is rewritten.
+    snprintf(p, sizeof p, "%s/.baseline", dir); put(p, "../../etc\n", 10);
+    CHECK(sst_backup_saves(saves, dir, 2, out, sizeof out, why, sizeof why));
+    CHECK(exists(out));
+    CHECK(exists(baseline));
+    char mark[64]; snprintf(mark, sizeof mark, "%s\n", strrchr(baseline, '/') + 1);
+    snprintf(p, sizeof p, "%s/.baseline", dir); CHECK(same(p, mark, strlen(mark)));
+}
+
 static void test_paths(void) {
     char out[4096], why[256], p[4200];
     // Unicode (UTF-8) folder names, as used for user names on Linux/Steam Deck.
@@ -350,6 +372,7 @@ int main(void) {
     test_retention_is_bounded_and_keeps_the_baseline();
     test_clock_skew_never_prunes_the_new_backup();
     test_small_clock_step_back_keeps_order();
+    test_misdated_backup_never_replaces_the_baseline();
     test_paths();
     test_path_limits_fail_closed();
     test_odd_entries();

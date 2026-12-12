@@ -204,7 +204,9 @@ diagnosis, all in one atomic step: files are copied into a hidden `.partial-*` f
 and only then renamed, so an interrupted backup (crash, power loss, full disk) never looks complete and
 is removed by the next backup. A save file that changes during the copy fails the backup. The newest
 twenty backups are retained plus the oldest one, so the copy from before the first co-op session is
-never pruned; the backup just made is never pruned even if the clock moved backwards. A failed backup
+never pruned; the backup just made is never pruned even if the clock moved backwards. The baseline's
+name is recorded in `.baseline` in the backup folder, so a backup named by a wrong clock cannot take
+its place. A failed backup
 blocks progress changes and recovery and is retried once per second; existing backups are untouched. To restore disk progress, close the game and use the launcher's "Restore a save backup" section, which
 first backs up the current save, then copies the backed-up regular save files into `save/save_0/`
 through verified temporary files (see docs/playing.md); `unsaved-world.bin` is a memory capture, not
