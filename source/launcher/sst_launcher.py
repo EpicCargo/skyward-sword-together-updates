@@ -55,8 +55,8 @@ def direct_address_note(address):
     except ValueError:return ''
     if ip.version==6 and ip.ipv4_mapped:ip=ip.ipv4_mapped
     if ip.version==6:
-        return ('The in-game host listens on IPv4 only, so an IPv6 address cannot reach it. Use the host\'s public IPv4 '
-                'address, a VPN IPv4 address, or a launcher room code.')
+        return ('The in-game host listens on IPv4 only, so an IPv6 address reaches only a Node relay listening on IPv6. '
+                'To join a player\'s game, use the host\'s public IPv4 address, a VPN IPv4 address, or a launcher room code.')
     if ip.is_loopback:return 'This address is this PC itself. Friends cannot use it; give them your public or VPN address.'
     if ip.is_link_local:return 'A 169.254 address means that PC got no address from its router. It cannot be reached from the internet.'
     if ip in ipaddress.ip_network('100.64.0.0/10'):

@@ -1570,6 +1570,9 @@ function natVerdict(wan, pub, port = 7623) {
   if (w === 'invalid') return { verdict: 'invalid', text: `"${wan}" is not an IP address. Copy the WAN or Internet IPv4 address from the router status page.` };
   if (w.startsWith('ipv6')) return { verdict: 'ipv6', text: `${wan} is IPv6, but the in-game host listens on IPv4 only. Look for the router's IPv4 WAN address. ` +
     `If the router has none (IPv6-only or DS-Lite), you cannot host directly. ${room}` };
+  // Routers show 0.0.0.0 or a DS-Lite address (192.0.0.0/29) when they have no IPv4 internet address of their own.
+  if (wan === '0.0.0.0' || /^192\.0\.0\.[0-7]$/.test(wan)) return { verdict: 'ipv6', text: `The router's WAN address ${wan} means it ` +
+    `has no IPv4 internet address of its own (IPv6-only or DS-Lite). The in-game host listens on IPv4 only, so you cannot host directly. ${room}` };
   if (w === 'shared') return { verdict: 'cgnat', text: `The router's WAN address ${wan} is in 100.64.0.0/10, the range ISPs use for carrier-grade NAT. ` +
     `Port forwarding cannot reach this PC. ${room} Some ISPs give a public IPv4 address on request.` };
   if (w === 'private') return { verdict: 'double-nat', text: `The router's WAN address ${wan} is private: another router or modem sits in front of it (double NAT). ` +
@@ -1581,6 +1584,7 @@ function natVerdict(wan, pub, port = 7623) {
   return { verdict: 'public', text: `The router's WAN address ${wan} is public` + (pub ? ' and matches your public address' : '') +
     `, so port forwarding can work. Guests join ${wan}:${port}.` + (pub ? '' : ' Compare it with a "what is my IP" site to rule out carrier-grade NAT.') };
 }
+const ROUTER_FAIL = { cgnat: 'carrier-grade NAT', 'double-nat': 'double NAT', ipv6: 'a router without IPv4' };
 function lanAddresses(interfaces = require('node:os').networkInterfaces()) {
   const v4 = [], v6 = [];
   for (const [name, list] of Object.entries(interfaces))
@@ -1683,18 +1687,23 @@ async function selftest({ port = 7623, host = '0.0.0.0', out = console.log, time
   out(`  UDP ${port} (optional: smoother movement, for the in-game host and this relay alike)`);
   out('Also allow the game (or node) through the PC firewall for both. Guests join PUBLIC-IP:' + port +
     ' with the same Room and Team. LAN guests use the LAN address above.');
+  let routerFail = '';
   if (wan) {
     const v = natVerdict(wan, publicIp, port);
     results.nat = v.verdict;
-    out(`${v.verdict === 'public' ? 'PASS' : v.verdict === 'invalid' ? 'WARN' : 'FAIL'} ROUTER: ${v.text}`);
+    routerFail = ROUTER_FAIL[v.verdict] || '';
+    out(`${v.verdict === 'public' ? 'PASS' : routerFail ? 'FAIL' : 'WARN'} ROUTER: ${v.text}`);
   } else {
     out('ROUTER: not checked. Open your router status page and note its WAN (Internet) IPv4 address, and the address a ' +
-      '"what is my IP" site shows. Then run again with --wan WAN-IP --public PUBLIC-IP to spot carrier-grade NAT.');
+      '"what is my IP" site shows. Then run again with --wan WAN-IP --public PUBLIC-IP to spot carrier-grade NAT.' +
+      (publicIp ? ' (--public alone is not enough: add --wan.)' : ''));
   }
-  out('This check cannot test your router, public IP or ISP (CGNAT). Have a friend run ' +
+  out('This check cannot test the port forward itself. Have a friend run ' +
     `sst-network-check YOUR-PUBLIC-IP:${port} ROOM TEAM --udp while you host. Testing your own public IP from this ` +
     'network often fails even when forwarding works (many routers lack NAT loopback), so it proves nothing.');
-  out(results.tcp ? 'RESULT: PASS (TCP ready' + (results.udp ? ', UDP ready)' : '; UDP unavailable, movement would use TCP)')
+  results.ok = results.tcp && !routerFail;
+  if (results.tcp && routerFail) out(`RESULT: FAIL (this PC is ready, but ${routerFail} blocks direct hosting; use a room code or VPN)`);
+  else out(results.tcp ? 'RESULT: PASS (TCP ready' + (results.udp ? ', UDP ready)' : '; UDP unavailable, movement would use TCP)')
     : 'RESULT: FAIL (TCP is not usable on this port)');
   return results;
 }
@@ -1789,7 +1798,7 @@ if (require.main === module) {
   }
   const host = process.env.HOST || '0.0.0.0';
   if (opts.selftest) {
-    selftest({ port, host, wan: opts.wan, publicIp: opts.publicIp }).then(r => process.exit(r.tcp ? 0 : 1), e => { console.error(e); process.exit(1); });
+    selftest({ port, host, wan: opts.wan, publicIp: opts.publicIp }).then(r => process.exit(r.ok ? 0 : 1), e => { console.error(e); process.exit(1); });
   } else {
     let relay;
     try {

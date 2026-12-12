@@ -39,7 +39,7 @@ const quiet = () => { const lines = []; return { lines, out: l => lines.push(l) 
   assert.ok(r.tcp && r.udp, o.lines.join('\n'));
   assert.ok(o.lines.some(l => l === `  TCP ${r.port} (required: join, progress, rewards, and movement fallback)`), o.lines.join('\n'));
   assert.ok(o.lines.some(l => l.startsWith(`  UDP ${r.port} (optional`)));
-  assert.ok(o.lines.some(l => l.includes('cannot test your router')));
+  assert.ok(o.lines.some(l => l.includes('cannot test the port forward itself')));
   assert.strictEqual(o.lines.at(-1), 'RESULT: PASS (TCP ready, UDP ready)');
 
   // 2. TCP port busy (the game already hosting): FAIL with a reason, not a stack trace.
@@ -122,6 +122,9 @@ const quiet = () => { const lines = []; return { lines, out: l => lines.push(l) 
   assert.ok(verdict('203.0.113.5').text.includes('what is my IP'));
   assert.strictEqual(verdict('2001:db8::1').verdict, 'ipv6');
   assert.ok(verdict('2001:db8::1').text.includes('IPv4 only'));
+  assert.strictEqual(verdict('0.0.0.0').verdict, 'ipv6');
+  assert.strictEqual(verdict('192.0.0.2').verdict, 'ipv6');
+  assert.ok(verdict('192.0.0.2').text.includes('DS-Lite'));
   assert.strictEqual(verdict('nope').verdict, 'invalid');
   assert.strictEqual(verdict('127.0.0.1').verdict, 'invalid');
   assert.strictEqual(verdict('203.0.113.5', '10.1.1.1').verdict, 'invalid');
@@ -147,21 +150,27 @@ const quiet = () => { const lines = []; return { lines, out: l => lines.push(l) 
   assert.strictEqual(r.nat, 'cgnat');
   assert.ok(o.lines.some(l => l.startsWith('FAIL ROUTER: ') && l.includes('carrier-grade NAT')), o.lines.join('\n'));
   assert.ok(o.lines.some(l => l === "This PC's IPv4 addresses: none found"), o.lines.join('\n'));
-  assert.ok(o.lines.at(-1).startsWith('RESULT: PASS'), o.lines.join('\n'));
+  assert.ok(!r.ok && r.tcp, o.lines.join('\n'));
+  assert.strictEqual(o.lines.at(-1), 'RESULT: FAIL (this PC is ready, but carrier-grade NAT blocks direct hosting; use a room code or VPN)');
   o = quiet();
   r = await selftest({ port: 0, host: '127.0.0.1', out: o.out, wan: '203.0.113.5', publicIp: '203.0.113.5' });
+  assert.ok(r.ok && o.lines.at(-1).startsWith('RESULT: PASS'), o.lines.join('\n'));
   assert.ok(o.lines.some(l => l === `PASS ROUTER: The router's WAN address 203.0.113.5 is public and matches your public ` +
     `address, so port forwarding can work. Guests join 203.0.113.5:${r.port}.`), o.lines.join('\n'));
   const cliWan = spawnSync(process.execPath, [RELAY, '--selftest', '--wan', '192.168.0.2', '--public=203.0.113.5', '0'],
     { env: { ...process.env, HOST: '127.0.0.1' }, encoding: 'utf8', timeout: 15000 });
-  assert.strictEqual(cliWan.status, 0, cliWan.stdout + cliWan.stderr);
+  assert.strictEqual(cliWan.status, 1, cliWan.stdout + cliWan.stderr);
   assert.ok(cliWan.stdout.includes('FAIL ROUTER: ') && cliWan.stdout.includes('double NAT'), cliWan.stdout);
+  o = quiet();
+  await selftest({ port: 0, host: '127.0.0.1', out: o.out, publicIp: '203.0.113.5' });
+  assert.ok(o.lines.some(l => l.includes('--public alone is not enough')), o.lines.join('\n'));
   const badWan = spawnSync(process.execPath, [RELAY, '--selftest', '--wan', 'router.local'], { encoding: 'utf8', timeout: 5000 });
   assert.strictEqual(badWan.status, 2);
   assert.ok(badWan.stderr.includes('--wan needs an IP address'), badWan.stderr);
 
-  // 11. MTU safety: the largest movement datagram plus IPv6 (40) and UDP (8) headers fits the IPv4
-  // minimum reassembly size (576), so it never fragments, even inside a VPN tunnel; pack refuses more.
+  // 11. MTU safety: the largest movement datagram plus IPv6 (40) and UDP (8) headers stays far below any
+  // real link MTU (IPv6 guarantees 1280; 576 is what every IPv4 host must accept), even inside a VPN
+  // tunnel, so it does not fragment. Pack refuses anything larger.
   assert.ok(UDP.MAX + 40 + 8 <= 576, `UDP.MAX ${UDP.MAX}`);
   assert.strictEqual(udpPack(Buffer.alloc(16), 1, 0, Buffer.alloc(UDP.MAX - UDP.HEADER)).length, UDP.MAX);
   assert.strictEqual(udpPack(Buffer.alloc(16), 1, 0, Buffer.alloc(UDP.MAX - UDP.HEADER + 1)), null);

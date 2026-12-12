@@ -31,13 +31,13 @@ Disconnecting the host ends the session. Guests can reconnect while the host is 
 Ports: **TCP 7623 is required** (join, progress, rewards, and movement when UDP is off). **UDP 7623
 is optional** and only smooths movement, with the in-game host and the Node relay alike: forward the
 UDP port too when the relay hosts. Movement datagrams are at most 192 bytes (240 with IPv6 and UDP
-headers), well under the 576 bytes every IPv4 path must carry and IPv6's 1280, so they do not
-fragment, even through a VPN.
+headers), far below any real link MTU (IPv6 guarantees 1280), so they do not fragment, even
+through a VPN.
 
 **Plan B, agreed before the call:** if direct hosting fails, the host uses **Host & Play** in the launcher
 and shares the room code (see [Launcher room codes](#launcher-room-codes)). It needs no router setup and
-works behind carrier-grade NAT, double NAT and IPv6-only lines. Movement then always shows `TCP`; that
-is expected. A VPN such as Tailscale on both PCs also works: join the host's `100.x.y.z` address.
+works behind carrier-grade NAT, double NAT and IPv6-only lines. Movement then uses TCP (`Movement: TCP`);
+that is expected. A VPN such as Tailscale on both PCs also works: join the host's `100.x.y.z` address.
 
 Host, before inviting anyone:
 
@@ -56,32 +56,32 @@ Host, before inviting anyone:
 3. Close the game, then run `node server/relay.js --selftest --wan WAN-IP --public WEBSITE-IP` on the
    host PC (needs Node 18+). It binds TCP and UDP 7623, completes a local handshake, answers a UDP
    movement probe, labels this PC's addresses (home network, VPN, public) and gives the router verdict
-   from the table above. Nothing leaves the PC. `RESULT: PASS` means this PC can host on that port; a
-   `FAIL ROUTER:` line means direct hosting cannot work. Under WSL it checks WSL's ports, not Windows'.
+   from the table above. Nothing leaves the PC. `RESULT: PASS` means this PC can host on that port.
+   `RESULT: FAIL` after a `FAIL ROUTER:` line means direct hosting cannot work: use Plan B.
+   Under WSL it checks WSL's ports, not Windows'.
    Without Node, skip this step: use the table, and **Host game** reports port problems in the Multiplayer tab.
 4. On the router, forward TCP 7623 (and UDP 7623) to this PC's home network address (`192.168.x.x`
    or similar; the self-check names it). Give the PC a fixed address (DHCP reservation) so the forward
    keeps pointing at it.
 5. Press **Host game**. A line about UDP being unavailable means another program holds UDP 7623;
    co-op still works over TCP.
-6. **Windows Firewall.** The first time the game hosts, Windows asks whether `skyrecomp.exe` may
-   communicate. Tick **Private** and, if Windows calls this network Public, **Public** too, then **Allow
-   access**. The prompt can hide behind the game window: press Alt+Tab. Each launcher update installs
-   to a new `versions` folder, so the prompt appears again after an update. If you clicked **Cancel**,
-   Windows blocks the game silently: open **Windows Security > Firewall & network protection > Allow an
-   app through firewall**, find every `skyrecomp.exe` entry and tick both boxes (or remove the blocked
-   entries and host again). The self-check runs `node.exe` and tests this PC over loopback, which the
-   firewall never filters, so its PASS says nothing about the game's firewall rule.
+6. **Windows Firewall.** The first time the game hosts, Windows asks about `skyrecomp.exe`. Click
+   **Allow** (older Windows: tick **Private** and **Public** first). The prompt can hide behind the game:
+   press Alt+Tab. It returns after each launcher update, because each version installs to a new folder.
+   - Clicked **Cancel**? Open **Windows Security > Firewall & network protection > Allow an app through
+     firewall** and tick both boxes for every `skyrecomp.exe` entry.
+   - The self-check runs `node.exe` over loopback, which the firewall never filters, so its PASS says
+     nothing about the game's firewall rule.
 7. **Test from outside.** While you host, your friend enters `PUBLIC-IP:7623`, Room and Team under
    **Connect by address** in the launcher and clicks **Test connection** (or runs
-   `sst-network-check.exe PUBLIC-IP:7623 "Room" "Team" --udp`, omitting blank Room/Team). The button
-   shows the checker's lines and hint and gives up after 25 s. `PASS` plus `UDP PASS` is ideal; `PASS`
-   with `UDP unavailable` can still play. A **Note** under the result warns when the address cannot work
-   over the internet (a home network, loopback, `169.254` or IPv6 address, or a VPN/CGNAT `100.64` one).
-   This is the only real reachability test: there is no outside probe service. Testing your own public
-   IP from your own network often fails even when forwarding works (many routers lack NAT loopback),
-   so it proves nothing. `timed out` here, with step 2 showing a public WAN address, means the forward
-   or the firewall (step 6) is wrong.
+   `sst-network-check.exe PUBLIC-IP:7623 "Room" "Team" --udp`, omitting blank Room/Team). It gives up after 25 s.
+   - `PASS` plus `UDP PASS` is ideal; `PASS` with `UDP unavailable` can still play.
+   - `timed out` with a public WAN address in step 2: the forward or the firewall (step 6) is wrong.
+   - A **Note** under the result flags addresses that cannot work over the internet: home network,
+     loopback, `169.254`, IPv6, or `100.64` (VPN or carrier-grade NAT).
+   - SST has no outside probe service. To test alone, run Test connection from a second PC (or a
+     laptop) on a phone hotspot, or use a web open-port checker on TCP 7623 while you host. Testing your
+     own public IP from inside your network often fails even when forwarding works (no NAT loopback).
 
 What the guest sees (Multiplayer tab status, the hint under it, and in gameplay a short notice
 such as `Co-op join failed: ... Retrying...` or `Co-op join rejected: ...`):

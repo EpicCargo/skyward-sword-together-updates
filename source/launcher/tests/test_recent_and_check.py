@@ -54,7 +54,8 @@ class NetworkCheck(unittest.TestCase):
         self.assertTrue(any(x.startswith('PASS:') for x in r['lines']));self.assertTrue(r['udp'].startswith('UDP PASS'))
         self.assertEqual(self.argv(self.app.network_check('host.example','','')),['host.example:7623','--udp'])
         # A Team without a Room keeps its position: blank Room means public.
-        self.assertEqual(self.argv(self.app.network_check('[::1]:9000','','Blue')),['[::1]:9000','','Blue','--udp'])
+        v6=self.app.network_check('[::1]:9000','','Blue');self.assertEqual(self.argv(v6),['[::1]:9000','','Blue','--udp'])
+        self.assertTrue(v6['ok']);self.assertIn('reaches only a Node relay listening on IPv6',v6['note'])
         recent=self.app.recent_sessions();self.assertEqual([e['address'] for e in recent],['[::1]:9000','host.example:7623','203.0.113.5:7623'])
         stored=json.loads((self.app.root/'launcher-config.json').read_text())['recent']
         self.assertNotIn('Blue',json.dumps(stored));self.assertNotIn('My Room',json.dumps(stored))
