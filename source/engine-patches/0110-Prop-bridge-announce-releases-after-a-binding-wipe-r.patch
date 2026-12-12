@@ -1,0 +1,121 @@
+From b985b1a77088174f646c42b5a459d44f72bb310d Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Sat, 12 Dec 2026 01:52:52 -0500
+Subject: [PATCH] Prop bridge: announce releases after a binding wipe; re-rest
+ an orphaned throw
+
+A boss/trial latch or a failed discovery wipes the bindings' local_held while the ledger, the host and every peer still have this client as the holder, so a release inside that window was never announced. After a complete discovery the ledger now hands each held key back to its live actor (CARRY continues, or THROW/PLACE goes out); a held key with no actor left gets one DROP; a key a teammate owns by then just ends. A same-area reload seen by the game thread first sends its DROPs there.
+
+Observers: a THROW keeps the pre-lift floor, so a stream that ends with no PLACE or BREAK (the thrower disconnected, left or stalled) parks the object there instead of leaving it at the last flight sample.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ runtime/hle/sst_prop_bridge.h | 60 +++++++++++++++++++++++++++++++++--
+ 1 file changed, 57 insertions(+), 3 deletions(-)
+
+diff --git a/runtime/hle/sst_prop_bridge.h b/runtime/hle/sst_prop_bridge.h
+index 2ce11af..66dc72d 100644
+--- a/runtime/hle/sst_prop_bridge.h
++++ b/runtime/hle/sst_prop_bridge.h
+@@ -41,7 +41,7 @@ struct {uint64_t received,carry_denied,carried_presented,placed_presented,last_s
+     sst_prop_presentation_stats;
+ struct {uint64_t walks,last_nodes,last_bindings,failures;} sst_prop_discovery_stats;
+ // Optional 0x36 lifecycle counters. Kept off the [sst-props] trace line so its format is stable.
+-struct {uint64_t events,snapshots,revoked,denied,drops_sent,drops_refused,drop_presented,break_seen,breaks_sent,revoke_putdowns;}
++struct {uint64_t events,snapshots,revoked,denied,drops_sent,drops_refused,drop_presented,break_seen,breaks_sent,revoke_putdowns,reclaimed;}
+     sst_prop_lifecycle_stats;
+ 
+ // Sender ledger (docs/object-sync-next.md, wiring step 1). A new transport session never
+@@ -328,6 +328,53 @@ static bool prop_roster(const SstScene *scene) {
+     return sst_props_roster(&props_bridge.state, live, live_count);
+ }
+ 
++// A boss/trial latch, a discovery or roster failure and a load change wipe the bindings' local_held
++// while the ledger (and so the host and every peer) still has this client as the holder. Without
++// this, a release inside that window was never announced: peers parked the pot at its old rest and
++// the carrier's copy sat somewhere else. After a complete discovery, hand each ledger-held key
++// back to its live binding, so the actor's next callback continues the CARRY or announces the
++// release (THROW/PLACE). A held key with no actor left gets a DROP: its fate was not observed, so
++// peers re-rest their copy instead of deleting it. No guest memory is touched here.
++static void prop_reclaim(void) {
++    SstPropLocal *ledger = prop_ledger();
++    if (!ledger->initialized) return;
++    for (unsigned i = 0; i < SST_PROP_LOCAL; i++) {
++        SstPropLocalTrack *t = &ledger->tracks[i];
++        if (!t->used || t->revoked || (t->last.phase != SST_PROP_CARRY && t->last.phase != SST_PROP_THROW)) continue;
++        PropBinding *b = NULL;
++        for (unsigned j = 0; j < SST_PROPS && !b; j++)
++            if (props_bridge.bindings[j].seen && sst_prop_key_equal(&props_bridge.bindings[j].key, &t->key))
++                b = &props_bridge.bindings[j];
++        // Still followed by its actor callback. A contested lift is in this state too: the claim
++        // must stay until the host's REVOKE arrives, even with the winner's CARRY already accepted.
++        if (b && (b->local_held || b->local_placed)) continue;
++        // Unfollowed, and someone else's accepted stream or a host snapshot owns this key now (the
++        // host let them lift it once our CARRY went stale): the old claim ends, nothing to announce.
++        SstProp current;
++        if (sst_props_get_any(&props_bridge.state, &t->key, sst_now_ms(), &current) && current.from != sst_net_my_id()) {
++            memset(t, 0, sizeof *t); continue;
++        }
++        if (b) {
++            b->local_held = true; b->last_sent = t->last; b->has_last = true;
++            sst_prop_lifecycle_stats.reclaimed++;
++            if (ENV("SST_TRACE")) LOG("[sst-prop] reclaim id=%u seq=%u\n", t->key.placed_id, t->last.sequence);
++            continue;
++        }
++        SstProp drop = t->last; drop.phase = SST_PROP_DROP; drop.sequence = ++props_bridge.sequence;
++        memset(drop.velocity, 0, sizeof drop.velocity); drop.holder = 0;
++        if (!sst_prop_event_valid(&drop) || !sst_prop_local_outgoing(ledger, &drop)) continue; // ends the track
++        (void)sst_props_update(&props_bridge.state, sst_net_my_id(), props_bridge.generation, &drop, sst_now_ms());
++        prop_send_drops(&drop, 1);
++    }
++}
++// Same area, new player instance (respawn/continue/reload): the old instance's held objects are
++// gone. The render thread's SCENE path sends these DROPs too; whichever runs first wins, and the
++// released tracks cannot be reclaimed by the respawned actors.
++static void prop_reload_release(void) {
++    SstProp drops[SST_PROP_LOCAL];
++    size_t count = sst_prop_local_release(prop_ledger(), drops, SST_PROP_LOCAL);
++    if (count) prop_send_drops(drops, count);
++}
+ static void prop_tick(SstLocal l, uint32_t load, bool allowed, bool pause) {
+     pthread_mutex_lock(&props_bridge.mu);
+     uint32_t gen = sst_net_generation();
+@@ -344,6 +391,8 @@ static void prop_tick(SstLocal l, uint32_t load, bool allowed, bool pause) {
+     }
+     if (props_bridge.load != load ||
+         !sst_world_same_area(&props_bridge.scene, &l.scene)) {
++        if (props_bridge.load && props_bridge.load != load && sst_world_same_area(&props_bridge.scene, &l.scene))
++            prop_reload_release();
+         prop_clear(); props_bridge.scene = l.scene; props_bridge.load = load;
+         props_bridge.generation = gen;
+     } else if (props_bridge.generation != gen) {
+@@ -364,6 +413,7 @@ static void prop_tick(SstLocal l, uint32_t load, bool allowed, bool pause) {
+         // carry's cleanup for its exact, independently validated actor callback.
+         prop_suspend(); goto done;
+     }
++    prop_reclaim();
+     // Before the roster refresh: a DROP/BREAK is typically followed at once by its sender's
+     // SCENE, and the refreshed roster would retire that sender before its last event lands.
+     // A queued CARRY older than an accepted DROP then loses to the sequence watermark.
+@@ -713,12 +763,16 @@ static void prop_execute(Cpu *c, GuestFn original) {
+                     sst_prop_presentation_stats.placed_presented++;
+                     // A packet's PLACE may still be a release transition. It is
+                     // not a stationary native observation for future restoration.
+-                    sst_prop_rest_reset(&b->rest);
++                    // A THROW keeps the pre-lift floor: if its stream ends with no PLACE or
++                    // BREAK (the thrower disconnected, left or paused mid-flight), the object
++                    // is parked there like an expired CARRY instead of being left in mid-air.
++                    if(target.phase!=SST_PROP_THROW || !b->rest.ready)sst_prop_rest_reset(&b->rest);
+                 }
+                 sst_prop_presentation_stats.last_sequence=target.sequence;
+                 sst_prop_presentation_stats.last_owner=target.from;
+                 prop_target_apply(b,&target);
+-                b->remote_held = target.phase == SST_PROP_CARRY;
++                b->remote_held = target.phase == SST_PROP_CARRY ||
++                    (target.phase == SST_PROP_THROW && b->rest.ready);
+             }
+         }
+         pthread_mutex_unlock(&props_bridge.mu);
+-- 
+2.43.0
+

@@ -344,6 +344,7 @@ test: run/prop_host_test
 test: run/prop_capacity_test
 test: run/prop_lifecycle_test
 test: run/prop_contention_test
+test: run/carry_events_test
 test: run/prop_event_net_test
 test: run/prop_event_host_test
 test: run/scene_history_test
@@ -425,6 +426,9 @@ $(B)/prop_lifecycle_test: tests/prop_lifecycle_test.c src/sst_props.c $(HDR) | $
 
 $(B)/prop_contention_test: tests/prop_contention_test.c src/sst_props.c $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/prop_contention_test.c src/sst_props.c -lm
+
+$(B)/carry_events_test: tests/carry_events_test.c src/sst_props.c $(HDR) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/carry_events_test.c src/sst_props.c -lm
 
 $(B)/prop_event_net_test: tests/prop_event_net_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/prop_event_net_test.c $(filter-out src/sst_net.c,$(LIB)) $(LDLIBS)
@@ -646,7 +650,7 @@ COV_PROFDATA ?= $(firstword $(shell command -v llvm-profdata-$(COV_LLVM_MAJOR) l
 COV_LLVM_COV ?= $(firstword $(shell command -v llvm-cov-$(COV_LLVM_MAJOR) llvm-cov 2>/dev/null))
 COV_CFLAGS := -O0 -g -Wall -Wextra -std=c11 -D_GNU_SOURCE -fprofile-instr-generate -fcoverage-mapping
 COV_TESTS := backup_safety_test chest_test chest_rewards_test pickup_state_test pickup_net_test pickup_host_test \
-	prop_state_test prop_roster_test prop_net_test prop_host_test prop_lifecycle_test prop_contention_test \
+	prop_state_test prop_roster_test prop_net_test prop_host_test prop_lifecycle_test prop_contention_test carry_events_test \
 	prop_event_net_test prop_event_host_test prop_defeat_test world_test spawn_test stream_test defeat_test \
 	motion_test animation_test avatar_test geometry_only_test phase_admission_test unit census_test \
 	scene_history_test scene_incarnation_test scene_reload_test flag_spill_test enemy_anim_test \

@@ -168,12 +168,27 @@ static void revoke_puts_down(const SstPropNativeDescriptor *d) {
     printf("profile%u: REVOKE put-down requested once, PLACE still refused PASS\n", d->profile);
 }
 
+// 11: the lower-ID winner's CARRY lands in local state before the host's REVOKE (the usual order
+// through a relay). The loser's ledger claim must survive until the REVOKE, or no put-down runs.
+static void revoke_after_winner_carry(const SstPropNativeDescriptor *d) {
+    unsetenv("SST_PROP_REVOKE_PUTDOWN"); putdown_requests = 0;
+    uint16_t saved = local_player_id; local_player_id = 3;
+    local_carry(d); uint32_t acquired = captured.sequence;
+    now_ms = 1020; send_remote(1, SST_PROP_CARRY); now_ms = 1040; tick(); execute(); now_ms = 1073; tick();
+    assert(sends == 1); // local state already refuses the loser's CARRY
+    revoke_captured(2, acquired); assert(sst_prop_lifecycle_stats.revoked == 1);
+    now_ms = 1100; execute();
+    assert(putdown_requests == 1 && putdown_player == player && sends == 1);
+    local_player_id = saved;
+    printf("profile%u: REVOKE after the winner's CARRY still puts the object down PASS\n", d->profile);
+}
+
 int main(int argc, char **argv) {
     unsigned mode = argc > 1 ? (unsigned)atoi(argv[1]) : 0;
     void (*cases[])(const SstPropNativeDescriptor *) = {revoke_stops_stream, stale_revoke_ignored,
         room_change_drop_game_thread, room_change_drop_render_thread, room_change_without_transport,
         remote_drop_restores_floor, host_place_snapshot, remote_break_tombstone, break_before_departure,
-        revoke_puts_down};
+        revoke_puts_down, revoke_after_winner_carry};
     const unsigned count = sizeof cases / sizeof cases[0];
     for (unsigned c = 1; c <= count; c++) {
         if (mode && mode != c) continue;

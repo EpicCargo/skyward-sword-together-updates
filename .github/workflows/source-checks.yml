@@ -48,7 +48,7 @@ jobs:
             build/rejoin_test build/remote_frame_test build/motion_queue_test \
             build/enemy_motion_merge_test build/pickup_net_test \
             build/carry_cohort_test build/resource_pose_test build/resource_model_test build/resource_world_test build/rig_test build/motion_reconcile_test build/enemy_anim_test \
-            build/prop_lifecycle_test build/prop_contention_test build/prop_event_host_test build/prop_event_net_test \
+            build/prop_lifecycle_test build/prop_contention_test build/carry_events_test build/prop_event_host_test build/prop_event_net_test \
             build/net_regress_test build/host_id_wrap_test build/host_slow_reader_test build/skel_host_test build/lifecycle_soak_test build/soak4_agent \
             build/probe_tracks_test build/pose_probe_test build/animation_test \
             build/render_local_test build/geometry_only_test build/phase_admission_test build/notice_test build/notice_net_test \
@@ -98,7 +98,7 @@ jobs:
           ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
             client/build/backup_safety_test
           client/build/notice_net_test
-          for check in prop_lifecycle_test prop_contention_test prop_event_host_test prop_event_net_test; do
+          for check in prop_lifecycle_test prop_contention_test carry_events_test prop_event_host_test prop_event_net_test; do
             ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 "client/build/$check"
           done
           ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
@@ -200,7 +200,12 @@ jobs:
             -Wl,--gc-sections -I engine/runtime tests/prop_bridge_lifecycle_test.c \
             client/src/sst_props.c client/src/sst_world.c -lpthread -lm \
             -o build/source-checks/prop-lifecycle
-          for mode in {1..10}; do build/source-checks/prop-lifecycle "$mode"; done
+          for mode in {1..11}; do build/source-checks/prop-lifecycle "$mode"; done
+          clang "${flags[@]}" -Wno-unused-function -ffunction-sections -fdata-sections \
+            -Wl,--gc-sections -I engine/runtime tests/prop_bridge_carry_events_test.c \
+            client/src/sst_props.c client/src/sst_world.c -lpthread -lm \
+            -o build/source-checks/prop-carry-events
+          for mode in {1..14}; do build/source-checks/prop-carry-events "$mode"; done
           clang "${flags[@]}" -I client/src validation/prop_capacity_test.c \
             client/src/sst_props.c -lm -o build/source-checks/prop-capacity
           for mode in 1 2 3; do build/source-checks/prop-capacity "$mode"; done
