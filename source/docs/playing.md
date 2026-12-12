@@ -18,9 +18,9 @@ their own save"); COOP-REMAINING.md priority 1 ("A real two-PC internet session 
    existing SST folder that holds `skyrecomp.ini` and `save/`.
 3. Press **Update & Play**. The first run builds the game in the SST window, which takes a while.
    Fewer compiler jobs use less memory.
-4. Later, **Update & Play** fetches the newest build. **Play installed build** works when the
-   update channel is offline. **Roll back runtime** returns to the previous build; it never
-   restores or deletes saves.
+4. Later, **Update & Play** fetches the newest build. **Play without updating** works when the
+   update server is offline. **Go back to previous version** (under **Game folder & settings**)
+   returns to the previous build; it never restores or deletes saves.
 
 Everyone must run the same build. A different build is refused with
 `Update the mod: protocol mismatch (you N, host M)`.
@@ -30,11 +30,11 @@ validated for co-op.
 
 <!-- Sources: launcher/README.txt ("Players" section: ZIP names, Python 3 on Linux, game files never
 included, existing folder with skyrecomp.ini and save/, compiler jobs, rollback never alters saves,
-"Play installed build is available when the channel is offline", 60 FPS);
+"Play installed build is available when the channel is offline", renamed "Play without updating" in the launcher, 60 FPS);
 launcher/build_bundle.py (SST-Launcher-Windows.zip, SST-Launcher-Linux.zip, "SST Update and Play.exe",
 "Start SST.sh"); launcher/sst_launcher.py line ~683-689 (button labels "Update & Play",
-"Play installed build", "Game folder & settings", "Save and settings folder", "Roll back runtime",
-text "Rollback changes the runtime only. It never restores or deletes your saves.");
+"Play without updating", "Game folder & settings", "Save and settings folder", "Go back to previous version",
+text "Going back changes the SST version only. It never restores or deletes your saves.");
 client/src/sst_host.c:399 (protocol mismatch text); docs/hosting.md (60 FPS, 120 FPS not validated). -->
 
 ## Ways to play together
@@ -46,7 +46,7 @@ example `K7QM3X`). Friends type it and click **Join & Play**. No router setup is
 launcher running while you play. A room ends when the host leaves or after 6 hours; then the host
 makes a new one. **Leave room** ends the online connection; the game can continue offline.
 
-**Recent sessions.** The launcher lists the last 8 room codes you joined and direct hosts that
+**Recent sessions** (a fold-out section). The launcher lists the last 8 room codes you joined and direct hosts that
 passed **Test connection**, with how long ago. **Join again** rejoins a room code (codes older than
 6 hours have expired); **Use again** fills in a direct address. **Forget** and **Clear list** remove
 entries. Only the code or address and the time are kept, in the launcher settings: no names, Room,
@@ -57,7 +57,7 @@ Team must match the host exactly (case-sensitive; a blank Room is the same as `p
 The host presses **Host game** (default port 7623). Friends type the host's address, such as
 `192.168.1.50:7623`, and press **Join game**. On a LAN use the host's LAN address; over the
 internet the host must forward ports or use a VPN such as Tailscale. Before joining, a friend can
-enter the host's address, Room and Team under **Direct host** in the launcher and click **Test
+enter the host's address, room name and team name under **Connect by address** in the launcher and click **Test
 connection**: it runs the bundled network checker (with the UDP check) and shows its PASS/FAIL lines
 and hint. It works while the game is running.
 
@@ -188,7 +188,7 @@ docs/hosting.md failure table (Room/Team and protocol mismatch are final); COOP-
 To restore a backup, use the launcher:
 
 1. Close the game. The launcher refuses to restore while SST is running.
-2. Open **Restore a backup** and click **Show backups**. Each backup shows its time, size and save
+2. Open **Restore a save backup** and click **Show backups**. Each backup shows its time, size and save
    files. The oldest one is marked **pre-co-op baseline**.
 3. Click **Restore** on the backup you want. The launcher lists every save file it will replace or
    add, then asks you to confirm.

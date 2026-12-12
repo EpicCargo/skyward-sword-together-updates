@@ -6,7 +6,7 @@ import socket, ssl, stat, subprocess, sys, tempfile, threading, time, urllib.err
 from pathlib import Path, PurePosixPath
 
 APP_ID = 'skyward-sword-together'
-LAUNCHER_VERSION = 8
+LAUNCHER_VERSION = 9
 MAX_JSON = 8 * 1024 * 1024
 MAX_ARCHIVE = 512 * 1024 * 1024
 MAX_EXPANDED = 3 * 1024 * 1024 * 1024
@@ -54,6 +54,12 @@ def direct_field(value, label):
 
 def recent_key(entry):
     return entry['kind']+':'+(entry.get('code') or entry.get('address'))
+
+# Which fold-out sections of the launcher page are open. The page gets a new port (origin) on every
+# start, so browser storage alone would forget this; only these ids and booleans are ever kept.
+UI_SECTIONS=('recent-box','direct-box','problem-box','restore-box','settings')
+def clean_ui_open(value):
+    return {k:v for k,v in value.items() if k in UI_SECTIONS and isinstance(v,bool)} if isinstance(value,dict) else {}
 
 def clean_recent(items, now=None):
     """Keep only well-formed entries, newest first, without duplicates; labels are rebuilt."""
@@ -134,9 +140,9 @@ def location(value: str, base: str|None=None) -> str:
         elif base:value=str(Path(base).parent/value)
     u=urllib.parse.urlparse(value)
     if base and urllib.parse.urlparse(base).scheme in {'https','http'} and u.scheme not in {'https','http'}:
-        raise UpdateError('Online channels cannot read local update files.')
+        raise UpdateError('An online update address cannot read update files from this PC.')
     if base and urllib.parse.urlparse(base).scheme=='https' and u.scheme=='http':
-        raise UpdateError('An HTTPS update channel cannot name plain HTTP downloads.')
+        raise UpdateError('An HTTPS update address cannot name plain HTTP downloads.')
     if os.name=='nt' and len(value)>2 and value[0].isalpha() and value[1]==':' and value[2] in '/\\':return str(Path(value).absolute())
     if u.scheme in {'https','file'}:return value
     if u.scheme=='http' and u.hostname in {'127.0.0.1','localhost','::1'}:return value
@@ -160,13 +166,13 @@ class _HttpsRedirects(urllib.request.HTTPRedirectHandler):
         if urllib.parse.urlparse(req.full_url).scheme=='https' and urllib.parse.urlparse(newurl).scheme!='https':
             fp.close();raise UpdateError('An update redirected away from HTTPS.')
         if self.pinned and not pinned_url_ok(newurl):
-            fp.close();raise UpdateError('An update from the official channel redirected away from GitHub.')
+            fp.close();raise UpdateError('An update from the official update server redirected away from GitHub.')
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 def open_source(value: str, ca_file: Path|None=None, timeout=45, channel: str|None=None):
     # channel: the feed this file was named by. The default feed and everything it names are host-pinned.
     u=urllib.parse.urlparse(value);pinned=DEFAULT_FEED in (value,channel)
-    if pinned and not pinned_url_ok(value):raise UpdateError('The official update channel may only download from GitHub over HTTPS.')
+    if pinned and not pinned_url_ok(value):raise UpdateError('The official update server may only download from GitHub over https://.')
     if not u.scheme or (os.name=='nt' and re.match(r'^[A-Za-z]:[\\/]',value)):
         return Path(value).open('rb')
     ctx=ssl.create_default_context(cafile=str(ca_file) if ca_file and ca_file.exists() else None)
@@ -175,7 +181,7 @@ def open_source(value: str, ca_file: Path|None=None, timeout=45, channel: str|No
     response=urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx),redirects).open(request,timeout=timeout)
     final=urllib.parse.urlparse(response.geturl())
     if u.scheme=='https' and final.scheme!='https': response.close();raise UpdateError('An update redirected away from HTTPS.')
-    if pinned and not pinned_url_ok(response.geturl()): response.close();raise UpdateError('An update from the official channel redirected away from GitHub.')
+    if pinned and not pinned_url_ok(response.geturl()): response.close();raise UpdateError('An update from the official update server redirected away from GitHub.')
     return response
 
 def fetch_json(value: str, ca_file=None, expected=None, timeout=45, channel=None):
@@ -183,15 +189,15 @@ def fetch_json(value: str, ca_file=None, expected=None, timeout=45, channel=None
     # they must still become UpdateError so check() can fall back to the installed build.
     try:
         with open_source(value,ca_file,timeout,channel) as f: raw=f.read(MAX_JSON+1)
-    except http.client.HTTPException as exc: raise UpdateError('The update channel did not answer over HTTP.') from exc
+    except http.client.HTTPException as exc: raise UpdateError('The update server did not answer.') from exc
     if len(raw)>MAX_JSON: raise UpdateError('Update metadata is too large.')
     if expected and hashlib.sha256(raw).hexdigest()!=expected: raise UpdateError('Update metadata checksum mismatch.')
     try: return json.loads(raw)
-    except (ValueError,RecursionError) as exc: raise UpdateError('The update channel did not return valid metadata.') from exc
+    except (ValueError,RecursionError) as exc: raise UpdateError('The update server did not send a valid SST update list.') from exc
 
 def validate_manifest(data):
     if not isinstance(data,dict) or data.get('schema')!=1 or data.get('app')!=APP_ID or not isinstance(data.get('files'),dict):
-        raise UpdateError('This is not an SST runtime manifest.')
+        raise UpdateError('This is not an SST update file list.')
     files=data['files'];seen=set();total=0
     if not 1<=len(files)<=30000: raise UpdateError('Unexpected update file count.')
     for name,meta in files.items():
@@ -502,7 +508,7 @@ class Launcher:
         self.online=None
         self._online_lock=threading.RLock();self._online_epoch=0;self._closing=False
         self.config.setdefault('room_service',DEFAULT_ROOM_SERVICE)
-        self.config['recent']=clean_recent(self.config.get('recent'))
+        self.config['recent']=clean_recent(self.config.get('recent'));self.config['ui_open']=clean_ui_open(self.config.get('ui_open'))
         self._config_lock=threading.RLock();self._check_lock=threading.Lock()
 
     def report(self,message,progress=None):
@@ -513,7 +519,7 @@ class Launcher:
     def snapshot(self):
         with self.mutex: result=dict(self.status)
         result.update({'app':APP_ID,'launcher_version':LAUNCHER_VERSION,'platform':self.platform,'active':self.state.get('active'),
-                       'previous':self.state.get('previous'),'config':{k:v for k,v in self.config.items() if k!='recent'},'recent':self.recent_sessions(),'running':bool(self.game and self.game.poll() is None),
+                       'previous':self.state.get('previous'),'config':{k:v for k,v in self.config.items() if k not in ('recent','ui_open')},'recent':self.recent_sessions(),'ui_open':dict(self.config.get('ui_open') or {}),'running':bool(self.game and self.game.poll() is None),
                        'latest':self.feed.get('release') if self.feed else None})
         online=self.online
         result['online']=online.snapshot() if online else {'state':'offline','code':'','role':''}
@@ -549,7 +555,7 @@ class Launcher:
                 if name=='room_service':
                     if value:
                         parsed=urllib.parse.urlsplit(value)
-                        if parsed.scheme not in {'https','http'} or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment or (parsed.scheme=='http' and parsed.hostname not in {'127.0.0.1','localhost','::1'}):raise UpdateError('Use an HTTPS room service. Development HTTP is loopback only.')
+                        if parsed.scheme not in {'https','http'} or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment or (parsed.scheme=='http' and parsed.hostname not in {'127.0.0.1','localhost','::1'}):raise UpdateError('The room server address must start with https:// (http:// works only for a server on this PC).')
                 elif name=='feed':location(value)
                 elif value:value=str(Path(value).expanduser().absolute())
                 candidate[name]=value
@@ -557,7 +563,7 @@ class Launcher:
         for key in ['data_dir','game_dir']:
             if candidate.get(key):
                 chosen=Path(candidate[key]).resolve()
-                if any(chosen.is_relative_to((self.root/folder).resolve()) for folder in ['versions','cache','launcher-runtime']):raise UpdateError('Game files and saves must stay outside managed runtime folders.')
+                if any(chosen.is_relative_to((self.root/folder).resolve()) for folder in ['versions','cache','launcher-runtime']):raise UpdateError('Game files and saves must stay outside the launcher\'s own versions, cache and launcher-runtime folders.')
         atomic_json(self.root/'launcher-config.json',candidate)
         self.config=candidate
 
@@ -574,6 +580,15 @@ class Launcher:
             candidate=dict(self.config);candidate['recent']=clean_recent(items)
             atomic_json(self.root/'launcher-config.json',candidate)
             self.config=candidate
+
+    def set_ui_open(self, section, is_open):
+        """Remember one fold-out section's state. Allowed while the game runs or an update is busy."""
+        if section not in UI_SECTIONS or not isinstance(is_open,bool):raise UpdateError('Invalid page section.')
+        with self._config_lock:
+            candidate=dict(self.config);candidate['ui_open']={**clean_ui_open(self.config.get('ui_open')),section:is_open}
+            atomic_json(self.root/'launcher-config.json',candidate)
+            self.config=candidate
+        return dict(candidate['ui_open'])
 
     def remember_session(self, kind, value):
         """Put a joined room code or a tested direct address first. Never fails the join itself."""
@@ -593,7 +608,7 @@ class Launcher:
 
     def network_checker(self):
         name='sst-network-check.exe' if self.platform.startswith('windows') else 'sst-network-check'
-        missing='This SST runtime has no verified connection checker. Update SST, then try again.'
+        missing='This SST version has no verified connection checker. Update SST, then try again.'
         try:folder=self.active_dir()
         except UpdateError:raise UpdateError('Install an SST release first with Update & Play.') from None
         manifest=read_json(folder/'installed-manifest.json',{})
@@ -645,7 +660,7 @@ class Launcher:
 
     def _channel(self, source):
         data=fetch_json(source,self.ca)
-        if not isinstance(data,dict) or data.get('schema')!=1 or data.get('app')!=APP_ID or not isinstance(data.get('release'),dict):raise UpdateError('This channel is not for Skyward Sword Together.')
+        if not isinstance(data,dict) or data.get('schema')!=1 or data.get('app')!=APP_ID or not isinstance(data.get('release'),dict):raise UpdateError('This update address is not for Skyward Sword Together.')
         release=data['release'];rid=release.get('id','')
         if not release_id_ok(rid):raise UpdateError('Invalid release identifier.')
         if type(release.get('sequence'))!=int or type(release.get('protocol'))!=int:raise UpdateError('Invalid release version.')
@@ -951,7 +966,7 @@ class Launcher:
         manifest=read_json(self.active_dir()/'installed-manifest.json',{})
         for name in ['__init__.py','sst_online.py','sst_online_transport.py']:
             path=folder/name;expected=manifest.get('files',{}).get('online/'+name,{})
-            if not path.is_file() or path.is_symlink() or digest(path)!=expected.get('sha256'):raise UpdateError('Update to an online-enabled SST runtime before joining.')
+            if not path.is_file() or path.is_symlink() or digest(path)!=expected.get('sha256'):raise UpdateError('Update SST to a version with online rooms before joining.')
         for name in list(sys.modules):
             if name=='_sst_online_runtime' or name.startswith('_sst_online_runtime.'):del sys.modules[name]
         spec=importlib.util.spec_from_file_location('_sst_online_runtime',folder/'__init__.py',submodule_search_locations=[str(folder)])
@@ -1334,7 +1349,7 @@ class Launcher:
         manifest=read_json(self.active_dir()/'installed-manifest.json',{})
         expected=manifest.get('files',{}).get(helper.name,{})
         if helper.is_symlink() or not helper.is_file() or helper.stat().st_size!=expected.get('size') or digest(helper)!=expected.get('sha256'):
-            raise UpdateError('Update to an online-enabled SST runtime before hosting.')
+            raise UpdateError('Update SST to a version with online rooms before hosting.')
         # Launcher4 installed every companion as0644. Repair this exact verified
         # helper when a Launcher5 upgrade reuses an already installed runtime.
         if self.platform.startswith('linux') and os.name!='nt':helper.chmod(0o755)
@@ -1345,7 +1360,7 @@ class Launcher:
         with self.mutex:self.status.update(busy=True,error=None,progress=0)
         try:
             with self.install_lock():
-                if self.online and action in {'update','update-play','rollback','setup'}:raise UpdateError('Leave the online room before updating or changing the runtime.')
+                if self.online and action in {'update','update-play','rollback','setup'}:raise UpdateError('Leave the online room before updating or changing the SST version.')
                 self.state=read_json(self.root/'launcher-state.json',self.state)
                 if action=='check':self.report(self.check_summary(self.check()),100)
                 elif action in {'update','update-play'}:
@@ -1441,13 +1456,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     try:self.server.app.online_action(action,code)
                     except Exception:pass
                 threading.Thread(target=online_work,daemon=True).start();self.send(202,{'ok':True})
-            elif self.path in ('/api/network-check','/api/recent'):
+            elif self.path in ('/api/network-check','/api/recent','/api/ui'):
                 # Answered in place: a refused test must not overwrite the launcher's own status line.
                 try:
                     if self.path=='/api/network-check':
                         fields=[data.get(k,'') for k in ('address','room','team')]
                         if not all(isinstance(v,str) for v in fields):raise UpdateError('Invalid connection test.')
                         self.send(200,self.server.app.network_check(*fields))
+                    elif self.path=='/api/ui':self.send(200,{'ui_open':self.server.app.set_ui_open(data.get('section'),data.get('open'))})
                     elif data.get('action')=='forget' and isinstance(data.get('id'),str):self.send(200,{'recent':self.server.app.forget_session(data['id'])})
                     elif data.get('action')=='clear':self.send(200,{'recent':self.server.app.forget_session(None)})
                     else:raise UpdateError('Invalid recent sessions action.')
@@ -1462,22 +1478,142 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send(400,{'error':str(exc)})
 
 UI = r'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Skyward Sword Together · Update & Play</title>
-<style>:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#101b22;color:#ecf3ee}body{max-width:850px;margin:7vh auto;padding:24px}small,.muted{color:#aebfb7}h1{font-size:clamp(28px,5vw,46px);margin:.35em 0}header{border-left:4px solid #c7b272;padding-left:22px}main{margin-top:32px;background:#1a2a30;border:1px solid #3b4e50;border-radius:18px;padding:26px}button{border:1px solid #61766f;background:#243b41;color:#fff;border-radius:10px;padding:13px 20px;cursor:pointer;font-weight:650}button.primary{background:#c6b67f;color:#172328;border:0;font-size:20px;padding:18px 30px}button:disabled{opacity:.5;cursor:wait}.row{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:18px 0}progress{width:100%;height:14px;accent-color:#c6b67f}input,select{width:100%;box-sizing:border-box;background:#101b22;color:#eaf1ed;border:1px solid #4c6263;border-radius:8px;padding:12px;margin:6px 0 14px}label{display:block;color:#cbd8d1}details{margin-top:24px}summary{cursor:pointer}.error{color:#ffb5a7}table{width:100%;border-collapse:collapse;margin:10px 0}td,th{text-align:left;padding:6px 8px;border-bottom:1px solid #3b4e50;font-size:14px}.badge{border:1px solid #c7b272;color:#dacb97;border-radius:10px;padding:2px 8px;font-size:12px;margin-left:6px}.pill{border:1px solid #526963;border-radius:18px;padding:5px 11px;font-size:13px}footer{font-size:13px;margin-top:25px;color:#acbbb7}a{color:#dacb97}pre.check{white-space:pre-wrap;background:#101b22;border:1px solid #3b4e50;border-radius:8px;padding:10px;margin:6px 0}</style>
-<header><small>SKYWARD SWORD TOGETHER</small><h1>Update once. Play together.</h1><p class="muted">Your game files and saves stay with you. The launcher handles SST updates.</p></header>
-<main><div class="row"><span class="pill" id="version">No runtime installed</span><span class="pill" id="protocol">Testing build</span><span class="pill" id="launcher">Launcher</span></div><p id="message">Connecting to the local launcher…</p><progress id="progress" max="100" value="0"></progress>
-<div class="row"><button class="primary" data-action="update-play">Update & Play</button><button data-action="play">Play installed build</button><button data-action="setup">Open game setup</button></div><p class="muted" id="notes">First time? Choose your prepared SSHD1.0.0 game folder below. Game files are not included.</p>
-<section><h2>Play online</h2><p class="muted">Create a room and share its code, or enter your friend's code. No router setup or VPN. Start an online room before launching the game.</p><div class="row"><button data-online="host">Host &amp; Play</button><input id="room-code" maxlength="9" placeholder="Room code" autocomplete="off"><button data-online="join">Join &amp; Play</button><button data-online="leave">Leave room</button></div><p id="online-status" class="muted">Online service is not configured yet.</p><p class="muted">Closing the launcher ends its online room. You can close the browser tab and leave the launcher running.</p>
-<h3>Recent sessions</h3><p class="muted">Room codes you join and direct hosts that pass Test connection. Only the code or address and the time are kept, in the launcher settings. No names, Room, Team or passwords.</p><table id="recent" hidden><tbody></tbody></table><div class="row"><button id="recent-clear" hidden>Clear list</button></div>
-<h3>Direct host</h3><p class="muted">For a friend hosting with <b>Host game</b> in ESC -&gt; Multiplayer, or a relay. Test the address here, then enter the same Host, Room and Team in ESC -&gt; Multiplayer. The test works while SST is running.</p><div class="row"><input id="direct-address" style="flex:2 1 220px" placeholder="Host:port, e.g. 203.0.113.5:7623" maxlength="300" autocomplete="off"><input id="direct-room" style="flex:1 1 120px" placeholder="Room (blank: public)" maxlength="63" autocomplete="off"><input id="direct-team" style="flex:1 1 120px" placeholder="Team (optional)" maxlength="63" autocomplete="off"><button id="net-check">Test connection</button></div><div id="net-check-result" class="muted"></div></section>
-<section><h2>Report a problem</h2><p class="muted">Save diagnostics writes one ZIP with the latest game and launcher logs, your SST version and protocol, and basic PC info (OS, RAM, GPU). Home folders, emails, room codes, IP addresses and session tokens are removed. Saves and game files are never included. Nothing is uploaded; send the ZIP yourself.</p><div class="row"><input id="diag-folder" placeholder="Folder (blank: Desktop or Downloads)" autocomplete="off"><button id="browse-diag">Browse</button><button id="diagnostics">Save diagnostics</button></div><p id="diag-result" class="muted"></p></section>
-<section><h2>Restore a backup</h2><p class="muted">SST copies your save before co-op progress is first written into it. Pick a backup to put its save files back. The launcher first makes a fresh backup of your current save, copies only save files (never unsaved-world.bin), checks every copy and deletes nothing. Close the game first.</p><div class="row"><button id="backups-load">Show backups</button></div><table id="backups" hidden><thead><tr><th>Time</th><th>Size</th><th>Files</th><th></th></tr></thead><tbody></tbody></table><p id="backups-note" class="muted"></p><p id="restore-result" class="muted"></p></section>
-<details id="settings"><summary>Game folder & settings</summary><p class="muted">Choose these once. To keep an older SST save, select its existing folder containing skyrecomp.ini and save/ as the save/settings folder.</p>
-<label>Prepared game folder<div class="row"><input id="game_dir" placeholder="Folder containing exefs/ and romfs.bin"><button id="browse-game">Browse</button></div></label>
-<label>Save and settings folder<div class="row"><input id="data_dir"><button id="browse-data">Browse</button></div></label>
-<label for="setup_jobs">First-time setup speed</label><select id="setup_jobs"><option value="1">Low memory — 1 compiler (default)</option><option value="2">Faster — 2 compilers</option><option value="4">Faster — 4 compilers</option><option value="8">8 compilers (advanced)</option></select><p class="muted">More compilers use more CPU and RAM. Suggested starting points: 8 GB RAM → 1, 16 GB → 2, 32 GB or more → 4. With 32 GB or more, at least 8 logical CPU processors and plenty of free memory, you can try 8. More jobs help only while several files are compiling; reading and final linking may still limit speed. Lower the setting if memory is tight. Save before opening game setup. Changes apply the next time SST starts; finished libraries are reused on normal launches.</p>
-<label>Update channel<input id="feed"></label><label>Online room service<input id="room_service" placeholder="https://SST-service.workers.dev"></label><div class="row"><button id="save">Save settings</button><button data-action="check">Check for updates</button><button data-action="update">Update only</button><button data-action="rollback">Roll back runtime</button></div><p class="muted">Rollback changes the runtime only. It never restores or deletes your saves. Friends should use the same build and protocol.</p></details></main>
-<footer>This is an experimental co-op build. Boss/miniboss sync stays off. <button id="quit">Close launcher</button></footer>
-<script>const token=new URLSearchParams(location.hash.slice(1)).get('token')||'';let populated=false;const $=x=>document.getElementById(x);async function api(path,body){const r=await fetch('/api/'+path,{method:body?'POST':'GET',headers:{'Authorization':'Bearer '+token,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});const d=await r.json();if(!r.ok)throw Error(d.error||'Request failed');return d}function error(e){$('message').textContent=e.message;$('message').className='error'}async function refresh(){try{const d=await api('status');$('version').textContent=d.active?d.active.id:'No runtime installed';$('protocol').textContent=d.active?'Protocol '+d.active.protocol:'Testing build';$('launcher').textContent='Launcher '+d.launcher_version;$('message').textContent=d.message;$('message').className=d.error?'error':'';$('progress').value=d.progress;document.querySelectorAll('[data-action]').forEach(b=>b.disabled=d.busy||d.running);const online=d.online||{};$('online-status').textContent=online.state==='error'?online.message:online.code?('Room '+online.code+' · '+(online.message||online.state)): (d.config.room_service?'Ready to create or join a room.':'Online service is not configured yet.');document.querySelectorAll('[data-online]').forEach(b=>b.disabled=d.busy||(b.dataset.online!=='leave'&&(d.running||!d.config.room_service)));renderRecent(d);if(!populated){for(const k of ['game_dir','data_dir','feed','setup_jobs','room_service'])$(k).value=d.config[k]||'';populated=true;if(!d.config.game_dir)$('settings').open=true}}catch(e){error(e)}}document.querySelectorAll('[data-action]').forEach(b=>b.onclick=async()=>{try{await api('config',Object.fromEntries(['game_dir','data_dir','feed','setup_jobs','room_service'].map(k=>[k,$(k).value])));await api('action',{action:b.dataset.action});setTimeout(refresh,100)}catch(e){error(e)}});$('save').onclick=async()=>{try{await api('config',Object.fromEntries(['game_dir','data_dir','feed','setup_jobs','room_service'].map(k=>[k,$(k).value])));$('message').textContent='Settings saved.'}catch(e){error(e)}};for(const [id,key]of[['browse-game','game_dir'],['browse-data','data_dir']])$(id).onclick=async()=>{try{const d=await api('browse',{});if(d.path){$(key).value=d.path;await api('config',{[key]:d.path})}}catch(e){error(e)}};document.querySelectorAll('[data-online]').forEach(b=>b.onclick=async()=>{try{if(b.dataset.online!=='leave')await api('config',Object.fromEntries(['game_dir','data_dir','feed','setup_jobs','room_service'].map(k=>[k,$(k).value])));await api('online',{action:b.dataset.online,code:$('room-code').value.trim().toUpperCase()});setTimeout(refresh,100)}catch(e){error(e)}});let recentShown='';const ago=s=>s<90?'just now':s<5400?Math.round(s/60)+' min ago':s<172800?Math.round(s/3600)+' h ago':Math.round(s/86400)+' days ago';function renderRecent(d){const list=d.recent||[],off=d.busy||d.running||!d.config.room_service;const key=JSON.stringify(list.map(e=>[e.id,Math.floor(e.age/60),e.expired]))+off;if(key===recentShown)return;recentShown=key;const body=$('recent').tBodies[0];body.replaceChildren();$('recent').hidden=!list.length;$('recent-clear').hidden=!list.length;for(const e of list){const tr=document.createElement('tr'),l=document.createElement('td'),a=document.createElement('td'),c=document.createElement('td');l.textContent=e.label;a.textContent=e.kind==='room'?'joined '+ago(e.age)+(e.expired?' · expired (rooms last 6 h)':' · rooms last 6 h'):'tested '+ago(e.age);const go=document.createElement('button');if(e.kind==='room'){go.textContent='Join again';go.disabled=off||e.expired;go.onclick=()=>{$('room-code').value=e.code;document.querySelector('[data-online="join"]').click()}}else{go.textContent='Use again';go.onclick=()=>{$('direct-address').value=e.address;$('direct-room').focus();$('net-check-result').className='muted';$('net-check-result').textContent='Address filled in. Enter Room and Team, then Test connection.'}}const f=document.createElement('button');f.textContent='Forget';f.onclick=async()=>{try{await api('recent',{action:'forget',id:e.id});recentShown='';refresh()}catch(x){error(x)}};c.append(go,' ',f);tr.append(l,a,c);body.append(tr)}}$('recent-clear').onclick=async()=>{if(!confirm('Forget all recent sessions?'))return;try{await api('recent',{action:'clear'});recentShown='';refresh()}catch(e){error(e)}};$('net-check').onclick=async()=>{const b=$('net-check'),out=$('net-check-result');b.disabled=true;out.className='muted';out.textContent='Testing the connection (up to 25 seconds)…';try{const r=await api('network-check',{address:$('direct-address').value.trim(),room:$('direct-room').value,team:$('direct-team').value});out.replaceChildren();out.className=r.ok?'':'error';const head=document.createElement('p');head.textContent=(r.ok?'PASS: connection OK to ':'FAIL: connection test failed for ')+r.address+'.';const pre=document.createElement('pre');pre.className='check';pre.textContent=r.lines.join('\n');out.append(head,pre);if(r.hint){const h=document.createElement('p');h.textContent='Hint: '+r.hint;out.append(h)}recentShown='';refresh()}catch(e){out.className='error';out.textContent=e.message}finally{b.disabled=false}};const size=n=>n<1048576?(n/1024).toFixed(1)+' KB':(n/1048576).toFixed(2)+' MB';$('diagnostics').onclick=async()=>{const b=$('diagnostics'),out=$('diag-result');b.disabled=true;out.className='muted';out.textContent='Saving diagnostics…';try{const d=await api('diagnostics',{folder:$('diag-folder').value.trim()});out.className='';out.textContent='Saved '+d.path+' ('+size(d.size)+'). Attach this file to your bug report.'}catch(e){out.className='error';out.textContent=e.message}finally{b.disabled=false}};$('browse-diag').onclick=async()=>{try{const d=await api('browse',{});if(d.path)$('diag-folder').value=d.path}catch(e){error(e)}};const restoreOut=$('restore-result'),bytes=n=>n.toLocaleString()+' bytes';async function loadBackups(){const body=$('backups').tBodies[0];try{const d=await api('backups');body.replaceChildren();$('backups').hidden=!d.backups.length;$('backups-note').textContent=d.backups.length?'Backups in '+d.backup_folder+'. Restoring writes into '+d.save_folder+'.':'No backups yet in '+d.backup_folder+'.';for(const b of d.backups.slice().reverse()){const tr=document.createElement('tr'),t=document.createElement('td');t.textContent=b.time;if(b.baseline){const s=document.createElement('span');s.className='badge';s.textContent='pre-co-op baseline';t.append(s)}const z=document.createElement('td');z.textContent=size(b.size);const f=document.createElement('td');f.textContent=b.problem||b.files.join(', ');const c=document.createElement('td'),btn=document.createElement('button');btn.textContent='Restore';btn.disabled=!b.usable;btn.onclick=()=>restore(b.name);c.append(btn);tr.append(t,z,f,c);body.append(tr)}}catch(e){$('backups-note').textContent='';restoreOut.className='error';restoreOut.textContent=e.message}}async function restore(name){try{const p=await api('restore-preview',{backup:name});const words={replace:'replace',add:'add',unchanged:'keep (identical)'};const lines=p.files.map(f=>'  '+f.name+': '+words[f.action]+(f.action==='replace'?' ('+bytes(f.old_size)+' -> '+bytes(f.new_size)+')':''));if(!p.files.some(f=>f.action!=='unchanged')){restoreOut.className='muted';restoreOut.textContent='Your save already matches the backup from '+p.time+'.';return}const text='Restore the backup from '+p.time+' into\n'+p.save_folder+'?\n\n'+lines.join('\n')+(p.kept.length?'\n\nKept as they are (not in the backup): '+p.kept.join(', '):'')+(p.skipped.length?'\nNot copied (not a save): '+p.skipped.join(', '):'')+'\n\nYour current save is backed up first. Rejoining a co-op session shares the team progress into the restored save again.';if(!confirm(text))return;restoreOut.className='muted';restoreOut.textContent='Restoring…';const r=await api('restore',{backup:name,confirm:true});const done=r.files.filter(f=>f.action!=='unchanged').map(f=>f.name+(f.action==='replace'?' replaced ('+bytes(f.old_size)+', sha256 '+f.old_sha256.slice(0,12)+'… -> '+bytes(f.new_size)+', sha256 '+f.new_sha256.slice(0,12)+'…)':' added ('+bytes(f.new_size)+')'));restoreOut.className='';restoreOut.textContent='Restored the backup from '+r.time+'. '+done.join('; ')+'.'+(r.kept.length?' Kept: '+r.kept.join(', ')+'.':'')+(r.safety_backup?' Your previous save is in '+r.safety_backup+'.':'');loadBackups()}catch(e){restoreOut.className='error';restoreOut.textContent=e.message}}$('backups-load').onclick=()=>{restoreOut.textContent='';loadBackups()};$('quit').onclick=async()=>{await api('quit',{});document.body.innerHTML='<h1>Launcher closed.</h1><p>You can close this tab.</p>'};refresh();setInterval(refresh,1200);</script></html>'''
+<style>:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#101b22;color:#ecf3ee}*,*::before,*::after{box-sizing:border-box}
+body{max-width:860px;margin:4vh auto;padding:20px;overflow-wrap:anywhere}small,.muted{color:#aebfb7}h1{font-size:clamp(26px,5vw,42px);margin:.3em 0}h2{font-size:22px;margin:0 0 8px}
+header{border-left:4px solid #c7b272;padding-left:20px}main{margin-top:24px;display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}
+.card{background:#1a2a30;border:1px solid #3b4e50;border-radius:16px;padding:20px 22px;min-width:0}
+button{border:1px solid #61766f;background:#243b41;color:#fff;border-radius:10px;padding:12px 18px;cursor:pointer;font:inherit;font-weight:650}
+button.primary{background:#c6b67f;color:#172328;border:1px solid #c6b67f;font-size:19px;padding:15px 26px}
+button:disabled{opacity:.5;cursor:not-allowed}
+button:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid #ffe08a;outline-offset:3px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:12px 0}.row>input{flex:1 1 200px;width:auto;min-width:0;margin:0}
+progress{width:100%;height:14px;accent-color:#c6b67f}
+input,select{width:100%;max-width:100%;background:#101b22;color:#eaf1ed;border:1px solid #4c6263;border-radius:8px;padding:11px;font:inherit;margin:4px 0 12px}
+input[aria-invalid=true]{border-color:#ff8f7a}
+label{display:block;color:#cbd8d1;font-weight:600;margin-top:6px}.field{flex:1 1 200px;min-width:0}.field input{margin:4px 0 0}
+details.card>summary{cursor:pointer;font-size:19px;font-weight:650;padding:2px 0}details.card[open]>summary{margin-bottom:10px}
+.error{color:#ffb5a7}.reason{color:#e9d9a3;margin:6px 0}
+table{width:100%;border-collapse:collapse;margin:10px 0;table-layout:fixed}td,th{text-align:left;padding:6px 8px;border-bottom:1px solid #3b4e50;font-size:14px;vertical-align:top}td button{padding:7px 12px;margin:2px 0}
+.badge{border:1px solid #c7b272;color:#dacb97;border-radius:10px;padding:2px 8px;font-size:12px;margin-left:6px;white-space:nowrap}
+.pill{border:1px solid #526963;border-radius:18px;padding:5px 11px;font-size:13px}
+footer{font-size:13px;margin-top:22px;color:#acbbb7;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}a{color:#dacb97}
+pre.check{white-space:pre-wrap;overflow-wrap:anywhere;background:#101b22;border:1px solid #3b4e50;border-radius:8px;padding:10px;margin:6px 0}
+[hidden]{display:none!important}</style>
+<header><small>SKYWARD SWORD TOGETHER</small><h1>Update once. Play together.</h1><p class="muted">Your game files and saves stay on your PC. The launcher keeps SST up to date.</p></header>
+<main>
+<section class="card" id="status-card" aria-label="Launcher status"><div class="row"><span class="pill" id="version">SST not installed yet</span><span class="pill" id="protocol" title="Friends need the same co-op protocol number">Testing build</span><span class="pill" id="launcher">Launcher</span></div>
+<p id="message" role="status" aria-live="polite">Connecting to the launcher…</p><progress id="progress" max="100" value="0" aria-label="Progress"></progress></section>
+
+<section class="card" id="play" aria-labelledby="play-h" data-errors="play-error"><h2 id="play-h">Play</h2>
+<div class="row"><button class="primary" data-action="update-play" aria-describedby="play-reason">Update &amp; Play</button><button data-action="play" aria-describedby="play-reason">Play without updating</button></div>
+<p id="play-reason" class="reason" hidden></p><p id="play-error" class="error" role="alert" hidden></p>
+<p class="muted" id="notes">First time? Open <b>Game folder &amp; settings</b> below and choose your prepared Skyward Sword HD 1.0.0 game folder. Game files are not included.</p></section>
+
+<section class="card" id="together" aria-labelledby="together-h" data-errors="online-error"><h2 id="together-h">Play together online</h2>
+<p class="muted">Host a room and send the room code to your friends, or type a friend's room code and join. No router setup or VPN. Host or join before the game starts.</p>
+<div class="row"><button class="primary" data-online="host" aria-describedby="online-reason">Host &amp; Play</button></div>
+<label for="room-code">Room code from a friend</label>
+<div class="row"><input id="room-code" maxlength="9" placeholder="For example K7QM3X" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="online-error online-reason"><button class="primary" data-online="join" aria-describedby="online-reason">Join &amp; Play</button><button data-online="leave">Leave room</button></div>
+<p id="online-reason" class="reason" hidden></p><p id="online-error" class="error" role="alert" hidden></p>
+<p id="online-status" class="muted" aria-live="polite">Online rooms are not set up yet.</p>
+<p class="muted">Closing the launcher closes its room. You can close this browser tab and keep the launcher running.</p></section>
+
+<details class="card" id="recent-box" data-remember data-errors="recent-error"><summary>Recent sessions</summary>
+<p class="muted">Room codes you joined and addresses that passed <b>Test connection</b>. Only the room code or address and the time are kept, in the launcher settings. No names, room names, team names or passwords.</p>
+<p id="recent-empty" class="muted">Nothing here yet.</p>
+<table id="recent" hidden><thead><tr><th scope="col">Room code or address</th><th scope="col">When</th><th scope="col">Actions</th></tr></thead><tbody></tbody></table>
+<div class="row"><button id="recent-clear" hidden>Clear list</button></div><p id="recent-error" class="error" role="alert" hidden></p></details>
+
+<details class="card" id="direct-box" data-remember><summary>Connect by address (advanced)</summary>
+<p class="muted">For a friend who hosts from the game with <b>Host game</b> under ESC → Multiplayer, or through a relay. Test the address here, then type the same address, room name and team name into the game under ESC → Multiplayer (fields Host, Room and Team). The test also works while the game is running.</p>
+<div class="row"><div class="field" style="flex:2 1 240px"><label for="direct-address">Address (host:port)</label><input id="direct-address" placeholder="For example 203.0.113.5:7623" maxlength="300" autocomplete="off" spellcheck="false"></div>
+<div class="field"><label for="direct-room">Room name (optional)</label><input id="direct-room" placeholder="Blank means public" maxlength="63" autocomplete="off"></div>
+<div class="field"><label for="direct-team">Team name (optional)</label><input id="direct-team" placeholder="Blank means none" maxlength="63" autocomplete="off"></div></div>
+<div class="row"><button id="net-check" aria-describedby="net-check-result">Test connection</button></div><div id="net-check-result" class="muted" aria-live="polite"></div></details>
+
+<details class="card" id="problem-box" data-remember><summary>Report a problem</summary>
+<p class="muted"><b>Save diagnostics</b> makes one ZIP file with the latest game and launcher logs, your SST version and basic PC info (system, memory, graphics card). Home folders, emails, room codes, IP addresses and session keys are removed. Saves and game files are never included. Nothing is uploaded; send the ZIP yourself.</p>
+<label for="diag-folder">Where to save the ZIP</label><div class="row"><input id="diag-folder" placeholder="Blank: your Desktop or Downloads folder" autocomplete="off"><button id="browse-diag" aria-label="Browse for where to save the ZIP">Browse…</button><button id="diagnostics">Save diagnostics</button></div><p id="diag-result" class="muted" aria-live="polite"></p></details>
+
+<details class="card" id="restore-box" data-remember><summary>Restore a save backup</summary>
+<p class="muted">SST copies your save before co-op progress is first written into it. Pick a backup to put those save files back. The launcher first backs up your current save, copies only save files (never unsaved-world.bin), checks every copy and deletes nothing. Close the game first.</p>
+<div class="row"><button id="backups-load">Show backups</button></div>
+<table id="backups" hidden><thead><tr><th scope="col">Time</th><th scope="col">Size</th><th scope="col">Files</th><th scope="col">Action</th></tr></thead><tbody></tbody></table><p id="backups-note" class="muted"></p><p id="restore-result" class="muted" aria-live="polite"></p></details>
+
+<details class="card" id="settings" data-remember data-errors="settings-error"><summary>Game folder &amp; settings</summary>
+<p class="muted">Choose these once. To keep an older SST save, choose its existing folder (the one with skyrecomp.ini and save/ inside) as the save and settings folder.</p>
+<label for="game_dir">Prepared game folder</label><div class="row"><input id="game_dir" placeholder="Folder with exefs/ and romfs.bin inside"><button id="browse-game" aria-label="Browse for the prepared game folder">Browse…</button></div>
+<label for="data_dir">Save and settings folder</label><div class="row"><input id="data_dir"><button id="browse-data" aria-label="Browse for the save and settings folder">Browse…</button></div>
+<label for="setup_jobs">First-time setup speed</label><select id="setup_jobs" aria-describedby="jobs-help"><option value="1">Low memory: 1 compiler (default)</option><option value="2">Faster: 2 compilers</option><option value="4">Faster: 4 compilers</option><option value="8">8 compilers (advanced)</option></select><p class="muted" id="jobs-help">More compilers use more processor power and memory. Good starting points: 8 GB memory → 1, 16 GB → 2, 32 GB or more → 4. With 32 GB or more, at least 8 processor threads and plenty of free memory, you can try 8. Lower it if your PC runs out of memory. Save before opening game setup. Changes apply the next time SST starts; finished parts are reused on normal launches.</p>
+<label for="feed">Update address</label><input id="feed" spellcheck="false" aria-describedby="feed-help"><p class="muted" id="feed-help">Where the launcher looks for SST updates. Leave it as it is unless the SST team tells you otherwise.</p>
+<label for="room_service">Room server address</label><input id="room_service" placeholder="https://SST-service.workers.dev" spellcheck="false" aria-describedby="room-service-help"><p class="muted" id="room-service-help">Needed for room codes (Host &amp; Play and Join &amp; Play).</p>
+<div class="row"><button id="save">Save settings</button><button data-action="check" aria-describedby="settings-reason">Check for updates</button><button data-action="update" aria-describedby="settings-reason">Update only</button><button data-action="setup" aria-describedby="settings-reason">Open game setup</button><button data-action="rollback" aria-describedby="settings-reason">Go back to previous version</button></div>
+<p id="settings-reason" class="reason" hidden></p><p id="settings-error" class="error" role="alert" hidden></p>
+<p class="muted">Going back changes the SST version only. It never restores or deletes your saves. Friends should use the same SST version and co-op protocol.</p></details>
+</main>
+<footer><span>This is an experimental co-op build. Boss and miniboss sync stays off.</span><button id="quit">Close launcher</button></footer>
+<script>
+const token=new URLSearchParams(location.hash.slice(1)).get('token')||'';let populated=false;const $=x=>document.getElementById(x);
+const FIELDS=['game_dir','data_dir','feed','setup_jobs','room_service'];const fields=()=>Object.fromEntries(FIELDS.map(k=>[k,$(k).value]));
+const BUSY='Please wait: an update or another launcher task is still running (see the status at the top).',RUNNING='Game is running. Close the game to use this.';
+async function api(path,body){const r=await fetch('/api/'+path,{method:body?'POST':'GET',headers:{'Authorization':'Bearer '+token,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});const d=await r.json();if(!r.ok)throw Error(d.error||'Request failed');return d}
+function error(e){$('message').textContent=e.message;$('message').className='error'}
+function say(id,text){const el=$(id);el.textContent=text||'';el.hidden=!text}
+const errorBox=el=>{const s=el.closest('[data-errors]');return s?s.dataset.errors:''};
+function fail(el,e){const id=errorBox(el);if(id)say(id,e.message);else error(e)}
+function clearFor(el){const id=errorBox(el);if(id)say(id,'')}
+function setOff(b,reason){b.disabled=!!reason;if(reason)b.title=reason;else b.removeAttribute('title')}
+// Fold-out sections remember their state in the launcher settings (the port changes on every start,
+// so browser storage is only a fallback). known[] holds the last state set or saved, so applying a
+// remembered state is not saved back (toggle events arrive later, after the change).
+const known={},folds=[...document.querySelectorAll('details[data-remember]')];
+function setFold(d,v){known[d.id]=v;d.open=v}
+for(const d of folds){let v=null;try{v=localStorage.getItem('sst.open.'+d.id)}catch(e){}if(v!==null)setFold(d,v==='1');d.addEventListener('toggle',()=>{if(known[d.id]===d.open)return;known[d.id]=d.open;try{localStorage.setItem('sst.open.'+d.id,d.open?'1':'0')}catch(e){}api('ui',{section:d.id,open:d.open}).catch(()=>{})})}
+// Update, play and room actions finish in the background; their failure arrives as the status error
+// and is also shown beside the button that started it.
+let lastBox='',mirrored=false;function started(b){if(lastBox)say(lastBox,'');lastBox=errorBox(b);mirrored=false}
+async function refresh(){try{const d=await api('status');
+$('version').textContent=d.active?'SST '+d.active.id:'SST not installed yet';$('protocol').textContent=d.active?'Co-op protocol '+d.active.protocol:'Testing build';$('launcher').textContent='Launcher '+d.launcher_version;
+$('message').textContent=d.message;$('message').className=d.error?'error':'';$('progress').value=d.progress;
+const why=d.running?RUNNING:d.busy?BUSY:'';
+document.querySelectorAll('[data-action]').forEach(b=>setOff(b,why));say('play-reason',why);say('settings-reason',why);
+const online=d.online||{},onlineWhy=d.busy?BUSY:d.running?'Game is running. Close the game, then host or join a room before starting it.':d.config.room_service?'':'Online rooms are not set up yet. Add a room server address under Game folder & settings.';
+document.querySelectorAll('[data-online]').forEach(b=>setOff(b,b.dataset.online==='leave'?(d.busy?BUSY:''):onlineWhy));say('online-reason',onlineWhy);
+$('online-status').textContent=online.state==='error'?online.message:online.code?('Room code '+online.code+' · '+(online.message||online.state)):(d.config.room_service?'Ready to host or join a room.':'Online rooms are not set up yet.');
+renderRecent(d,onlineWhy);
+if(lastBox&&!d.busy){if(d.error){say(lastBox,d.error);mirrored=true}else if(mirrored){say(lastBox,'');mirrored=false}}
+if(!populated){for(const k of FIELDS)$(k).value=d.config[k]||'';populated=true;const saved=d.ui_open||{};for(const f of folds)if(typeof saved[f.id]==='boolean')setFold(f,saved[f.id]);if(!d.config.game_dir)setFold($('settings'),true)}}catch(e){error(e)}}
+document.querySelectorAll('[data-action]').forEach(b=>b.addEventListener('click',async()=>{started(b);try{await api('config',fields());await api('action',{action:b.dataset.action});setTimeout(refresh,100)}catch(e){fail(b,e)}}));
+$('save').addEventListener('click',async()=>{const b=$('save');clearFor(b);try{await api('config',fields());$('message').textContent='Settings saved.';$('message').className=''}catch(e){fail(b,e)}});
+for(const [id,key]of[['browse-game','game_dir'],['browse-data','data_dir']])$(id).addEventListener('click',async()=>{const b=$(id);clearFor(b);try{const d=await api('browse',{});if(d.path){$(key).value=d.path;await api('config',{[key]:d.path})}}catch(e){fail(b,e)}});
+const code=$('room-code');
+async function onlineAction(b){started(b);code.removeAttribute('aria-invalid');try{if(b.dataset.online!=='leave')await api('config',fields());await api('online',{action:b.dataset.online,code:code.value.trim().toUpperCase()});setTimeout(refresh,100)}catch(e){fail(b,e);if(b.dataset.online==='join'){code.setAttribute('aria-invalid','true');code.focus()}}}
+document.querySelectorAll('[data-online]').forEach(b=>b.addEventListener('click',()=>onlineAction(b)));
+code.addEventListener('input',()=>code.removeAttribute('aria-invalid'));
+code.addEventListener('keydown',e=>{const j=document.querySelector('[data-online="join"]');if(e.key==='Enter'&&!j.disabled){e.preventDefault();j.click()}});
+for(const id of['direct-address','direct-room','direct-team'])$(id).addEventListener('keydown',e=>{if(e.key==='Enter'&&!$('net-check').disabled){e.preventDefault();$('net-check').click()}});
+let recentShown='';const ago=s=>s<90?'just now':s<5400?Math.round(s/60)+' min ago':s<172800?Math.round(s/3600)+' hours ago':Math.round(s/86400)+' days ago';
+function renderRecent(d,offWhy){const list=d.recent||[];const key=JSON.stringify(list.map(e=>[e.id,Math.floor(e.age/60),e.expired]))+offWhy;if(key===recentShown)return;recentShown=key;const body=$('recent').tBodies[0];body.replaceChildren();$('recent').hidden=!list.length;$('recent-clear').hidden=!list.length;$('recent-empty').hidden=!!list.length;
+for(const e of list){const tr=document.createElement('tr'),l=document.createElement('td'),a=document.createElement('td'),c=document.createElement('td');l.textContent=e.kind==='room'?'Room code '+e.code:e.label;a.textContent=e.kind==='room'?'Joined '+ago(e.age)+(e.expired?' · expired (room codes last 6 hours)':' · room codes last 6 hours'):'Connection tested '+ago(e.age);const go=document.createElement('button');
+if(e.kind==='room'){go.textContent='Join again';setOff(go,e.expired?'This room code has expired. Ask the host for a new one.':offWhy);go.addEventListener('click',()=>{code.value=e.code;document.querySelector('[data-online="join"]').click()})}
+else{go.textContent='Use again';go.addEventListener('click',()=>{$('direct-box').open=true;$('direct-address').value=e.address;$('direct-room').focus();$('net-check-result').className='muted';$('net-check-result').textContent='Address filled in. Enter the room name and team name, then click Test connection.'})}
+const f=document.createElement('button');f.textContent='Forget';f.setAttribute('aria-label','Forget '+e.label);f.addEventListener('click',async()=>{say('recent-error','');try{await api('recent',{action:'forget',id:e.id});recentShown='';refresh()}catch(x){say('recent-error',x.message)}});c.append(go,' ',f);tr.append(l,a,c);body.append(tr)}}
+$('recent-clear').addEventListener('click',async()=>{if(!confirm('Forget all recent sessions?'))return;say('recent-error','');try{await api('recent',{action:'clear'});recentShown='';refresh()}catch(e){say('recent-error',e.message)}});
+$('net-check').addEventListener('click',async()=>{const b=$('net-check'),out=$('net-check-result');b.disabled=true;out.className='muted';out.textContent='Testing the connection (up to 25 seconds)…';try{const r=await api('network-check',{address:$('direct-address').value.trim(),room:$('direct-room').value,team:$('direct-team').value});out.replaceChildren();out.className=r.ok?'':'error';const head=document.createElement('p');head.textContent=(r.ok?'Connection OK: ':'Could not connect: ')+r.address+'.';out.append(head);
+if(r.hint){const h=document.createElement('p');h.textContent='Tip: '+r.hint;out.append(h)}const more=document.createElement('details'),sum=document.createElement('summary'),pre=document.createElement('pre');sum.textContent='Test details';pre.className='check';pre.textContent=r.lines.join('\n');more.append(sum,pre);more.open=!r.ok;out.append(more);recentShown='';refresh()}catch(e){out.className='error';out.textContent=e.message}finally{b.disabled=false}});
+const size=n=>n<1048576?(n/1024).toFixed(1)+' KB':(n/1048576).toFixed(2)+' MB';
+$('diagnostics').addEventListener('click',async()=>{const b=$('diagnostics'),out=$('diag-result');b.disabled=true;out.className='muted';out.textContent='Saving diagnostics…';try{const d=await api('diagnostics',{folder:$('diag-folder').value.trim()});out.className='';out.textContent='Saved '+d.path+' ('+size(d.size)+'). Attach this file to your bug report.'}catch(e){out.className='error';out.textContent=e.message}finally{b.disabled=false}});
+$('browse-diag').addEventListener('click',async()=>{const out=$('diag-result');try{const d=await api('browse',{});if(d.path)$('diag-folder').value=d.path}catch(e){out.className='error';out.textContent=e.message}});
+const restoreOut=$('restore-result'),bytes=n=>n.toLocaleString()+' bytes';
+async function loadBackups(){const body=$('backups').tBodies[0];try{const d=await api('backups');body.replaceChildren();$('backups').hidden=!d.backups.length;$('backups-note').textContent=d.backups.length?'Backups are in '+d.backup_folder+'. Restoring writes into '+d.save_folder+'.':'No backups yet in '+d.backup_folder+'.';
+for(const b of d.backups.slice().reverse()){const tr=document.createElement('tr'),t=document.createElement('td');t.textContent=b.time;if(b.baseline){const s=document.createElement('span');s.className='badge';s.textContent='before co-op';t.append(s)}const z=document.createElement('td');z.textContent=size(b.size);const f=document.createElement('td');f.textContent=b.problem||b.files.join(', ');const c=document.createElement('td'),btn=document.createElement('button');btn.textContent='Restore';btn.setAttribute('aria-label','Restore the backup from '+b.time);setOff(btn,b.usable?'':(b.problem||'This backup cannot be restored.'));btn.addEventListener('click',()=>restore(b.name));c.append(btn);tr.append(t,z,f,c);body.append(tr)}}catch(e){$('backups-note').textContent='';restoreOut.className='error';restoreOut.textContent=e.message}}
+async function restore(name){try{const p=await api('restore-preview',{backup:name});const words={replace:'replace',add:'add',unchanged:'keep (identical)'};const lines=p.files.map(f=>'  '+f.name+': '+words[f.action]+(f.action==='replace'?' ('+bytes(f.old_size)+' -> '+bytes(f.new_size)+')':''));if(!p.files.some(f=>f.action!=='unchanged')){restoreOut.className='muted';restoreOut.textContent='Your save already matches the backup from '+p.time+'.';return}
+const text='Restore the backup from '+p.time+' into\n'+p.save_folder+'?\n\n'+lines.join('\n')+(p.kept.length?'\n\nKept as they are (not in the backup): '+p.kept.join(', '):'')+(p.skipped.length?'\nNot copied (not a save): '+p.skipped.join(', '):'')+'\n\nYour current save is backed up first. Joining a co-op session again shares the team progress into the restored save.';if(!confirm(text))return;restoreOut.className='muted';restoreOut.textContent='Restoring…';
+const r=await api('restore',{backup:name,confirm:true});const done=r.files.filter(f=>f.action!=='unchanged').map(f=>f.name+(f.action==='replace'?' replaced ('+bytes(f.old_size)+', sha256 '+f.old_sha256.slice(0,12)+'… -> '+bytes(f.new_size)+', sha256 '+f.new_sha256.slice(0,12)+'…)':' added ('+bytes(f.new_size)+')'));restoreOut.className='';restoreOut.textContent='Restored the backup from '+r.time+'. '+done.join('; ')+'.'+(r.kept.length?' Kept: '+r.kept.join(', ')+'.':'')+(r.safety_backup?' Your previous save is in '+r.safety_backup+'.':'');loadBackups()}catch(e){restoreOut.className='error';restoreOut.textContent=e.message}}
+$('backups-load').addEventListener('click',()=>{restoreOut.textContent='';loadBackups()});
+$('quit').addEventListener('click',async()=>{try{await api('quit',{})}catch(e){error(e);return}const h=document.createElement('h1'),p=document.createElement('p');h.textContent='Launcher closed.';p.textContent='You can close this tab.';document.body.replaceChildren(h,p)});
+refresh();setInterval(refresh,1200);
+</script></html>'''
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('--app-dir',type=Path,default=Path(__file__).resolve().parent);p.add_argument('--no-browser',action='store_true');p.add_argument('--port',type=int,default=0);p.add_argument('--cli',choices=['status','check','update','update-play','play','setup','rollback']);p.add_argument('--choose-folder',action='store_true');p.add_argument('--wait-game',action='store_true');p.add_argument('--save-diagnostics',nargs='?',const='',metavar='FOLDER',help='write a redacted bug-report ZIP (default: Desktop or Downloads)');args=p.parse_args()

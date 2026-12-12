@@ -4,8 +4,8 @@ Last reviewed 2026-12-11 (protocol 47). Current status: COOP-REMAINING.md.
 Players
 Extract the entire SST-Launcher-Windows.zip once and open SST Update and Play.exe.
 On Linux, extract SST-Launcher-Linux.zip and open Start SST.sh (Python3 required).
-The local launcher page has Update & Play, Play installed build, Open game setup,
-and a rollback action. Choose the prepared game folder once; game files and game
+The local launcher page has Update & Play, Play without updating, Open game setup,
+and Go back to previous version. Choose the prepared game folder once; game files and game
 code libraries are never included. First Windows setup happens in the native SST
 window using the bundled compiler. No Python installation or GitHub account is
 needed on Windows.
@@ -56,7 +56,7 @@ The initial bundle includes a verified runtime. Future versions can download onl
 changed files when a compatible patch exists. Otherwise a full runtime is fetched
 automatically. The old runtime remains available for rollback. Rollback never alters
 or restores game saves. Keep the same runtime build/protocol as your friends.
-Play installed build is available when the channel is offline. Room-code play uses
+Play without updating is available when the update server is offline. Room-code play uses
 the configured SST online service; an update-channel outage does not erase saves.
 
 Publisher (after an SST batch has passed native verification)
