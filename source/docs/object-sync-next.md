@@ -1,5 +1,7 @@
 # Object sync: throws, breaking, contention and room changes
 
+Last reviewed 2026-12-11. Current status: COOP-REMAINING item 4.
+
 This note covers the CPU-side object lifecycle added on top of the existing
 CARRY/PLACE prop stream, and lists exactly what the engine bridge still has to
 read or write natively before any of it shows up in game. Engine patch 0062
@@ -179,8 +181,11 @@ Each item names the evidence it still needs. None of them is assumed known.
 - Large pot (0x1f1) and normal barrel (0x209): native hand pickup, putdown and
   throw on both a warm and a cold observer. Observers never drew these in the
   carrier's hands until the client fix in `sst_remote.c` `carrying()` (the gate
-  required the small-pot lift clip 431); re-verify live at the Academy hall
-  layer 2 barrel (warp 3402, place 3392 -3090).
+  required the small-pot lift clip 431). After the fix the guest drew the
+  Academy hall layer 2 barrel (warp 3402, place 3392 -3090) overhead in the
+  host's hands (`barrel_carry_presented` in
+  `validation/windows-skel59-live-20261209.json`). Still pending: barrel
+  put-down/throw on observers, and any big pot (none reachable by the harness).
 - Throw: the flight is visible on observers, and the landing PLACE matches the
   thrower's resting position. Break on impact: the object disappears
   everywhere, and drops appear only for the breaker.
@@ -272,7 +277,9 @@ Each item names the evidence it still needs. None of them is assumed known.
 - Live (2026-12-09, hall barrel, layer 2): the host lifted the barrel; the guest saw the host's arms up but
   the barrel stayed on the floor. Cause: the remote carry gate in `sst_remote.c` `carrying()` required the
   small-pot lift clip 431, so big pots and barrels (context UNSUPPORTED) were never drawn in hand. Fixed:
-  any native carry context qualifies when the drawn and source contexts agree. Live re-check pending.
+  any native carry context qualifies when the drawn and source contexts agree. Re-checked live after
+  the fix (CI 48473774033, 937c327): the guest showed the barrel in the host's hands. Big pots are still
+  unverified.
 - Patch 0084 (trace only): logs the swing-check control mode byte (main+0x193235c) and player+0x6395. The
   throw check reads bit 7 of player+0x63f1 only in control modes 8/9, or 6 plus a flag; otherwise it reads
   player+0x6395 & 0xf. That explains why button-mode carries never saw bit 7.

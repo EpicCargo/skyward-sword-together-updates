@@ -3,8 +3,9 @@
 Status: the client side is implemented and tested offline (wire codec, owner change detection,
 follower ownership/ordering, steering policy, client queue, embedded host, Node relay). The
 engine bridge is engine patch 0063 (`SST_ENEMY_ANIM=1`, default off). It covers the Bokoblin
-(0x17E) only and has **not been run live yet**. What it does live and what is still dry-run:
-see "Engine bridge (patch 0063)" below.
+(0x17E) only. It has run live with two full Windows clients on one PC (Faron Woods,
+2026-12-09; see "Remaining work"). What it does live and what is still dry-run: see "Engine
+bridge (patch 0063)" below. Last reviewed 2026-12-11 (protocol 47).
 
 ## Problem
 
@@ -158,7 +159,9 @@ forwarded, far below the 512-byte limit.
 46 bytes. The Node relay throws `invalid enemy movement` and drops the socket. Old clients reject
 `r.o != n`. Trailing fields would therefore disconnect mixed-version players. Unknown types are
 ignored everywhere: the host's `default: break`, the relay's `default`, and the client's `on_frame`.
-Like SKEL 0x12, mixed versions fall back to local animation and the protocol number stays 45.
+When ENEMY_ANIM was added (protocol 45), mixed versions fell back to local animation without a
+protocol bump. The later trailing `rate` field (above) changed the body, so protocol 47 now refuses
+mixed builds at HELLO (`Update the mod: protocol mismatch`).
 
 Host and relay rules (implemented): same ownership election as MOTION (sticky incumbent, else lowest eligible ID in
 team+area, fresh living pose with flags `0x20`), the sample's area must equal the sender's,

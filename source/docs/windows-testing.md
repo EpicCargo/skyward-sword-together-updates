@@ -1,5 +1,12 @@
 # Windows friend and internet testing
 
+Last reviewed 2026-12-11. **This file is history.** Builds, protocol numbers (22 to 45) and
+"unverified" statements below describe earlier deliveries. Current status (protocol 47) is in
+[COOP-REMAINING.md](../COOP-REMAINING.md): two full clients have since run live on one native
+Windows PC, but no two-PC internet session has been run with current builds. The "first two-PC
+internet playtest" mentioned below is the 2026-10-29 session, which used an old build. For a
+first two-PC session see [hosting](hosting.md).
+
 Current WSL continuation (2026-11-07): the experimental **network5 portable
 candidate** is saved under
 `D:\Skyward Sword Together WSL2\candidates\2026-11-07-Windows-network5-candidate`.

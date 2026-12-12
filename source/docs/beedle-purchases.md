@@ -1,5 +1,7 @@
 # Shop rewards in protocol 35
 
+Last reviewed 2026-12-11. History: this records the shop work as introduced in protocols 32-35. For current status see [COOP-REMAINING.md](../COOP-REMAINING.md); every player now needs the same protocol 47 build.
+
 The Life Medal and heart piece share their original purchase receipts and inventory
 transactions. Recipients keep their own rupees. Incoming purchases wait while a
 player is inside Beedle's shop (F002r); leave to receive them, then return so native
