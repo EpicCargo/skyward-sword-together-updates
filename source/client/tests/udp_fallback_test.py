@@ -14,15 +14,44 @@ def main():
         fallback(name, command)
 
 
+def blocked_port():
+    """A port whose UDP side we hold while its TCP side is free right now (a busy machine's outgoing
+    connections can own the TCP number of a random UDP port)."""
+    for _ in range(200):
+        blocker = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        blocker.bind(("0.0.0.0", 0))
+        port = blocker.getsockname()[1]
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            probe.bind(("127.0.0.1", port))
+            return blocker, port
+        except OSError:
+            blocker.close()
+        finally:
+            probe.close()
+    raise AssertionError("no port with a free TCP side")
+
+
 def fallback(name, host_command):
-    blocker = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    blocker.bind(("0.0.0.0", 0))
-    port = blocker.getsockname()[1]
     client_command = json.loads(os.environ.get("SST_UDP_CLIENT_COMMAND", "null")) or [str(ROOT / "client/build/udp_fixture")]
-    host = Process(host_command+[str(port)])
+    for attempt in range(5):  # the TCP side can still be taken between the probe and the host's listen
+        blocker, port = blocked_port()
+        host = Process(host_command+[str(port)])
+        try:
+            started = int(host.line()) == port
+        except AssertionError as error:
+            if "in use" not in str(error) and "EADDRINUSE" not in str(error):
+                raise
+            started = False
+        if started:
+            break
+        try: host.close()
+        except AssertionError: pass
+        blocker.close()
+    else:
+        raise AssertionError("host could not bind a TCP port next to a held UDP port")
     peers = []
     try:
-        assert int(host.line()) == port
         for i in range(2):
             peer = Process(client_command+[str(port), "1", f"Fallback {i}"])
             peers.append(peer)
