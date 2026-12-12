@@ -181,5 +181,17 @@ class PortableOutputTests(unittest.TestCase):
             self.assertEqual(archive.read('SST/README.txt'), b'public portable fixture')
 
 
+class SourceArchiveTests(unittest.TestCase):
+    def test_public_launcher_source_zip_passes_the_release_guard(self):
+        """build_bundle zips these files and then fails closed on any guard finding, tests included."""
+        with tempfile.TemporaryDirectory(prefix='sst-source-zip-test-') as folder:
+            out = Path(folder) / 'out'
+            out.mkdir()
+            with zipfile.ZipFile(out / 'SST-Launcher-Source.zip', 'w', zipfile.ZIP_DEFLATED) as z:
+                for p in sorted(build_bundle.source_files(build_bundle.ROOT / 'launcher')):
+                    z.write(p, p.relative_to(build_bundle.ROOT))
+            build_bundle.enforce_clean(out, 'Launcher release folder')
+
+
 if __name__ == '__main__':
     unittest.main()
