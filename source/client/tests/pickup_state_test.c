@@ -269,6 +269,9 @@ static void personal_decisions(void) {
     for(unsigned i=0;i<SST_PICKUP_RECORDS;i++){c=commit(2,i,20,i);assert(sst_pickup_accept(s,&c,i)==SST_PICKUP_NEW);}
     old=hash(s,sizeof *s);c=commit(2,9000,21,1);
     assert(sst_pickup_accept(s,&c,7000)==SST_PICKUP_FULL && hash(s,sizeof *s)==old);
+    // A local proof in that full table has nothing to reclaim either: refused, nothing evicted.
+    local=scene(2);assert(sst_pickup_begin(s,&local,21));old=hash(s,sizeof *s);
+    p=pickup(2,9001,1,4);assert(!sst_pickup_local(s,7,&p,7001) && hash(s,sizeof *s)==old);
     free(s);
 }
 
