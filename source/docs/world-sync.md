@@ -1,6 +1,6 @@
 # World sync and recovery
 
-Last reviewed 2026-12-11 against protocol 47 (`SST_PROTO` in `client/src/sst_net.h`). Current status lives in [COOP-REMAINING.md](../COOP-REMAINING.md).
+Last reviewed 2026-12-12 against protocol 47 (`SST_PROTO` in `client/src/sst_net.h`). Current status lives in [COOP-REMAINING.md](../COOP-REMAINING.md).
 
 The SSHD **v1.0.0** bridge runs on the guest's input thread, roughly 30 times per second. It preserves
 the complete guest CPU state around native calls. Other executable versions fail closed. Each player
@@ -41,8 +41,8 @@ implementation.
 | Earth Temple key pieces | The five vanilla Eldin digging spots share one native counter increment per personal scene receipt, capped at five. Story completion waits for the full personal key. |
 | Freestanding heart pieces | The five vanilla placed heart pieces use native counters, personal health/capacity effects and permanent scene receipts. Saved receipts support recovery without revisiting; active remote pickups are removed to prevent a second collection. |
 | Single Gratitude Crystals | All 15 vanilla permanent pickups use native counter 38 and personal scene receipts. Saved collections recover without visiting the source; duplicate representations share one receipt. All thirteen NPC five-crystal rewards (fifteen receipt routes) are covered separately below; Batreaux’s reviewed threshold rewards share separately; his Cursed Medal chest shares through its container receipt. |
-| NPC Gratitude Crystal packs | Wryna, Sparrot, Orielle, Bertie, Fledge, Dodoh, Mallara, Kina, Beedle, Owlan and the Item Check quest use personal story receipts and native five-crystal grants. Mallara includes her 20 rupees and auxiliary completion flag; Bertie includes his introduction flag. Completed receipts repair missing live/saved completion and auxiliary flags without granting inventory again. Peatrice and Peater are two endings of one pack: either recorded ending satisfies incoming copies of the other, preserving the local choice and preventing a second grant. Peatrice also repairs story 635. Owlan repairs story 481 together with completion 482. Beedle completion 477 is shared; discount-used flag 478 stays personal. Cawlin’s letter uses actual reward receipts 553/561, treating both endings as one pack; cleanup flag 558 alone cannot announce a reward. Each recipient first chooses a personal hand-over (552/555); incoming packs translate into that route, and wait if no unique choice exists. Pipit’s six post-reward flags repair together. Letter ownership, hand-over and branch prerequisites stay personal. Parrow’s final pack includes one empty bottle only if the personal loan receipt 382 is absent; a full/locked pouch holds the whole bundle. Existing completion repairs the loan receipt without another grant. Saved receipts recover without visiting; other reviewed NPC completion flags remain local to preserve their unclaimed rewards. |
-| Batreaux threshold rewards | Scene receipts 70–75 in table 0 pair with Medium/Big/Giant Wallets, one heart piece and 300/600-rupee bundles. Story 360 pairs human transformation with the Tycoon Wallet. Receipts prevent duplicates; stronger wallets, personal extra-wallet capacity and rupees are preserved. Wallet flags can repair from completed receipts. Currency waits for the native wallet capacity to commit; the separate Cursed Medal chest now uses a native pouch transaction. |
+| NPC Gratitude Crystal packs | Wryna, Sparrot, Orielle, Bertie, Fledge, Dodoh, Mallara, Kina, Beedle, Owlan and the Item Check quest use personal story receipts and native five-crystal grants. Mallara includes her auxiliary completion flag (her 20 rupees stay with the collector, engine 0005); Bertie includes his introduction flag. Completed receipts repair missing live/saved completion and auxiliary flags without granting inventory again. Peatrice and Peater are two endings of one pack: either recorded ending satisfies incoming copies of the other, preserving the local choice and preventing a second grant. Peatrice also repairs story 635. Owlan repairs story 481 together with completion 482. Beedle completion 477 is shared; discount-used flag 478 stays personal. Cawlin’s letter uses actual reward receipts 553/561, treating both endings as one pack; cleanup flag 558 alone cannot announce a reward. Each recipient first chooses a personal hand-over (552/555); incoming packs translate into that route, and wait if no unique choice exists. Pipit’s six post-reward flags repair together. Letter ownership, hand-over and branch prerequisites stay personal. Parrow’s final pack includes one empty bottle only if the personal loan receipt 382 is absent; a full/locked pouch holds the whole bundle. Existing completion repairs the loan receipt without another grant. Saved receipts recover without visiting; other reviewed NPC completion flags remain local to preserve their unclaimed rewards. |
+| Batreaux threshold rewards | Scene receipts 70–75 in table 0 pair with Medium/Big/Giant Wallets, one heart piece and 300/600-rupee bundles. The rupee tiers only mark the receipt on teammates; the rupees stay with the collector (engine 0005). Story 360 pairs human transformation with the Tycoon Wallet. Receipts prevent duplicates; stronger wallets, personal extra-wallet capacity and rupees are preserved. Wallet flags can repair from completed receipts. Wallet receipts wait for the native wallet capacity to commit; the separate Cursed Medal chest now uses a native pouch transaction. |
 | Silent Realm completion | All four trials pair personal completion receipts with Scale, Earrings, Clawshots and the Stone of Trials. Saved completions recover ownership and wheel state without refilling ammo. Active trial simulations hold incoming progress until return. Story 210 remains personal. Sky Keep opening waits for personal Hylia completion and Stone ownership. |
 | Traversal gear | Digging Mitts, Mogma Mitts, Water Dragon’s Scale and Fireshield Earrings use checked native ownership and personal container receipts. These passive grants preserve the item-wheel unlock, ammunition and pouch. The saved Fire Sanctuary Mogma Mitts chest also recovers without a visit. |
 | Dungeon tools | Bomb Bag, all Bow and Beetle variants, Clawshots, Slingshot/Scattershot, both Nets, Gust Bellows and Whip use native ownership setters with a personal chest receipt and item-wheel unlock. Original saved receipts support recovery across areas. First Bow/Slingshot acquisition and upgrades supply base ammunition; existing ownership preserves spent ammunition and upgrades. Bomb Bag receipts preserve the existing bomb count. Upgrade chains include base ownership; resync repairs missing lower tiers without refilling ammo. Other inventory and equipped selection are preserved. |
@@ -119,10 +119,10 @@ lands in ID order through the native StoryflagManager setter, after the one-time
   `SST_CONTAINER_CHESTS + 209`, item 180), never as a generic flag. A sender whose 209 is set also
   repairs its own item 180 and announces that reward, so `storyflag 209 1` on the host counts as a
   finished Hylia trial for the whole team and a following `storyflag 22 1` then applies on the joiner.
-  That is the designed order, not a leak (live run 2026-12-12, harness `story_gate_22`: joiner logged
-  `[sst-trial] granted flag=209 item=180` before `applied kind=0 id=22`). Not yet run: setting 22
-  first (expect no apply for 10 s) and then 209 would show the sender-side hold only; the receiver-side
-  hold has no live check or CPU test (the predicate lives in the engine).
+  That is the designed order, not a leak. Live 2026-12-12 (harness `story_gate_22`): 22 set on a
+  host without the Stone of Trials did not reach the joiner for 10 s; 209 then completed the trial
+  (joiner: `[sst-trial] granted flag=209 item=180`) and 22 applied. That run shows the sender-side
+  hold; the receiver-side hold is code-read only (the predicate lives in the engine).
 - The `reserved-reward` IDs travel only with their personal reward transactions.
 - The `local` IDs never travel (see the later-game audit below).
 
@@ -170,7 +170,7 @@ Policy `local` (reason must start with `local:`; `scripts/update-story-policy.py
 | 368 | a | Second soup-delivery completion of the 292 chain; held with 292. |
 | 688 | b | After-completion chandelier state of Pumm's 3rd quest; 296 is local. |
 | 399 | a | One-time free diving-game attempt. |
-| 581 | a | Mallara's 20-rupee step; the rupees travel in her 575 pack. |
+| 581 | a | Mallara's 20-rupee step; her 575 pack shares the crystals, the rupees stay with the collector. |
 | 840, 846 | — | Per-player UI mode/menu tab, not world state. |
 | 1087 | — | Goddess chest count is a counter. |
 
@@ -192,6 +192,12 @@ flag 2x20 (c), Pumm chain starts 290/291/367 (b; 293 is local), Beedle cage 476 
 289 (a), and the Lanayru light pillar, which has no reviewed ID while Faron 46 and Eldin 47 are
 shared (c).
 
+Live 2026-12-11/12 (`validation/windows-live-20261211.json`, `windows-live-20261212.json`): Sky
+Keep room flags 694, 695, 697, 698, 699 and 701 reached a joiner when the host entered those
+rooms; 696 did not arrive. 30 shared story IDs reached a guest within about 5 s. Local IDs
+292/293/294/296/368/688/511/399/581 and reward-reserved IDs never applied on the guest. The
+Triforce/ending checks still need the test-only `storyflag` dev command (engine 0106) or a human.
+
 ## Campaign soft-lock audit (2026-12-12)
 
 Scope: can a team finish the game together. Evidence is the TSV, `sst_chest.c`, the bridge gates
@@ -212,7 +218,7 @@ simulates "this flag was shared" without changing the policy. Use copies of save
 | 294 | Pumm's second job, pumpkins carried for Kina. No item reward is known. | Same as 292: share only if the host is paid nothing. | Host finishes the carry; note rupees and pouch. Joiner: `storyflag 294 1`, talk to Pumm and Kina. Pass: the harp job is offered and the barn is in a sane state. |
 | 296 (+688) | Pumm's last job, the harp performance. Vanilla pays a Piece of Heart, and there is no reward transaction for it. | Keep local for good, like 511. Sharing needs a heart-piece transaction first. | Host finishes the performance. Pass: no `applied kind=0 id=296` on the joiner, and the joiner (who has 291 but not 292/293/294) can still walk the chain and earn their own heart piece. |
 | 399 | The one free dive Dodoh gives after his party wheel comes back. A per-player allowance worth 20 rupees. Nothing else reads it as far as the names show. | Keep local for good. No live check needed. | None. |
-| 581 | Mallara's 20-rupee step. The 575 pack already pays the receiver 5 crystals and 20 rupees and repairs 361 (`sst_chest_quest_aux`), but it does not set 581. | Do not share it as a plain flag. If the check fails, add 581 as a second repair flag of pack 575. | Host cleans Pipit's house and collects. Joiner receives the pack, then talks to Mallara. Pass: no second 20 rupees and no second cleaning offer. Fail: she pays or asks again. |
+| 581 | Mallara's 20-rupee step. The 575 pack pays the receiver 5 crystals and repairs 361 (`sst_chest_quest_aux`), but it does not set 581. Her 20 rupees stay with the collector (engine 0005). | Do not share it as a plain flag. If the check fails, add 581 as a second repair flag of pack 575. | Host cleans Pipit's house and collects. Joiner receives the pack, then talks to Mallara. Pass: no second cleaning offer. Fail: she asks again. Note whether she pays the joiner 20 rupees (the pack carries none). |
 
 ### Main quest walk: risks
 
@@ -363,10 +369,11 @@ progress with the save file I joined with" (`sst_save_bind = 1` in the settings 
   permanent world progress" switched off. Pickups also stay local: yours are not claimed and a
   teammate's collected pickup is not removed (its receipt is not written). Enemy damage and
   carried props keep syncing; they write no progress. Teammates are not affected.
-- **Notice.** An in-game notice and a line in the Multiplayer tab say: "World sync paused: this is
-  not the save file you joined with. Load that file again, or disconnect and join again to share
-  with this one." A "resumed" notice follows when sharing returns. The notice only shows while
-  connected and repeats after a link drop if the pause is still on.
+- **Notice.** The in-game notice says "Co-op progress paused: this is not the save file you joined
+  with. Load that file again, or disconnect and join again to share with this one." The Multiplayer
+  tab shows the same advice as "World sync paused: ...". "Co-op progress sharing resumed." follows
+  when sharing returns. The notice only shows while connected and repeats after a link drop if the
+  pause is still on.
 - **Resume.** Load the bound file again (the team state is requested again), or disconnect and
   join again, which binds to the file now in play. Turning the option off also lifts the pause.
 
@@ -401,7 +408,7 @@ new game started while bound is not mistaken for the bound slot.
 - This is set-only progress sharing. Resettable puzzle state, movable blocks, enemy AI/targeting,
   damage animations, synchronized cutscenes and every individual puzzle script are not replicated.
   Some area changes require a reload. A full playthrough is needed to refine the switch/story policy.
-- Chest sharing currently covers rupees, materials, heart pieces, small keys, dungeon maps, boss keys, the 15 reviewed tool IDs and four passive traversal items, using vanilla v1.0.0 location identities.
+- Chest sharing currently covers heart pieces, small keys, dungeon maps, boss keys, the 15 reviewed tool IDs and four passive traversal items, using vanilla v1.0.0 location identities. Rupees and materials stay with the opener; teammates only get the opened receipt.
   Other equipment rewards, boss heart containers, other pouch contents, unsupported bottle gifts, shop purchases and
   other pickups still need complete reward handling. Unsupported chests remain personal. Equipment
   bits do not implement all acquisition cutscenes/UI.
@@ -433,8 +440,8 @@ new game started while bound is not mistaken for the bound slot.
 - Single Gratitude Crystals can arrive across areas and during the day. Receivers retain their
   own count, capped natively at 127, and each of the 15 receipts can grant once. Original night-time
   spawning and quest prerequisites still apply to local collection. All thirteen vanilla five-crystal rewards use fifteen reviewed NPC story receipt routes. Cawlin’s letter reward waits for the recipient’s personal hand-over choice, then uses that ending’s receipt. Parrow’s final pack uses personal loan proof and a conditional native bottle insertion; Batreaux’s reviewed threshold rewards share separately; his Cursed Medal chest shares through its container receipt.
-- Shared rupee/material rewards respect each player's wallet/material cap, as a normal pickup does. A remote
-  grant removes an active unopened TBox so it cannot be collected twice; reload the area to show the
+- Rupees never go to teammates: chest, Batreaux and Mallara rupees stay with the collector, and
+  teammates only get the receipt. A remote chest receipt removes an active unopened TBox so it cannot be collected twice; reload the area to show the
   saved opened box. Wardrobes keep their model and native empty interaction. A TBox’s auxiliary
   permanent scene switch is mirrored after its inventory receipt; chest-specific event scripts are
   not replayed. Metadata survives disconnects and
@@ -682,5 +689,3 @@ No new assets or pose fields are transmitted; 8 MiB/2048-sample caps remain.
 Hand variants, independent equipment, other routes and full campaign/internet
 validation remain unfinished. Boss sync stays off.
 
-
-**Live check 2026-12-11 (build bd32904):** Sky Keep room flags 694, 695, 697, 698, 699 and 701 reached a joiner when the host entered those rooms (harness `story_skykeep`); 696 did not arrive in that run. The Triforce/ending checks still need the test-only `storyflag` dev command (engine 0106) or a human.

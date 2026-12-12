@@ -62,7 +62,7 @@ GitHub's [source and co-op checks](../.github/workflows/source-checks.yml) build
 
 The default Windows source ZIP includes this snapshot's complete checksum inventory. After restoring `engine/`, run `python3 scripts/check-source-archive.py` to verify the generated archive and restore the exact engine from its contents. This check launches no compiler or game.
 
-[Changes and validation scope](CHANGES-2026-11-08.md) distinguish CPU/network checks from actual hardware gameplay. [November 13 changes](CHANGES-2026-11-13.md) record the recompilation audit and renderer foundation. The `validation/` directory contains frozen source identities, aggregate test results, capture hashes and the representative carry replay plan. Game screenshots, game libraries, generated game code and personal profiles are excluded.
+[Changes and validation scope](CHANGES-2026-11-08.md) distinguish CPU/network checks from actual hardware gameplay. [November 13 changes](CHANGES-2026-11-13.md) record the recompilation audit and renderer foundation. [December 12 changes](CHANGES-2026-12-12.md) summarize the latest player-facing co-op changes. The `validation/` directory contains frozen source identities, aggregate test results, capture hashes and the representative carry replay plan. Game screenshots, game libraries, generated game code and personal profiles are excluded.
 
 ## Layout
 

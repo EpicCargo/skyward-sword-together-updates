@@ -159,7 +159,9 @@ Known limits, left as they are:
 
 ## Native reads and writes still needed
 
-Each item names the evidence it still needs. None of them is assumed known.
+Status 2026-12-12: hooks 1 and 2 are done for small pots (THROW streaming, 0077, seen live), hook 3
+is done (0078/0079, seen live) and hook 4 is done (0082/0083 put-down, seen live). The text below
+is the original list; what is still open is named in each item and under "Live acceptance".
 
 1. **Throw detection (sender).** The bridge has to tell a throw apart from a
    putdown when the held object is released. Patch 0023 reads the actor state
@@ -216,14 +218,16 @@ Each item names the evidence it still needs. None of them is assumed known.
   host's hands (`barrel_carry_presented` in
   `validation/windows-skel59-live-20261209.json`). Still pending: barrel
   put-down/throw on observers, and any big pot (none reachable by the harness).
-- Throw: the flight is visible on observers, and the landing PLACE matches the
-  thrower's resting position. Break on impact: the object disappears
-  everywhere, and drops appear only for the breaker.
+- Throw and break on small pots: seen live (0077 to 0079, see the throw notes
+  below). Still open: throws of barrels and big pots, and that drops from a
+  break appear only for the breaker.
 - Simultaneous A-press in the other ID order (one order verified live, see
   REVOKE above).
 - Walking through a loading zone while carrying: observers restore the object
   at once, a late arrival gets the settled snapshot, and the carrier finds the
-  object consistent with everyone else when it comes back.
+  object consistent with everyone else when it comes back. A warp while
+  carrying ran live on 2026-12-11 (DROP sent before the area change); a walked
+  loading zone has not.
 - Old-peer mix: a props58/items59 host with new clients, and a new host with
   old clients. Neither disconnects anyone. Old clients ignore 0x36 and keep the
   previous lowest-ID behavior.

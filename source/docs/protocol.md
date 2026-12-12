@@ -290,7 +290,7 @@ NPC five-crystal item 35 is admitted only for these personal story receipts:
 | Bertie | 387 | 4547 | 5 crystals, auxiliary story 386 |
 | Fledge | 394 | 4554 | 5 crystals |
 | Dodoh | 398 | 4558 | 5 crystals |
-| Mallara | 575 | 4735 | 5 crystals, 20 rupees, auxiliary story 361 |
+| Mallara | 575 | 4735 | 5 crystals, auxiliary story 361 (her 20 rupees stay with the collector) |
 | Kina | 472 | 4632 | 5 crystals |
 | Beedle | 477 | 4637 | 5 crystals; native cage-return/discount eligibility |
 | Owlan | 482 | 4642 | 5 crystals, auxiliary story 481 |
@@ -314,7 +314,7 @@ No choice or both choices holds delivery; the Multiplayer page distinguishes the
 Hand-over/ownership/branch flags stay personal. Cached opposite endings count as one waiting
 reward. These rules are protocol 29; older peers are rejected at connection.
 
-Beedle’s discount-used flag 478 stays personal, whether already set or still clear. Owlan completion repairs follow-up 481 without a second grant. Mallara's rupees respect the receiver's wallet cap. The 41 reviewed NPC receipt/auxiliary/choice flags
+Beedle’s discount-used flag 478 stays personal, whether already set or still clear. Owlan completion repairs follow-up 481 without a second grant. Mallara's 20 rupees stay with the collector (engine 0005). The 41 reviewed NPC receipt/auxiliary/choice flags
 `35,326,360,361,373,382,383,384,386,387,394,395,398,472,473,477,478,481,482,547,548,549,550,551,552,553,554,555,556,557,558,559,560,561,575,635,636,639,663,664,771`
 are reserved from generic story FLAG handling in both hosts and the bridge. Potion Lady’s bottle completion 35 and Parrow’s loan/full-pouch flags 382/395 cannot bypass their transactions through ordinary flags. Batreaux’s separate Cursed Medal chest uses its native container receipt; other unsupported NPC acquisitions remain personal.
 
@@ -415,8 +415,8 @@ clip 0, frame, length, speed and rate must all be 0. Ownership, area and team sc
 bodies are ignored, never fatal; the type travels on TCP only and is dropped under backpressure.
 Hosts, relays and clients without support ignore the type, so the protocol number is unchanged
 and mixed versions keep local enemy animation. Field meanings, native sources and the follower
-policy are in `docs/enemy-animation-sync.md`. The engine bridge that produces and applies these
-samples is pending live verification.
+policy are in `docs/enemy-animation-sync.md`. The engine bridge (0063, off by default) has run live
+with two clients on one PC (2026-12-09).
 
 ## Rules
 
@@ -533,8 +533,8 @@ connection diagnostics count automatic backlog refreshes; no additional wire fie
 
 Batreaux's scene-table-0 receipts 70–75 use wire identities 902–907, paired strictly
 with items 108,94,109,33,110,33. They represent the 5/10/30/40/50/70-crystal tiers.
-Wire 907 grants two native 300-rupee increments under one personal receipt; 905 grants
-one. The existing heart-piece transaction handles 903, including a new heart and native
+Wire 905/907 (one or two 300-rupee Gold Rupees) only mark the personal receipt on teammates:
+since engine 0005 the rupees stay with the collector. The existing heart-piece transaction handles 903, including a new heart and native
 healing when it completes four pieces. All six recover from saved receipts without visits.
 The final 80-crystal reward uses story 360/wire 4520 with item 111 only, so human
 transformation follows verified Tycoon Wallet delivery. Other item pairs are rejected.
@@ -547,8 +547,9 @@ scene bits 70–75 are reserved in both hosts and the bridge.
 
 Native capacity can lag an ownership write. Wallet receipts wait until the actual capacity
 matches the live wallet/extra-wallet flags. All incoming currency, including mixed NPC
-crystal/rupee bundles, also waits for that capacity so a late-join burst cannot clip money
-against an older smaller wallet. Extra wallets, NPC dialogue presentation and other unsupported rewards remain personal.
+crystal/rupee bundles, also waited for that capacity so a late-join burst could not clip money
+against an older smaller wallet. Since engine 0005 teammates' rupees are not granted at all, so
+only wallet receipts still wait. Extra wallets, NPC dialogue presentation and other unsupported rewards remain personal.
 
 
 ### Medals and spare ammo pouches (protocol 29)
@@ -945,7 +946,8 @@ carry velocity and returns the actor to native physics. Missing/ambiguous actors
 are skipped; native locally held actors retain their genuine carry references.
 A simultaneous same-vase pickup can disagree until a player puts it down; no
 forced local release or fabricated remote holder is attempted. Throws, breaks,
-large pots, other object types and cross-area object lifetime remain unfinished.
+large pots, other object types and cross-area object lifetime remained unfinished then
+(throws and breaks now use 0x36, below).
 Carry hand poses still need an observed matching animation in the bounded cache.
 
 
@@ -955,11 +957,11 @@ Pickup sharing uses collector-only resources: native collection affects only the
 collector's currency, health, stamina, ammo or materials. Other peers process an
 authenticated consumed receipt without an inventory grant. Existing container
 currency/treasure receipts now mark opened state without paying peers; Mallara's
-quest crystals remain shared while her accompanying20rupees stay personal.
+quest crystals remain shared while her accompanying 20 rupees stay personal.
 
 Direction0 request body: stage string(1..7 ASCII), room/layer/entrance u8,
 placedID u16, params u32, resolved itemID u16, sequence u32, opaque token u64.
-Direction1 commit/direction2 no-award snapshot append host area epoch u32 and
+Direction1 commit/direction2 snapshot (neither grants anything) append host area epoch u32 and
 collectorID u16. Direction3 refusal (host to the requester only) is the exact request body with
 direction3: the host will never record it (the area already holds 256 receipts, the receipt or area
 table is full, or the key holds a conflicting reward). Older clients ignore it. Encodings are explicit little endian, at most38bytes here;

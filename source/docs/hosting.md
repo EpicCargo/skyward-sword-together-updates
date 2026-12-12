@@ -6,8 +6,8 @@ No Node.js process or dedicated server is needed. Full mesh networking, automati
 host migration are not implemented.
 
 Set **Settings -> Video -> Frame rate -> 60 FPS** on all PCs before testing co-op.
-The first real two-PC internet session reported better running/stamina timing and
-smoother remote movement after both players selected 60 FPS. Experimental 120 FPS
+The only two-PC internet session so far (2026-10-29, an old build) reported better
+running/stamina timing and smoother remote movement after both players selected 60 FPS. Experimental 120 FPS
 is not validated for this session. Small pots replicate: peers see pickup, carry,
 put-down, throws and breaks. A normal barrel's remote carry was seen live once; big pots use the same path but
 have not been tested live yet. Quest barrels stay local on purpose.
@@ -25,6 +25,12 @@ as well. Multiplayer's **Use UDP for movement** option defaults on; the status s
 If UDP is blocked or stops responding, movement falls back to TCP and retries UDP automatically.
 Story progress, rewards, damage and recovery always use TCP. The mod does not open router ports automatically.
 Disconnecting the host ends the session. Guests can reconnect while the host is still running.
+
+**Host controls.** While hosting, the Multiplayer tab lists the players. **Remove** disconnects a
+player, stops their automatic reconnect and refuses them (same name and team) for 3 minutes; they
+see `Removed by the host`. **Lock session to new players** refuses newcomers with `Session locked by
+the host`; players already in the session can still reconnect or join again. The standalone relay
+has no host controls.
 
 ## First internet session checklist
 
@@ -139,9 +145,9 @@ saves from the same campaign. See [world-sync.md](world-sync.md) for coverage, b
 Enemy movement follows one player in each area and passes to another when that player leaves or
 enters a cutscene. **Share regular enemy movement** can be toggled separately in Multiplayer.
 All players need the updated protocol 47 build; earlier protocols are rejected during connection.
-The full Windows runtime test package now builds and opens its Vulkan multiplayer menu under Wine.
-Windows gameplay has been tested under Wine. Separate-PC internet play and an actual Windows PC
-remain unverified. See [Windows setup and internet testing](windows-testing.md) for the ZIP and checker.
+Two full clients have been played on one native Windows PC, including through the relay with
+simulated delay and loss. Separate-PC internet play remains unverified. See
+[Windows setup and internet testing](windows-testing.md) for the ZIP and checker.
 
 ## Launcher room codes
 
@@ -264,10 +270,8 @@ SST_RELAY_STATE_DIR=D:\sst-relay-state node server/relay.js
 Back the directory up like any save data. Deleting a Team's file while the relay is stopped
 resets that Team's shared progress on the relay; each player's own save is not affected.
 
-
 The Multiplayer tab includes host/relay round trip, last-packet age and send-queue size for
-connection diagnosis. Paused map/inventory screens hold recovery until they close. If a recovery
-request times out, close the game menu and request it again.
+connection diagnosis.
 
 For a connection check without game files, run `client/build/network_check HOST:7623 ROOM TEAM --udp`
 on Linux, or `sst-network-check.exe HOST:7623 ROOM TEAM --udp` from the Windows ZIP. Omit Room and
@@ -275,15 +279,8 @@ Team when blank. The optional UDP result reports bidirectional reachability or T
 `scripts/avatar-peers.py --udp` can exercise three simulated teammates alongside one game;
 these simulated peers do not play quests or prove a four-person campaign.
 
-
-Since protocol 37, the host confirms its cached shared progress before native resync, reload or
-catch-up. Use Multiplayer > Resync and reload area when stuck. Recovery waits for a
-matching acknowledgement and drained progress/reward queues, then normal gameplay.
-Full-pouch, shop and choice rewards stay queued. Close the map and return from temporary
-inventory; bosses/trials remain local. If a request times out or the connection changes,
-a late reply cannot reload you; request again when the connection is stable.
-Validation:24 new controlled native cases on Linux and Windows/Wine; Linux also repeats
-137 earlier regressions (161 total). Full C,38 relay tests,21 mixed-platform network
-cases,50 patches and a six-minute four-player replay pass. Actual Windows hardware,
-full natural campaign and separate-PC internet remain unverified. These counts are from
-the protocol 37 validation; the current build uses protocol 47. Evidence: build/verification/recovery37-batch/.
+When stuck, use Multiplayer > **Resync and reload area**. The host first confirms its cached
+shared progress; recovery then waits for queued progress and rewards, and for normal gameplay.
+Full-pouch, shop and choice rewards stay queued. Close the map or inventory and return from
+temporary inventory; bosses and trials remain local. If a request times out or the connection
+changes, a late reply cannot reload you; request again when the connection is stable.
