@@ -40,6 +40,10 @@ typedef struct {
     bool world_snapshot; // the replay's teammate poses and area pickup receipts are still owed
     uint32_t world_cookie; // acknowledge only after the complete incremental flag replay
     unsigned done_left; // flag keys still owed before world_cookie's WORLD_DONE
+    // Live FLAG forwards deferred while this queue was at least half full (or earlier ones still
+    // owed): catchup() re-sends every cached key in [defer_lo, defer_hi] as sender 0, merged.
+    bool flag_defer;
+    uint32_t defer_lo, defer_hi;
     bool closing;
     uint8_t udp_token[16];
     bool udp_offered, udp_ready, udp_scene_ready;
@@ -229,6 +233,12 @@ static void forward(Host *h, Peer *from, unsigned type, const uint8_t *body, siz
         if (to == from || !to->id || to->fd == SST_INVALID_SOCKET)
             continue;
         if (type == MOTION && to->tx_n >= TX_MAX / 2 && !udp_live(to,sst_now_ms())) continue;
+        if (type == FLAG && (to->flag_defer || to->tx_n >= TX_MAX / 2)) { // paced like the replay
+            uint32_t k = (uint32_t)body[0] * 65536 + rd16(body + 1);
+            if (!to->flag_defer) { to->flag_defer = true; to->defer_lo = to->defer_hi = k; }
+            else { if (k < to->defer_lo) to->defer_lo = k; if (k > to->defer_hi) to->defer_hi = k; }
+            continue;
+        }
         if (type == SKEL && to->tx_n >= 6 * 1024) continue; // replaceable: never let skeletons build a standing queue
         if (type == ANIM && to->tx_n >= 8 * 1024) continue;  // refreshed by the owner; droppable
         if (type == ANIM && strcmp(to->team, from->team)) continue;
@@ -656,6 +666,7 @@ static void receive_frame(Host *h, Peer *p, unsigned type, const uint8_t *b, siz
         p->chest_left = SST_CHESTS;
         if (!p->flag_left) p->flag_at = 0;
         p->flag_left = sizeof h->flags;
+        p->flag_defer = false; // a full flag turn sends every held-back key, merged
         if (n == 4) { p->world_cookie = rd32(b); p->done_left = sizeof h->flags; }
         p->world_snapshot = true;
         catchup(h, p);
@@ -820,6 +831,15 @@ static void catchup(Host *h, Peer *p) {
             uint8_t b[4]; sst_udp_put32(b, p->world_cookie);
             queue(p, WORLD_DONE, b, sizeof b); p->world_cookie = 0;
         }
+    }
+    // Deferred live FLAG forwards (see forward()): once no flag turn is running, every cached key
+    // in the deferred range, merged, at the same pace.
+    while (p->flag_defer && !p->flag_left && p->tx_n < TX_MAX / 2) {
+        uint32_t k = p->defer_lo++;
+        if (k >= p->defer_hi) p->flag_defer = false;
+        if (!h->flags[k]) continue;
+        uint8_t b[] = {0, 0, k >> 16, k, k >> 8, h->flags[k]};
+        queue(p, FLAG, b, sizeof b);
     }
 }
 // Applies UI requests at the top of each poll: lock state first, then removals.

@@ -259,46 +259,70 @@ async function rejectsBadFiles() {
   assert.ok(good.t.includes('20 sys 00640003') && good.t.includes('23 sys 02000a00'), good.t.join('\n'));
   assert.strictEqual(good.stats.loads, 1);
   const mutate = f => { const d = JSON.parse(text); f(d); return JSON.stringify(d); };
-  const cases = {
+  const bad = file + '.bad', name = path.basename(file);
+  // Whole-file problems: nothing loads, the file is moved to .bad (never overwritten), logged.
+  const rejected = {
     'not JSON': '{"v":1,',
     truncated: text.slice(0, Math.floor(text.length / 2)),
     'empty file': '',
-    'binary junk': '\u0000\u00ff garbage',
+    'binary junk': '\u0000ÿ garbage',
     oversized: text + ' '.repeat(5000),
     'other room': mutate(d => { d.room = 'elsewhere'; }),
     'extra field': mutate(d => { d.poses = []; }),
     'version 2': mutate(d => { d.v = 2; }),
-    'flag never cached': mutate(d => { d.flags.push([35, 1]); }),
-    'flag value 0': mutate(d => { d.flags[0][1] = 0; }),
-    'flag value 256': mutate(d => { d.flags[0][1] = 256; }),
-    'flag fraction': mutate(d => { d.flags[0][0] = 100.5; }),
-    'flags out of order': mutate(d => { d.flags = [[200, 1], [100, 1]]; }),
-    'duplicate flag': mutate(d => { d.flags = [[100, 1], [100, 2]]; }),
-    'flag kind 16': mutate(d => { d.flags = [[16 << 16, 1]]; }),
-    'flag as string': mutate(d => { d.flags[0][0] = '100'; }),
-    'chest wrong item': mutate(d => { d.chests[0][1] = 11; }),
-    'chest index 5388': mutate(d => { d.chests = [[5388, 2]]; }),
     'flags not a list': mutate(d => { d.flags = {}; }),
-    'pickup epoch past serial': mutate(d => { d.pickups.areas[0][4] = d.pickups.serial + 1; }),
-    'pickup bad stage': mutate(d => { d.pickups.areas[0][1] = '../x'; }),
-    'pickup bad token': mutate(d => { d.pickups.receipts[0][9] = 'zz'; }),
-    'pickup unknown area': mutate(d => { d.pickups.receipts[0][1] = 9; }),
-    'pickup invalid item': mutate(d => { d.pickups.receipts[0][7] = 999; }),
     'pickup serial negative': mutate(d => { d.pickups.serial = -1; }),
   };
-  for (const [what, body] of Object.entries(cases)) {
+  for (const [what, body] of Object.entries(rejected)) {
     fs.writeFileSync(file, body);
     const got = await replayOf(dir, { stateFileMax: text.length + 1000 });
     assert.deepStrictEqual(got.t, ['24 05000000'], `${what}: nothing replayed\n${got.t.join('\n')}`);
     assert.strictEqual(got.stats.rejected, 1, `${what}: counted as rejected`);
-    assert.ok(got.lines.some(l => l.startsWith(`state: ignored ${path.basename(file)} for room "room" team "team"`)),
+    assert.ok(got.lines.some(l => l.startsWith(`state: ignored ${name} for room "room" team "team"`) && l.endsWith(`moved to ${name}.bad`)),
       `${what}: logged\n${got.lines.join('\n')}`);
+    assert.strictEqual(fs.readFileSync(bad, 'utf8'), body, `${what}: kept as .bad`);
+    assert.ok(!fs.existsSync(file), `${what}: moved aside`);
+    fs.unlinkSync(bad);
   }
-  // A rejected file is replaced by the team's next save; the original saved form loads again.
+  // Entry problems: only that entry is dropped (logged), the rest loads; the original is kept as .bad.
+  const both = ['23 sys 02000a00', '20 sys 00640003', '24 05000000'], chestOnly = ['23 sys 02000a00', '24 05000000'];
+  const flagOnly = ['20 sys 00640003', '24 05000000'];
+  const dropped = {
+    'flag never cached': [mutate(d => { d.flags.unshift([35, 1]); }), both],
+    'flag value 0': [mutate(d => { d.flags[0][1] = 0; }), chestOnly],
+    'flag value 256': [mutate(d => { d.flags[0][1] = 256; }), chestOnly],
+    'flag fraction': [mutate(d => { d.flags[0][0] = 100.5; }), chestOnly],
+    'flags out of order': [mutate(d => { d.flags = [[200, 1], [100, 1]]; }), ['23 sys 02000a00', '20 sys 00c80001', '24 05000000']],
+    'duplicate flag': [mutate(d => { d.flags = [[100, 1], [100, 2]]; }), ['23 sys 02000a00', '20 sys 00640001', '24 05000000']],
+    'flag kind 16': [mutate(d => { d.flags = [[16 << 16, 1]]; }), chestOnly],
+    'flag as string': [mutate(d => { d.flags[0][0] = '100'; }), chestOnly],
+    'flag not a pair': [mutate(d => { d.flags.unshift([1]); }), both],
+    'chest wrong item': [mutate(d => { d.chests[0][1] = 11; }), flagOnly],
+    'chest index 5388': [mutate(d => { d.chests = [[5388, 2]]; }), flagOnly],
+    'pickup epoch past serial': [mutate(d => { d.pickups.areas[0][4] = d.pickups.serial + 1; }), both],
+    'pickup bad stage': [mutate(d => { d.pickups.areas[0][1] = '../x'; }), both],
+    'pickup bad token': [mutate(d => { d.pickups.receipts[0][9] = 'zz'; }), both],
+    'pickup unknown area': [mutate(d => { d.pickups.receipts[0][1] = 9; }), both],
+    'pickup invalid item': [mutate(d => { d.pickups.receipts[0][7] = 999; }), both],
+  };
+  for (const [what, [body, want]] of Object.entries(dropped)) {
+    fs.writeFileSync(file, body);
+    const got = await replayOf(dir);
+    assert.deepStrictEqual(got.t, want, `${what}: the valid entries load\n${got.lines.join('\n')}`);
+    assert.deepStrictEqual([got.stats.rejected, got.stats.loads], [0, 1], `${what}: loaded`);
+    assert.ok(got.stats.dropped >= 1 && got.lines.some(l => l.startsWith('state: dropped ')), `${what}: logged\n${got.lines.join('\n')}`);
+    assert.strictEqual(fs.readFileSync(bad, 'utf8'), body, `${what}: the original kept as .bad`);
+    fs.unlinkSync(bad);
+  }
+  // The original saved form loads again, unchanged.
   fs.writeFileSync(file, text);
-  assert.ok((await replayOf(dir)).t.includes('20 sys 00640003'));
+  const again = await replayOf(dir);
+  assert.ok(again.t.includes('20 sys 00640003'));
+  assert.strictEqual(again.stats.dropped, 0);
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).flags, saved.flags);
-  console.log(`ok  ${Object.keys(cases).length} corrupt, truncated, oversized or foreign files ignored with a log line`);
+  assert.deepStrictEqual(fs.readdirSync(dir), [name], 'no .bad copy for a clean load');
+  console.log(`ok  ${Object.keys(rejected).length} corrupt, truncated, oversized or foreign files moved to .bad with a log line; ` +
+    `${Object.keys(dropped).length} invalid entries dropped alone`);
 }
 
 async function hostileNames() {
@@ -479,6 +503,135 @@ async function evictedRetry() {
   console.log('ok  an evicted team with a pending retry keeps its saved file');
 }
 
+// A catalogue update can make one saved entry invalid (a flag id now reserved, a chest index whose
+// reward changed). Only that entry is dropped, with a log line; the rest of the team's progress
+// loads, and the original file is kept as a .bad copy before anything overwrites it.
+async function catalogueDrift() {
+  const dir = freshDir();
+  const { file, text } = await validFile(dir);
+  const d = JSON.parse(text);
+  d.flags = [[35, 1], [100, 3]];          // 35: a story flag the relay no longer caches
+  d.chests = [[2, 11], [9, 2]];           // chest 2's reward is now item 10, not 11
+  const drifted = JSON.stringify(d);
+  fs.writeFileSync(file, drifted);
+  const r = await startRelay({ stateDir: dir });
+  const c = await client(r.port, 'C');
+  send(c, WORLD_REQUEST, cookie(5)); // look only: the cleaned state is saved all the same
+  await sync(c);
+  const t = transcript(c);
+  await stopRelay(r, [c]);
+  assert.ok(t.includes('20 sys 00640003'), `the valid flag survives\n${t.join('\n')}`);
+  assert.ok(t.includes('23 sys 09000200'), `the valid chest survives\n${t.join('\n')}`);
+  assert.ok(!t.some(l => l.startsWith('20 sys 002300') || l.startsWith('23 sys 0200')), 'invalid entries dropped');
+  assert.ok(r.lines.some(l => l.startsWith('state: dropped flag [35,1]')), r.lines.join('\n'));
+  assert.ok(r.lines.some(l => l.startsWith('state: dropped chest [2,11]')), r.lines.join('\n'));
+  assert.strictEqual(fs.readFileSync(file + '.bad', 'utf8'), drifted, 'the original is kept as .bad');
+  const now = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepStrictEqual([now.flags, now.chests], [[[100, 3]], [[9, 2]]], 'the next save keeps the valid entries');
+  const next = await replayOf(dir);
+  assert.ok(next.t.includes('20 sys 00640003') && next.stats.dropped === 0, 'the cleaned file loads without drops');
+  assert.ok(!fs.existsSync(file + '.bad.2'), 'no second .bad copy');
+  console.log('ok  catalogue drift: one invalid flag or chest is dropped with a log line, the rest loads, a .bad copy is kept');
+}
+
+// A file the relay cannot decode at all is moved aside (never overwritten by the team's next save);
+// a second failure keeps the first .bad and adds .bad.2.
+async function badFileKept() {
+  const dir = freshDir();
+  const { file, text } = await validFile(dir);
+  for (const [n, body] of [[1, '{"v":1,'], [2, text.slice(0, 40)]]) {
+    fs.writeFileSync(file, body);
+    const r = await startRelay({ stateDir: dir });
+    const a = await client(r.port, 'A');
+    send(a, FLAG, flag(0, 120 + n, 1));
+    await sync(a);
+    await stopRelay(r, [a]);
+    assert.strictEqual(fs.readFileSync(file + (n === 1 ? '.bad' : '.bad.2'), 'utf8'), body, `failure ${n} kept`);
+    assert.ok(r.lines.some(l => l.includes(`moved to ${path.basename(file)}${n === 1 ? '.bad' : '.bad.2'}`)), r.lines.join('\n'));
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).flags, [[120 + n, 1]], 'the team saves afresh beside it');
+  }
+  assert.strictEqual(fs.readFileSync(file + '.bad', 'utf8'), '{"v":1,', 'the first .bad is never replaced');
+  console.log('ok  an undecodable file is moved to .bad (then .bad.2), never overwritten');
+}
+
+// Team and room names group byte-exact like sst_host.c (strcmp): two different invalid UTF-8 names
+// are two teams with their own progress and state file. A file saved under the old lossy key is
+// still picked up (copied, never renamed).
+async function byteExactTeams() {
+  const dir = freshDir();
+  const r = await startRelay({ stateDir: dir });
+  const ff = Buffer.from([0xff]), fe = Buffer.from([0xfe]);
+  const a = await client(r.port, 'A', { team: ff }), b = await client(r.port, 'B', { team: fe });
+  send(a, FLAG, flag(0, 100, 1));
+  await syncAll(a, b);
+  send(b, WORLD_REQUEST, cookie(3));
+  await sync(b);
+  assert.deepStrictEqual(transcript(b).filter(l => l.startsWith('20 ')), [], 'team fe never sees team ff progress');
+  await quit(a); await quit(b);
+  await wait(50);
+  await stopRelay(r);
+  assert.strictEqual(fs.readdirSync(dir).length, 1, 'one file: only team ff has progress');
+  // After a restart each raw-named team gets back only its own progress.
+  const ffAgain = await replayOfTeam(dir, ff), feAgain = await replayOfTeam(dir, fe);
+  assert.deepStrictEqual(ffAgain.t.filter(l => l.startsWith('20 ')), ['20 sys 00640001'], ffAgain.lines.join('\n'));
+  assert.deepStrictEqual(feAgain.t.filter(l => l.startsWith('20 ')), [], feAgain.lines.join('\n'));
+  // Valid UTF-8 names keep their file names (the pre-fix hash).
+  assert.strictEqual(stateFileName('room', 'team'), '7e89288b787930d5cddf1df7fdf5669034074acc18fa917c8e98afa64f62c342.json');
+  assert.strictEqual(stateFileName('room', 'café'), stateFileName('room', Buffer.from('café')));
+  // Legacy: a file saved before this fix under the lossy "�" key is adopted by a raw-byte team.
+  const legacyDir = freshDir();
+  const { file: legacy, text } = await validFile(legacyDir);
+  const old = JSON.parse(text); old.team = '�';
+  const legacyName = stateFileName('room', '�');
+  fs.renameSync(legacy, path.join(legacyDir, legacyName));
+  fs.writeFileSync(path.join(legacyDir, legacyName), JSON.stringify(old));
+  const g = await replayOfTeam(legacyDir, ff);
+  assert.ok(g.t.includes('20 sys 00640003'), `legacy file adopted\n${g.t.join('\n')}\n${g.lines.join('\n')}`);
+  assert.ok(fs.existsSync(path.join(legacyDir, legacyName)), 'the legacy file is copied, not renamed');
+  console.log('ok  byte-exact team keys: invalid UTF-8 names never share progress; legacy files still load');
+}
+async function replayOfTeam(dir, team) {
+  const r = await startRelay({ stateDir: dir });
+  const c = await client(r.port, 'C', { team });
+  send(c, SCENE, scene('F001r', 1, 1)); send(c, WORLD_REQUEST, cookie(5));
+  await sync(c);
+  const t = transcript(c);
+  await stopRelay(r, [c]);
+  return { t, lines: r.lines };
+}
+
+// Live FLAG forwards are paced like the replay: a teammate that is not reading (its send queue held
+// at half of TX_MAX by a WORLD_REQUEST replay) is not released when the other teammate re-announces
+// thousands of flags after a relay restart; the merged values arrive once it reads again.
+async function pacedFlagForwards() {
+  const r = await startRelay();
+  const a = await client(r.port, 'A');
+  const N = 8000, M = 12000;
+  for (let i = 0; i < N; i++) send(a, FLAG, flag(3, i, 1 + (i % 200)));
+  await sync(a);
+  const b = await client(r.port, 'B');
+  await sync(b);
+  const side = r.relay.rooms.get('room').players.get(b.id).sock;
+  side.cork(); // B stops reading: everything sent to it stays in the relay's send queue
+  send(b, WORLD_REQUEST, cookie(7));
+  await wait(100);
+  assert.ok(side.writableLength >= 64 * 1024 && side.writableLength < 128 * 1024, `replay paced at half: ${side.writableLength}`);
+  for (let i = 0; i < M; i++) send(a, FLAG, flag(4, i, 1));
+  send(a, FLAG, flag(3, 5, 0x80)); // new bits on a key the replay has already sent
+  await sync(a);
+  assert.ok(!side.writableEnded, `B was released: ${side.writableLength} bytes queued`);
+  side.uncork();
+  for (let i = 0; i < 200 && !b.frames.some(f => f.type === WORLD_DONE); i++) await wait(20);
+  await sync(b);
+  const got = new Map();
+  for (const f of b.frames) if (f.type === FLAG) got.set(f.body[2] << 16 | f.body[3] | f.body[4] << 8, f.body[5]);
+  assert.strictEqual(got.size, N + M, `every key arrives (${got.size})`);
+  assert.strictEqual(got.get(3 << 16 | 5), 6 | 0x80, 'the merged value');
+  assert.ok(!b.closed);
+  await stopRelay(r, [a, b]);
+  console.log(`ok  ${M} live FLAG forwards to a stalled reader mid-replay are deferred and merged, not overflowed`);
+}
+
 function cli() {
   const { parseArgs } = require(RELAY);
   let a = parseArgs(['--state-dir', '/x', '--state-interval=2.5', '--state-days', '7'], { SST_RELAY_STATE_MAX_MB: '64' });
@@ -502,6 +655,10 @@ function cli() {
   await debounce();
   await evictedRetry();
   await expiryAndCaps();
+  await catalogueDrift();
+  await badFileKept();
+  await byteExactTeams();
+  await pacedFlagForwards();
   fs.rmSync(scratch, { recursive: true, force: true });
   console.log('relay_state_test: ok');
   process.exit(0);
