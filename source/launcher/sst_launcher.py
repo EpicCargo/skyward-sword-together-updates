@@ -18,6 +18,98 @@ DEFAULT_ROOM_SERVICE = 'https://sst-opaque-rooms.sst-epiccargo.workers.dev'
 
 class UpdateError(Exception): pass
 
+# ---- Plain-language errors for first-run problems (read-only folder, OneDrive, antivirus, long paths) ----
+MOVE_HINT = 'Move the whole SST folder to a short folder you own, such as C:\\Games\\SST (not Program Files, not inside the ZIP).'
+
+def in_onedrive(path) -> bool:
+    """True when path is inside a OneDrive folder (Documents and Desktop are often redirected there)."""
+    text=str(path)
+    roots=[os.environ.get(k,'') for k in ('OneDrive','OneDriveConsumer','OneDriveCommercial')]
+    if any(r and len(r)>3 and text.casefold().startswith(r.rstrip('\\/').casefold()) for r in roots):return True
+    return any(part.casefold().startswith('onedrive') for part in re.split(r'[\\/]+',text))
+
+def _winerror(exc):
+    return getattr(exc,'winerror',None)
+
+def file_locked(exc) -> bool:
+    """Another program (antivirus scan, OneDrive sync, an open Explorer preview) holds the file."""
+    return isinstance(exc,OSError) and (_winerror(exc) in (32,33) or exc.errno in (errno.EBUSY,getattr(errno,'ETXTBSY',-1)))
+
+def explain_os_error(exc: OSError) -> str:
+    """One actionable sentence or two for an OSError; never a traceback or bare errno."""
+    where=exc.filename if isinstance(exc.filename,(str,bytes,os.PathLike)) else ''
+    where=os.fsdecode(where) if where else ''
+    at=f' ({where})' if where else ''
+    win=_winerror(exc);onedrive=' This folder is in OneDrive, which can lock or offload files while it syncs: pause OneDrive or move SST outside OneDrive.' if where and in_onedrive(where) else ''
+    if win==206 or exc.errno==errno.ENAMETOOLONG or (win==3 and len(where)>=260):
+        return f'A file path is too long for Windows{at}. {MOVE_HINT}'
+    if exc.errno==errno.ENOSPC or win in (112,39):
+        return f'The disk is full{at}. Free some space and try again.'
+    if win in (225,226):
+        return f'Your antivirus blocked a file SST needs{at}. Restore it from quarantine or add the SST folder as an antivirus exclusion, then try again.'
+    if file_locked(exc):
+        return f'Another program is using a file SST needs{at}, often antivirus scanning it or OneDrive syncing it. Wait a minute and try again; if it keeps happening, add the SST folder as an antivirus exclusion.'+onedrive
+    if exc.errno in (errno.EACCES,errno.EPERM,errno.EROFS) or win in (5,19):
+        return (f'SST is not allowed to write here{at}. The folder may be read-only, protected (Program Files, or Controlled folder access in Windows Security) '
+                f'or a file may be held by antivirus. {MOVE_HINT}')+onedrive
+    if exc.errno==errno.ENOENT or win in (2,3):
+        return f'A file or folder was not found{at}. If it is on a USB or network drive, connect it; otherwise choose the folder again.'
+    return f'{exc.strerror or type(exc).__name__}{at}.'
+
+def user_message(exc) -> str:
+    return explain_os_error(exc) if isinstance(exc,OSError) else str(exc)
+
+def retry_locked(fn, *args, attempts=6, delay=0.25):
+    """Run a rename/replace again while a scanner briefly holds the file (Windows only reports it this way)."""
+    for attempt in range(attempts):
+        try:return fn(*args)
+        except PermissionError as exc:
+            if attempt==attempts-1 or _winerror(exc) not in (5,32,33):raise
+            time.sleep(delay*(attempt+1))
+
+def long_paths_enabled() -> bool:
+    if os.name!='nt':return True
+    with contextlib.suppress(Exception):
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,r'SYSTEM\CurrentControlSet\Control\FileSystem') as key:
+            return winreg.QueryValueEx(key,'LongPathsEnabled')[0]==1
+    return False
+
+def windows_path_limit(target_platform):
+    """Longest usable path (characters) for a Windows install, or None when there is no limit."""
+    if not str(target_platform).startswith('windows') or long_paths_enabled():return None
+    return 259  # MAX_PATH minus the terminating NUL
+
+# Windows NTSTATUS exit codes of a program that could not start at all.
+GAME_START_FAILURES = {
+    0xC0000135:'SST closed right away because a Windows component is missing. Install the Microsoft Visual C++ 2015-2022 Redistributable (x64) from https://aka.ms/vs/17/release/vc_redist.x64.exe, install pending Windows updates and update your graphics driver, then click Play again.',
+    0xC0000139:'SST closed right away because Windows is missing an update. Install pending Windows updates (Windows 10 or 11 is required), then click Play again.',
+    0xC000007B:'SST closed right away because a system file has the wrong type (32-bit instead of 64-bit). Reinstall the Microsoft Visual C++ 2015-2022 Redistributable (x64) and click Update & Play to repair SST.',
+    0xC0000142:'SST closed right away because a Windows component failed to start. Restart the PC; if it happens again, reinstall the Microsoft Visual C++ 2015-2022 Redistributable (x64).',
+}
+
+def game_exit_message(code):
+    return GAME_START_FAILURES.get(code&0xFFFFFFFF,'') if type(code) is int else ''
+
+def game_folder_problem(folder: Path) -> str:
+    """'' for a prepared game folder (exefs/main and romfs.bin), else what is wrong and what to choose."""
+    ready=lambda p:(p/'exefs'/'main').is_file() and (p/'romfs.bin').is_file()
+    try:
+        if ready(folder):return ''
+        if not folder.exists():return f'The game folder {folder} was not found. It may have been moved or renamed, or its drive is not connected. Choose the prepared game folder again under Game folder & settings.'
+        if not folder.is_dir():return f'The game folder setting points to a file ({folder.name}). Choose the folder that contains exefs and romfs.bin.'
+        if folder.name.casefold()=='exefs' and ready(folder.parent):return f'You chose the exefs folder. Choose the folder above it instead: {folder.parent}'
+        children=sorted(p for p in folder.iterdir() if p.is_dir())[:200]
+        for child in children:
+            if ready(child):return f'The game files are one folder deeper. Choose {child} as the game folder.'
+        if (folder/'romfs').is_dir() and not (folder/'romfs.bin').is_file():
+            return 'This folder has an extracted romfs folder, but SST needs the packed romfs.bin file next to exefs. Prepare the game folder as described in the SST guide, then choose it again.'
+        if any(p.suffix.casefold() in {'.nsp','.xci'} for p in folder.iterdir()):
+            return 'This folder holds a game dump (.nsp or .xci), not a prepared game folder. Prepare it first (exefs/main and romfs.bin) as described in the SST guide.'
+        missing=[n for n,ok in (('exefs/main',(folder/'exefs'/'main').is_file()),('romfs.bin',(folder/'romfs.bin').is_file())) if not ok]
+        return f'The game folder {folder} is missing {" and ".join(missing)}. Choose your prepared Skyward Sword HD 1.0.0 folder containing exefs and romfs.bin.'
+    except OSError as exc:return 'The game folder could not be read. '+explain_os_error(exc)
+
 def setup_jobs(value):
     if type(value) is int and value in (1,2,4,8):return value
     if isinstance(value,str) and value in {'1','2','4','8'}:return int(value)
@@ -94,7 +186,7 @@ def atomic_json(path: Path, data):
     try:
         with os.fdopen(fd,'w',encoding='utf-8') as f:
             json.dump(data,f,indent=2);f.write('\n');f.flush();os.fsync(f.fileno())
-        os.replace(name,path)
+        retry_locked(os.replace,name,path)
     finally:
         if os.path.exists(name): os.unlink(name)
 
@@ -103,7 +195,8 @@ def read_json(path: Path, default):
     try:
         if path.stat().st_size > MAX_JSON: raise UpdateError('Configuration is too large.')
         return json.loads(path.read_text(encoding='utf-8-sig'))  # Notepad may add a BOM
-    except (ValueError,OSError,RecursionError) as exc: raise UpdateError(f'Could not read {path.name}: {type(exc).__name__ if isinstance(exc,RecursionError) else exc}') from exc
+    except OSError as exc: raise UpdateError(f'Could not read {path.name}: {explain_os_error(exc)}') from exc
+    except (ValueError,RecursionError) as exc: raise UpdateError(f'Could not read {path.name}: {type(exc).__name__ if isinstance(exc,RecursionError) else exc}') from exc
 
 def clean_state(data):
     """launcher-state.json: active/previous are None or a record whose id is a valid release id."""
@@ -526,7 +619,9 @@ class Launcher:
         except UpdateError:
             self.state={'active':None,'previous':None};notes.append('The installed-version record is damaged; Update & Play will refuse until it is repaired.')
         self.status={'busy':False,'message':' '.join(notes) or 'Ready to check for updates.','progress':0,'error':' '.join(notes) or None}
-        self.mutex=threading.Lock();self.operation=threading.Lock();self.game=None;self.feed=None
+        if self.platform.startswith('windows') and in_onedrive(self.root):
+            self.status['message']+=' SST is inside a OneDrive folder; if an update or the game reports locked or missing files, move the SST folder outside OneDrive (for example C:\\Games\\SST).'
+        self.mutex=threading.Lock();self.operation=threading.Lock();self.game=None;self.feed=None;self._game_exit_noted=True
         self.online=None
         self._online_lock=threading.RLock();self._online_epoch=0;self._closing=False
         self.config['recent']=clean_recent(self.config.get('recent'));self.config['ui_open']=clean_ui_open(self.config.get('ui_open'))
@@ -537,7 +632,19 @@ class Launcher:
             self.status['message']=message
             if progress is not None:self.status['progress']=progress
 
+    def note_game_exit(self):
+        """Once per launch: turn a Windows 'could not start' exit code into the status error."""
+        game=self.game
+        if game is None or self._game_exit_noted:return
+        code=game.poll()
+        if code is None:return
+        self._game_exit_noted=True;why=game_exit_message(code)
+        if why:
+            with self.mutex:self.status.update(error=why,message=why)
+            self.log_event(f'Game could not start (exit code 0x{code&0xFFFFFFFF:08X})')
+
     def snapshot(self):
+        self.note_game_exit()
         with self.mutex: result=dict(self.status)
         result.update({'app':APP_ID,'launcher_version':LAUNCHER_VERSION,'platform':self.platform,'active':self.state.get('active'),
                        'previous':self.state.get('previous'),'config':{k:v for k,v in self.config.items() if k in CONFIG_KEYS},'recent':self.recent_sessions(),'ui_open':dict(self.config.get('ui_open') or {}),'running':bool(self.game and self.game.poll() is None),
@@ -836,7 +943,7 @@ class Launcher:
         except zipfile.BadZipFile as exc:raise UpdateError('The downloaded update is damaged. Your installed build is unchanged; try Update & Play again.') from exc
         except OSError as exc:
             if exc.errno==errno.ENOSPC:raise UpdateError('Not enough free disk space to install the SST update. Free some space and try again. Your installed build is unchanged.') from exc
-            raise UpdateError(f'The update could not be completed ({exc.strerror or exc}). Your installed build is unchanged; try Update & Play again.') from exc
+            raise UpdateError(f'The update could not be completed. {explain_os_error(exc)} Your installed build is unchanged; try Update & Play again.') from exc
 
     def _install(self, data, release, active, package):
         for key in ['manifest_sha256','sha256']:
@@ -847,6 +954,7 @@ class Launcher:
         manifest=validate_manifest(fetch_json(location(package['manifest'],data['_source']),self.ca,package['manifest_sha256'],channel=data['_source']))
         if not isinstance(package.get('prefix',''),str) or '\\' in package.get('prefix',''):raise UpdateError('Invalid archive prefix.')
         if manifest.get('release_id')!=release['id'] or manifest.get('platform')!=self.platform:raise UpdateError('Update manifest version mismatch.')
+        self.check_path_lengths(manifest['files'])
         cache=self.root/'cache';cache.mkdir(exist_ok=True);archive=cache/(package['sha256']+'.zip')
         cached=archive.exists() and archive.stat().st_size==size and digest(archive)==package['sha256']
         if not cached:self.require_space(size)
@@ -865,7 +973,7 @@ class Launcher:
                     if getattr(exc,'errno',None)==errno.ENOSPC:raise
                     raise UpdateError('The download was interrupted. Your installed build is unchanged; try Update & Play again.') from exc
                 if total!=size or h.hexdigest()!=package['sha256']:raise UpdateError('Download checksum failed. Your installed build is unchanged.')
-                os.replace(temp,archive)
+                retry_locked(os.replace,temp,archive)
             finally:temp.unlink(missing_ok=True)
         versions=self.root/'versions';versions.mkdir(exist_ok=True);stage=Path(tempfile.mkdtemp(prefix='.staging-',dir=versions))
         final=versions/release['id']
@@ -896,6 +1004,7 @@ class Launcher:
                         try:os.link(base/name,target)
                         except OSError:shutil.copy2(base/name,target)
                     else:raise UpdateError('This patch needs a full package for your installed build.')
+                    if not target.is_file():raise UpdateError(f'{name} disappeared right after it was unpacked; antivirus software probably quarantined it. Restore it from quarantine or add the SST folder as an antivirus exclusion, then click Update & Play again. Your installed build is unchanged.')
                     if target.stat().st_size!=meta['size'] or digest(target)!=meta['sha256']:raise UpdateError('Installed file checksum mismatch.')
                     if os.name!='nt':target.chmod(runtime_file_mode(name,manifest['entrypoint']))
                     if index%100==0:self.report('Verifying the new version…',70+int(28*(index+1)/len(files)))
@@ -909,15 +1018,18 @@ class Launcher:
                     if not intact:break
                     intact=(final/name).is_file() and digest(final/name)==meta['sha256']
                 if not intact:
-                    damaged=versions/f'.damaged-{release["id"]}-{secrets.token_hex(4)}';os.rename(final,damaged)
+                    damaged=versions/f'.damaged-{release["id"]}-{secrets.token_hex(4)}';retry_locked(os.rename,final,damaged)
                     # Cleanup removes only manifest-listed files; a crash leftover without a readable
                     # manifest gets this release's list, or it would stay on disk forever.
                     if damaged.is_dir() and not damaged.is_symlink():
                         try:validate_manifest(read_json(damaged/'installed-manifest.json',None))
                         except UpdateError:
                             with contextlib.suppress(OSError):atomic_json(damaged/'installed-manifest.json',manifest)
-                    os.rename(stage,final)
-            else:os.rename(stage,final)
+                    try:retry_locked(os.rename,stage,final)
+                    except OSError:
+                        with contextlib.suppress(OSError):os.rename(damaged,final)  # keep the old files where the state record expects them
+                        raise
+            else:retry_locked(os.rename,stage,final)
             previous=self.state.get('previous') if active and active['id']==release['id'] else active
             next_state={'active':{**{k:release[k] for k in ['id','sequence','protocol']},'entrypoint':manifest['entrypoint']},'previous':previous}
             atomic_json(self.root/'launcher-state.json',next_state);self.state=next_state
@@ -929,10 +1041,21 @@ class Launcher:
         finally:
             if stage.exists():shutil.rmtree(stage,ignore_errors=True)
 
+    def check_path_lengths(self, files):
+        """Refuse before downloading when Windows (without long paths) could not create every file."""
+        limit=windows_path_limit(self.platform)
+        if not limit or not files:return
+        base=str(self.root/'versions')+'\\.staging-xxxxxxxx\\'
+        needed=len(base)+max(len(name) for name in files)
+        if needed>limit:
+            raise UpdateError(f'The SST folder path is too long for Windows: the update needs paths of {needed} characters and Windows allows {limit}. '
+                              f'{MOVE_HINT} Your installed build is unchanged.')
+
     def verify_entrypoint(self):
         folder=self.active_dir();manifest=read_json(folder/'installed-manifest.json',None)
         if not manifest:raise UpdateError('Installed manifest is missing. Reinstall this release.')
         validate_manifest(manifest);entry=manifest['entrypoint'];target=folder/entry
+        if not target.exists():raise UpdateError(f'The SST program ({entry}) is missing from the installed build; antivirus software may have quarantined it. Restore it or add the SST folder as an antivirus exclusion, then click Update & Play to repair SST.')
         if not target.is_file() or digest(target)!=manifest['files'][entry]['sha256']:raise UpdateError('The installed executable changed. Reinstall before playing.')
         return target
 
@@ -949,7 +1072,9 @@ class Launcher:
         with self._online_lock:
             if self._closing:raise UpdateError('The launcher is closing.')
         if self.running_processes():raise UpdateError('SST is already running.')
-        executable=self.verify_entrypoint();data=Path(self.config['data_dir']).expanduser().absolute();data.mkdir(parents=True,exist_ok=True)
+        executable=self.verify_entrypoint();data=Path(self.config['data_dir']).expanduser().absolute()
+        try:data.mkdir(parents=True,exist_ok=True)
+        except OSError as exc:raise UpdateError(f'The save and settings folder could not be created. {explain_os_error(exc)} You can also choose another save and settings folder under Game folder & settings.') from exc
         env=dict(os.environ,LARECOMP_DATA_ROOT=str(data),SST_BUILD_JOBS=str(setup_jobs(self.config.get('setup_jobs',1))));game=self.config.get('game_dir','');args=[str(executable)]
         online=self.online
         if online:
@@ -958,14 +1083,20 @@ class Launcher:
             env.update(session_env)
         if game:
             game_path=Path(game)
-            if not (game_path/'exefs/main').is_file() or not (game_path/'romfs.bin').is_file():raise UpdateError('Choose your prepared SSHD1.0.0 folder containing exefs and romfs.bin.')
+            problem=game_folder_problem(game_path)
+            if problem:raise UpdateError(problem)
             library='skygame.dll' if self.platform.startswith('windows') else 'skygame.so'
             if not setup and (game_path/library).is_file():args.append('--play')
             args.append(str(game_path))
         if self.platform.startswith('linux') and shutil.which('clang'):env.setdefault('LARECOMP_CC',shutil.which('clang'))
         with self._online_lock:
             if self._closing:raise UpdateError('The launcher is closing.')
-            with (self.root/'game-launch.log').open('ab') as log:self.game=subprocess.Popen(args,cwd=executable.parent,env=env,stdout=log,stderr=subprocess.STDOUT)
+            try:
+                with (self.root/'game-launch.log').open('ab') as log:self.game=subprocess.Popen(args,cwd=executable.parent,env=env,stdout=log,stderr=subprocess.STDOUT)
+            except OSError as exc:
+                if _winerror(exc)==193 or exc.errno==errno.ENOEXEC:raise UpdateError('The installed SST program is damaged or not a 64-bit Windows program. Click Update & Play to repair it.') from exc
+                raise UpdateError(f'SST could not be started. {explain_os_error(exc)}') from exc
+            self._game_exit_noted=False
         self.report(f'SST started. First-time setup uses {env["SST_BUILD_JOBS"]} compiler(s); completed game libraries are reused.',100)
 
     def begin_shutdown(self):
@@ -1057,7 +1188,8 @@ class Launcher:
             if not chosen.is_dir():raise UpdateError('Choose an existing folder for the diagnostics ZIP.')
             return chosen
         home=Path.home()
-        for candidate in (home/'Desktop',home/'OneDrive'/'Desktop',home/'Downloads'):
+        onedrive=[Path(os.environ[k])/'Desktop' for k in ('OneDrive','OneDriveConsumer','OneDriveCommercial') if os.environ.get(k)]
+        for candidate in (home/'Desktop',*onedrive,home/'OneDrive'/'Desktop',home/'Downloads'):
             if candidate.is_dir():return candidate
         return self.root
 
@@ -1394,8 +1526,10 @@ class Launcher:
                 else:raise UpdateError('Unknown action.')
             self.log_event(f'Action {action}: {self.status.get("message","")}')
         except Exception as exc:
-            with self.mutex:self.status['error']=str(exc);self.status['message']=str(exc)
-            self.log_event(f'Action {action} failed: {exc}')
+            text=user_message(exc)
+            with self.mutex:self.status['error']=text;self.status['message']=text
+            self.log_event(f'Action {action} failed: {text}')
+            if isinstance(exc,OSError):raise UpdateError(text) from exc
             raise
         finally:
             with self.mutex:self.status['busy']=False
@@ -1454,7 +1588,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path=='/api/status':self.send(200,self.server.app.snapshot())
         elif self.path=='/api/backups':
             try:self.send(200,self.server.app.list_backups())
-            except (OSError,UpdateError) as exc:self.send(400,{'error':str(exc)})
+            except (OSError,UpdateError) as exc:self.send(400,{'error':user_message(exc)})
         else:self.send(404,{'error':'Not found'})
     def do_POST(self):
         if not self.authorized():self.send(403,{'error':'Unauthorized'});return
@@ -1499,7 +1633,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     elif data.get('action')=='forget' and isinstance(data.get('id'),str):self.send(200,{'recent':self.server.app.forget_session(data['id'])})
                     elif data.get('action')=='clear':self.send(200,{'recent':self.server.app.forget_session(None)})
                     else:raise UpdateError('Invalid recent sessions action.')
-                except (ValueError,UpdateError,OSError) as exc:self.send(400,{'error':str(exc)})
+                except (ValueError,UpdateError,OSError) as exc:self.send(400,{'error':user_message(exc)})
             elif self.path=='/api/quit':
                 self.server.app.begin_shutdown()
                 try:self.send(200,{'ok':True})
@@ -1507,10 +1641,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             else:self.send(404,{'error':'Not found'})
         except (ValueError,UpdateError,OSError,RecursionError) as exc:  # RecursionError: JSON nested too deeply
             if isinstance(exc,RecursionError):exc=UpdateError('Invalid request.')
+            text=user_message(exc)
             with self.server.app.mutex:
                 # Echo the error on the idle status line; never overwrite a running action's progress.
-                if not self.server.app.status['busy']:self.server.app.status.update(error=str(exc),message=str(exc))
-            self.send(400,{'error':str(exc)})
+                if not self.server.app.status['busy']:self.server.app.status.update(error=text,message=text)
+            self.send(400,{'error':text})
 
 UI = r'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Skyward Sword Together · Update & Play</title>
 <style>:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#101b22;color:#ecf3ee}*,*::before,*::after{box-sizing:border-box}
@@ -1691,11 +1826,20 @@ def main():
         try:app.close_online(shutdown=True)
         finally:server.server_close()
 
+def report_fatal(exc, argv, log_folder, stream=None):
+    """Last stop for an error at start-up: a plain sentence in a dialog (or on stderr), never a traceback."""
+    text=user_message(exc) or type(exc).__name__
+    with contextlib.suppress(Exception):(Path(log_folder)/'launcher-error.log').write_text(text+'\n',encoding='utf-8')
+    if os.name=='nt' and '--cli' not in argv and '--no-browser' not in argv:
+        with contextlib.suppress(Exception):ctypes.windll.user32.MessageBoxW(None,text,'Skyward Sword Together Launcher',0x10);return text
+    stream=sys.stderr if stream is None else stream
+    with contextlib.suppress(Exception):  # pythonw has no stderr; a cp1252 pipe cannot print every path
+        encoding=getattr(stream,'encoding',None) or 'utf-8'
+        stream.write(text.encode(encoding,'backslashreplace').decode(encoding)+'\n');stream.flush()
+    return text
+
 if __name__=='__main__':
     try:main()
     except Exception as exc:
-        log=Path(__file__).resolve().parent/'launcher-error.log'
-        with contextlib.suppress(OSError):log.write_text(str(exc)+'\n',encoding='utf-8')
-        if os.name=='nt' and '--cli' not in sys.argv and '--no-browser' not in sys.argv:ctypes.windll.user32.MessageBoxW(None,str(exc),'Skyward Sword Together Launcher',0x10)
-        else:print(str(exc),file=sys.stderr)
+        report_fatal(exc,sys.argv,Path(__file__).resolve().parent)
         sys.exit(1)
