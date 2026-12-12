@@ -364,6 +364,8 @@ test: run/host_slow_reader_test
 test: run/skel_host_test
 test: run/fuzz_net_test
 test: run/fuzz_host_test
+test: run/fuzz_state_test
+test: run/fuzz_file_test
 $(eval $(call check,lifecycle_soak_test,./$(B)/lifecycle_soak_test --quiet --seconds 30,$(B)/lifecycle_soak_test))
 $(eval $(call check,soak4_test,python3 tests/soak4_test.py --quiet --seconds 30,$(FIXTURES)))
 test: run/udp_queue_test
@@ -579,13 +581,23 @@ $(B)/catchup_net_test: tests/catchup_net_test.c src/sst_notice.c $(LIB) $(HDR) |
 # (TCP frames, UDP movement, stream framing, notices) and the embedded host, under ASan/UBSan.
 # Fixed seed and a few seconds each; pass `./build/fuzz_net_test <seed> <cases>` to explore.
 FUZZ_FLAGS := -fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all
-test: $(B)/fuzz_net_test $(B)/fuzz_host_test
+test: $(B)/fuzz_net_test $(B)/fuzz_host_test $(B)/fuzz_state_test $(B)/fuzz_file_test
 
 $(B)/fuzz_net_test: tests/fuzz_net_test.c tests/fuzz_util.h src/sst_notice.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) $(FUZZ_FLAGS) -o $@ tests/fuzz_net_test.c src/sst_notice.c $(filter-out src/sst_net.c,$(LIB)) $(LDLIBS)
 
 $(B)/fuzz_host_test: tests/fuzz_host_test.c tests/fuzz_util.h $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) $(FUZZ_FLAGS) -o $@ tests/fuzz_host_test.c $(filter-out src/sst_host.c,$(LIB)) $(LDLIBS)
+
+# Seeded fuzz of the game-side state machines fed by those parsers (flags, world, chests, enemies,
+# enemy animation, prop ledger, pose playout, teleport) with hostile values on a synthetic clock.
+$(B)/fuzz_state_test: tests/fuzz_state_test.c tests/fuzz_util.h $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) $(FUZZ_FLAGS) -o $@ tests/fuzz_state_test.c $(LIB) $(LDLIBS)
+
+# Seeded fuzz of the file/text parsers: scene-history file, backup folder scan, netdiag log,
+# server address, settings keys, animation policy/state names, UTF-8 cuts (mkdtemp folder only).
+$(B)/fuzz_file_test: tests/fuzz_file_test.c tests/fuzz_util.h $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) $(FUZZ_FLAGS) -o $@ tests/fuzz_file_test.c $(LIB) $(LDLIBS)
 
 # Four-player chaos soak: four real clients (+ a fifth contending for a slot) as separate
 # processes (sst_net is a process singleton) through a TCP/UDP fault proxy, against the built-in
@@ -633,7 +645,7 @@ COV_TESTS := backup_safety_test chest_test chest_rewards_test pickup_state_test 
 	carry_cohort_test carry_transport_test carry_playout_test render_local_test sword_state_test \
 	drawn_context_test hand_offset_test pose_cadence_test motion_queue_test motion_reconcile_test \
 	protocol_compat_test net_regress_test enemy_motion_merge_test net_queue_alloc_test presence_frame_test \
-	debug_test teleport_test destinations_test dev_tools_test fuzz_net_test fuzz_host_test
+	debug_test teleport_test destinations_test dev_tools_test fuzz_net_test fuzz_host_test fuzz_state_test fuzz_file_test
 COV_BINS := $(addprefix $(COV)/,$(COV_TESTS) prop_capacity_test)
 # The build maps $(HOME) to ~ in recorded paths; map it back so sources match and open.
 COV_COMMA := ,
