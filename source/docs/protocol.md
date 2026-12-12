@@ -40,6 +40,7 @@ When the relay forwards a frame from a client it inserts the sender's `u16 playe
 | 0x0a | UDP_SCENE | c→s / s→c | request: `u32 local_cookie`; reply: `u16 source_id, u32 local_cookie, u32 host_scene_epoch` | reliable scene barrier; reply broadcast |
 | 0x10 | SCENE | c→s→c | `str stage`, `u8 room`, `u8 layer`, `u8 entrance` | room (everyone, for map markers) |
 | 0x11 | POSE | c→s→c | see below | room, same stage/room/layer (WORLD_REQUEST and join replay fresh poses from any area), droppable |
+| 0x12 | SKEL | c→s→c | optional opaque skeleton segment of 7..510 bytes, see `docs/streamed-skeletons.md` | like POSE: same stage/room/layer, sender needs a pose; live/droppable TCP, not cached |
 | 0x20 | FLAG | c→s→c | `u8 kind`, `u16 index`, `u8 value` | team, cached |
 | 0x21 | WORLD_REQUEST | c→s | empty, or nonzero `u32 request_token` | host replays the team cache; tagged requests end with WORLD_DONE |
 | 0x22 | RESYNC | c→s→c | none | teammates announce fresh admitted progress and enemy health; forwarded body is sender ID |
@@ -47,7 +48,11 @@ When the relay forwards a frame from a client it inserts the sender's `u16 playe
 | 0x24 | WORLD_DONE | s→c | `u32 request_token` (no sender ID) | host-only completion marker after the requested cache |
 | 0x30 | ENEMY | c→s→c | see below | team, same stage/room/layer; live only, not cached |
 | 0x31 | MOTION | c→s→c | see below | elected area owner → same-area teammates; live/droppable, not cached |
+| 0x32 | PROP | c→s→c | optional small vase (profile 0x1f0), see "Ordinary carried vases" | host-arbitrated → same-area teammates; live, not cached |
+| 0x33 | PICKUP | c→s / s→c | optional, see "Collected pickups" (request; commit, snapshot or refusal back) | host receipts: commits to the team, snapshots to an arriving player, refusal to the requester; cached per area |
+| 0x34 | PROPS_ALL | c→s→c | optional, the 0x32 body for any reviewed object (pots, big pots, normal barrels), see "Ordinary carried vases" | as 0x32 |
 | 0x35 | ENEMY_ANIM | c→s→c | optional, see below | elected area owner → same-area teammates; live/droppable TCP, not cached; ignored by older peers |
+| 0x36 | PROP_EVENT | c→s→c / s→c | optional, see "Object lifecycle and arbitration" | as 0x32; host-originated REVOKE and snapshots carry sender 0 |
 
 ### Optional UDP movement
 
@@ -419,8 +424,11 @@ samples is pending live verification.
   own number to it, so players can at least compare that against the host's build. The wire layout
   of HELLO is unchanged (the embedded host rejects trailing bytes), so the build check is the
   `proto` number itself:
-  bump `SST_PROTO` (client/src/sst_net.h) and `PROTO` (server/relay.js) together for any change
-  that makes mixed builds diverge, including shared rules such as owner election, not only layout.
+  bump `SST_PROTO` (client/src/sst_net.h), `PROTO` (server/relay.js), `SST_PROTO`
+  (launcher/sst_online.py) and this document's title together for any change that makes mixed
+  builds diverge, including shared rules such as owner election, not only layout.
+  `scripts/check-protocol.py` (run in CI) compares those numbers, the message table above and the
+  fixed body sizes and codec limits of the client, the built-in host, the relay and this document.
 - A reconnect with the same `session` replaces the old connection and keeps the player id.
 - `Session full (4 players)` is transient: a restarted game can arrive before the host reaps its
   previous socket. Clients with auto-reconnect keep retrying with backoff; other ERRORs are final.

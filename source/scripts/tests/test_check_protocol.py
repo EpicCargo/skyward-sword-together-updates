@@ -1,0 +1,131 @@
+"""scripts/check-protocol.py: passes on this tree and catches deliberately drifted copies of it."""
+import contextlib
+import importlib.util
+import io
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location('check_protocol', ROOT / 'scripts/check-protocol.py')
+checker = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(checker)
+
+# (file, exact text, drifted text, fact that must be reported, sources the report must name)
+DRIFTS = [
+    ('server/relay.js', 'const PROTO = 47;', 'const PROTO = 48;', 'proto', ('server/relay.js', 'client/src/sst_net.h')),
+    ('launcher/sst_online.py', 'SST_PROTO = 47 ', 'SST_PROTO = 46 ', 'proto', ('launcher/sst_online.py',)),
+    ('docs/protocol.md', '# Wire protocol (version 47)', '# Wire protocol (version 45)', 'proto', ('docs/protocol.md',)),
+    ('client/src/sst_net.c', 'T_SKEL = 0x12', 'T_SKEL = 0x13', 'type.SKEL', ('client/src/sst_net.c', 'client/src/sst_host.c')),
+    ('client/src/sst_host.c', 'PROPS_ALL = 0x34', 'PROPS_ALL = 0x37', 'type.PROPS_ALL', ('client/src/sst_host.c',)),
+    # An inserted implicit enum member shifts every later auto-numbered type.
+    ('client/src/sst_host.c', 'SCENE = 0x10, POSE, SKEL,', 'SCENE = 0x10, SCENE2, POSE, SKEL,', 'type.POSE',
+     ('client/src/sst_host.c',)),
+    ('server/relay.js', 'PROP: 0x32, PICKUP: 0x33', 'PROP: 0x32, PICKUP: 0x38', 'type.PICKUP', ('server/relay.js',)),
+    ('server/relay.js', 'READY: 0x09', 'READY: 0x0b', 'type.UDP_READY', ('server/relay.js', 'client/src/sst_udp.h')),
+    ('client/src/sst_net.c', 'T_PROP_EVENT = 0x36', 'T_PROP_EVENT = 0x35', 'type.unique-ids.client',
+     ('client/src/sst_net.c', 'required')),
+    ('docs/protocol.md', '| 0x12 | SKEL |', '| 0x13 | SKEL |', 'type.SKEL', ('docs/protocol.md',)),
+    ('server/relay.js', 'body.length - r.o !== 19', 'body.length - r.o !== 20', 'body.ENEMY', ('server/relay.js',)),
+    ('client/src/sst_host.c', 'n - off != 46', 'n - off != 45', 'body.MOTION', ('client/src/sst_host.c',)),
+    ('client/src/sst_net.c', 'put16(&b, e->health); put8(&b, e->snapshot ? 1 : 0);', 'put16(&b, e->health); put16(&b, 0);',
+     'body.ENEMY', ('client/src/sst_net.c',)),
+    ('docs/protocol.md', 'u16 max_health\n', 'u16 max_health\nu16 stamina\n', 'body.POSE', ('docs/protocol.md',)),
+    ('client/src/sst_enemy_anim.h', 'SST_ANIM_WIRE_SUFFIX 41', 'SST_ANIM_WIRE_SUFFIX 42', 'body.ANIM',
+     ('client/src/sst_enemy_anim.c', 'server/relay.js')),
+    ('server/relay.js', 'body.length > 510', 'body.length > 512', 'body.SKEL', ('server/relay.js', 'client/src/sst_rig.c')),
+    ('client/src/sst_props.c', 'put8(w, p->key.room); put8(w, p->key.layer);',
+     'put8(w, p->key.room); put8(w, p->key.layer); put8(w, 0);', 'prop.base', ('client/src/sst_props.c',)),
+    ('server/relay.js', 'WIRE_MAX: 110', 'WIRE_MAX: 111', 'prop.wire_max', ('server/relay.js', 'client/src/sst_props.h')),
+    ('server/relay.js', "[T.POSE]: 'Invalid pose'", "[T.POSE]: 'Bad pose'", 'error.POSE', ('server/relay.js',)),
+    ('server/relay.js', 'HEADER: 29', 'HEADER: 30', 'udp.header', ('server/relay.js', 'client/src/sst_udp.h')),
+    ('client/src/sst_pickup.h', 'SST_PICKUP_WIRE_MAX 96', 'SST_PICKUP_WIRE_MAX 95', 'pickup.wire_max',
+     ('client/src/sst_pickup.h',)),
+]
+
+
+def report(err, fact):
+    """The value/source lines listed under one mismatching fact."""
+    lines = err.splitlines()
+    if f'  {fact}:' not in lines:
+        raise AssertionError(f'{fact} not reported:\n{err}')
+    block = []
+    for line in lines[lines.index(f'  {fact}:') + 1:]:
+        if not line.startswith('    '):
+            break
+        block.append(line.strip())
+    return block
+
+
+def run(root):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = checker.main(['--root', str(root)])
+    return code, out.getvalue(), err.getvalue()
+
+
+class CheckProtocolTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='sst-check-protocol-')
+        self.root = Path(self.temp.name)
+        for rel in checker.FILES.values():
+            (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / rel, self.root / rel)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def edit(self, rel, old, new):
+        path = self.root / rel
+        text = path.read_text(encoding='utf-8')
+        self.assertEqual(text.count(old), 1, f'{old!r} must occur once in {rel}')
+        path.write_text(text.replace(old, new), encoding='utf-8')
+
+    def test_current_tree_agrees(self):
+        code, out, err = run(ROOT)
+        self.assertEqual(code, 0, err)
+        self.assertIn('protocol facts agree', out)
+
+    def test_copy_agrees(self):
+        code, _, err = run(self.root)
+        self.assertEqual(code, 0, err)
+
+    def test_drifted_copies_fail_with_a_diff(self):
+        for rel, old, new, fact, sources in DRIFTS:
+            with self.subTest(file=rel, drift=new):
+                shutil.copyfile(ROOT / rel, self.root / rel)
+                self.edit(rel, old, new)
+                code, _, err = run(self.root)
+                shutil.copyfile(ROOT / rel, self.root / rel)
+                self.assertEqual(code, 1, err)
+                block = report(err, fact)
+                self.assertGreater(len({line.split()[0] for line in block}), 1, err)
+                for source in sources:
+                    self.assertTrue(any(source in line for line in block), f'{source} not in {block}')
+
+    def test_missing_table_is_an_extraction_error(self):
+        self.edit('server/relay.js', 'const T = {', 'const TYPES = {')
+        code, _, err = run(self.root)
+        self.assertEqual(code, 2)
+        self.assertIn('extraction failed', err)
+        self.assertIn('server/relay.js', err)
+
+    def test_missing_doc_row_is_reported(self):
+        text = (self.root / 'docs/protocol.md').read_text(encoding='utf-8')
+        row = next(line for line in text.splitlines(True) if line.startswith('| 0x36 | PROP_EVENT |'))
+        self.edit('docs/protocol.md', row, '')
+        code, _, err = run(self.root)
+        self.assertEqual(code, 1)
+        self.assertIn('type.PROP_EVENT', err)
+        self.assertIn('absent', err)
+
+    def test_missing_host_case_is_an_extraction_error(self):
+        self.edit('client/src/sst_host.c', '    case CHEST: {', '    case CHEST_RENAMED: {')
+        code, _, err = run(self.root)
+        self.assertEqual(code, 2)
+        self.assertIn('CHEST', err)
+
+
+if __name__ == '__main__':
+    unittest.main()
