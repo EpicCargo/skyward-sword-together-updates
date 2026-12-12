@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Package verified SST runtimes with the portable updater. No user data is read."""
 from pathlib import Path
-import argparse,json,os,re,shutil,subprocess,sys,tempfile,zipfile,hashlib
+import argparse,json,os,re,shutil,subprocess,sys,tempfile,textwrap,zipfile,hashlib
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import sst_launcher as updater
-from publish import windows_release,linux_release,source_protocol,enforce_clean
+from publish import windows_release,linux_release,source_protocol,enforce_clean,zip_add
 ROOT=Path(__file__).resolve().parents[1]
 RELEASE='2026.10.29-scenes48'
 SEQUENCE=202610290048
@@ -49,6 +49,40 @@ def seed_version(stage,feed,manifest,source_zip):
             staged.rename(folder)
     updater.atomic_json(stage/'launcher-state.json',{'active':{'id':rid,'sequence':feed['release']['sequence'],'protocol':feed['release']['protocol'],'entrypoint':manifest['entrypoint']},'previous':None})
 
+def markdown_text(markdown:str)->str:
+    """Plain text of a player doc: no HTML comments, emphasis or link targets; tables become lists."""
+    lines=re.sub(r'<!--.*?-->\n?','',markdown,flags=re.S).split('\n')
+    def link(match):
+        text,target=match[1],match[2]
+        if target.startswith(('#','http://','https://')):return text
+        return 'docs/'+target if text==target else f'{text} (docs/{target})'
+    def inline(text):
+        return re.sub(r'\[([^\]]+)\]\(([^)\s]+)\)',link,text).replace('**','').replace('`','"')
+    separator=lambda line:bool(re.fullmatch(r'\|[\s|:-]+\|',line.strip()))
+    out=[]
+    for index,line in enumerate(lines):
+        heading=re.match(r'^(#+)\s+(.*)$',line)
+        if heading:
+            title=inline(heading[2].strip());out+=[title,('=' if len(heading[1])==1 else '-')*len(title)]
+        elif line.startswith('|'):
+            # Header rows (followed by the |---| row) and separators are dropped.
+            if separator(line) or (index+1<len(lines) and separator(lines[index+1])):continue
+            cells=[inline(cell.strip()) for cell in line.strip().strip('|').split('|')]
+            out+=textwrap.wrap('- '+cells[0]+': '+' | '.join(cells[1:]),100,subsequent_indent='  ',break_on_hyphens=False)
+        else:
+            out.append(inline(line).rstrip())
+    return re.sub(r'\n{3,}','\n\n','\n'.join(out)).strip()+'\n'
+
+def package_readme(root:Path=ROOT)->str:
+    """READ-ME-FIRST.txt for the launcher ZIPs: a short header, then docs/playing.md as plain text."""
+    header=('Skyward Sword Together - Update & Play\n\n'
+            'Extract this ENTIRE ZIP into a writable folder. Open SST Update and Play.exe on Windows\n'
+            'or Start SST.sh on Linux. The launcher opens a local browser window. No GitHub account\n'
+            'is needed. Game files are not included: you need your own prepared game folder.\n\n'
+            'Updates are checked at:\n'+updater.DEFAULT_FEED+'\n\n'
+            'The rest of this file is docs/playing.md from the SST source.\n\n')
+    return header+markdown_text((root/'docs/playing.md').read_text(encoding='utf-8'))
+
 SOURCE_SUFFIXES={'.py','.c','.txt'}
 
 def source_files(folder):
@@ -65,8 +99,8 @@ def source_files(folder):
 def zip_stage(stage,target):
     try:
         with zipfile.ZipFile(target,'x',zipfile.ZIP_DEFLATED,compresslevel=6) as z:
-            for p in sorted(stage.rglob('*')):
-                if p.is_file():z.write(p,Path('SST')/p.relative_to(stage))
+            for p in sorted(stage.rglob('*'),key=lambda p:p.relative_to(stage).as_posix()):
+                if p.is_file():zip_add(z,'SST/'+p.relative_to(stage).as_posix(),p)
     except FileExistsError:
         raise updater.UpdateError('Portable ZIP already exists; choose a new output path.') from None
 
@@ -87,9 +121,7 @@ def main():
             stage=Path(tmp)/platform;stage.mkdir();shutil.copy2(ROOT/'launcher/sst_launcher.py',stage/'sst_launcher.py');shutil.copy2(ROOT/'.deps/sst-launcher/ca-bundle.pem',stage/'ca-bundle.pem');shutil.copy2(ROOT/'scripts/package_guard.py',stage/'package_guard.py')
             (stage/'updates').mkdir();updater.atomic_json(stage/'updates/sst-updates.json',feed)
             seed_version(stage,feed,manifest,out/feed['release']['platforms'][platform]['url'])
-            readme='Skyward Sword Together — Update & Play\n\nExtract this ENTIRE ZIP into a writable folder. Open SST Update and Play.exe\non Windows or Start SST.sh on Linux. The launcher opens a local browser window.\nClick Update & Play for future SST releases; no GitHub account is needed.\n\nChoose your own prepared SSHD1.0.0 game folder once. Game assets and precompiled\ngame code are not included. First Windows setup runs in the native SST window.\nTo keep an older SST save/settings, choose its existing folder containing\nskyrecomp.ini and save/ as the save/settings folder before playing. Nothing is\nmoved or deleted. Saves/settings remain outside managed runtime versions.\n\nUpdates are checked at:\n'+updater.DEFAULT_FEED+'\nIf offline, Play without updating works without checking for updates.\nRollback changes runtime only, never your saves. Friends should use the same\nbuild/protocol shown in the launcher. This is an experimental co-op build; full\ncampaign, actual Windows hardware and internet play remain unverified.\nBoss/miniboss synchronization remains OFF.\n'
-            readme+='\nFirst-time setup speed (Game folder & settings): default 1 compiler.\nSuggested starting points: 8 GB RAM -> 1, 16 GB -> 2, 32 GB or more -> 4.\nLauncher4 also offers an advanced 8-compiler option for 32 GB+ PCs with\nat least 8 logical processors and enough free memory. Reading, code generation\nand final linking may limit speed; no 8-job speed benchmark is claimed.\nMore jobs use more CPU/RAM. Save before opening game setup; the setting\napplies next time SST starts. Existing compiled game libraries are reused.\n\nFor multiplayer use Settings -> Video -> Frame rate -> 60 FPS on all PCs.\nA real two-PC playtest reported better running/stamina timing and smoother\nremote movement at 60 FPS. Launcher5 adds Host & Play and Join & Play with six-character room codes.\nUse those buttons before starting SST; friends do not need Cloudflare accounts,\nrouter port forwarding or a VPN for this mode. Keep the launcher running while\nplaying. Closing its browser tab is fine; quitting the launcher ends the room.\nThe free testing service has daily quotas and a six-hour room lifetime.\n\nA controlled Linux test verified independent remote body animations and visible\nhands for the tested outfit. Other outfits and per-player sword equipment remain\nincomplete. Supported pickups reward only the collector. Dynamic drops, many\nobject types and the complete campaign still need work; boss/miniboss sync is OFF.\n'
-            (stage/'READ-ME-FIRST.txt').write_text(readme,encoding='utf-8')
+            (stage/'READ-ME-FIRST.txt').write_text(package_readme(ROOT),encoding='utf-8')
             if platform.startswith('windows'):
                 shutil.copytree(runtime,stage/'launcher-runtime');shutil.copy2(ROOT/'build/SST-Update-and-Play.exe',stage/'SST Update and Play.exe')
                 target=out/'SST-Launcher-Windows.zip'
@@ -102,7 +134,7 @@ def main():
     # Allowlist: only source and text files, never caches, logs or links.
     source=out/'SST-Launcher-Source.zip';assert not source.exists()
     with zipfile.ZipFile(source,'w',zipfile.ZIP_DEFLATED) as z:
-        for p in sorted(source_files(ROOT/'launcher')):z.write(p,p.relative_to(ROOT))
+        for p in sorted(source_files(ROOT/'launcher')):zip_add(z,p.relative_to(ROOT).as_posix(),p,executable=False)
     enforce_clean(out,'Launcher release folder')
     (out/'SHA256SUMS.txt').write_text(''.join(updater.digest(p)+'  '+p.name+'\n' for p in sorted(out.iterdir()) if p.is_file()))
     print(json.dumps({'output':str(out),'windows_launcher_bytes':(out/'SST-Launcher-Windows.zip').stat().st_size,'linux_launcher_bytes':(out/'SST-Launcher-Linux.zip').stat().st_size,'runtime':a.id,'protocol':a.protocol},indent=2))

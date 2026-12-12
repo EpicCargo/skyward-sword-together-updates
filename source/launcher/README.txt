@@ -70,6 +70,9 @@ or tag. The script checks the input ZIP and Linux binary against saved verificat
 It reuses GitHub CLI authorization; it never stages, commits or pushes this worktree.
 Only public runtime/tools/source packages go into the release directory. Keep game
 assets, keys, generated game libraries, saves, journals and local settings out.
+Packages are reproducible: the same inputs give the same ZIP bytes (members use
+1980-01-01 or SOURCE_DATE_EPOCH, and mode 0644 or 0755). READ-ME-FIRST.txt in the
+launcher ZIPs is docs/playing.md as plain text; edit that file, not build_bundle.py.
 
 Implementation/limits
 Standard-library Python server bound only to 127.0.0.1; random per-window token and
