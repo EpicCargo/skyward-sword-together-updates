@@ -60,15 +60,18 @@ uint16_t sst_motion_owner_sticky(uint16_t mine, bool eligible, const SstScene *a
 #define SST_MOTION_JOIN_MS 1200
 bool sst_motion_join_listening(uint64_t *since, SstScene *since_area, uint16_t mine, bool eligible,
                                const SstScene *area, uint64_t now, uint16_t incumbent);
-// A same-team roster player in this exact area that has not posed yet (it joined or entered the
-// area and its first pose is still on the way). Such a teammate may be the lower ID, so a listening
-// client is not alone.
+// A same-team roster player in this exact area whose state is unknown: it has not posed yet (it
+// joined or entered the area and its first pose is still on the way), or its last pose is older
+// than SST_MOTION_FRESH_MS. The second case is a return to a room the teammate never left: poses
+// are relayed only inside one area, so the roster still holds the pose from the earlier visit.
+// Such a teammate may be the owner or the lower ID, so a listening client is not alone.
 bool sst_motion_area_pending(uint16_t mine, const SstScene *area, const char *team,
-                             const SstPlayer *players, int count);
+                             const SstPlayer *players, int count, uint64_t now);
 // The client election with the join window. While listening the client defers to any other eligible
 // player. With nobody else eligible it owns at once only when truly alone: if teammates are already
-// in the area but have not posed, it waits out the window (owner 0), so whoever poses first does not
-// win over a lower ID that joined together with it and then hold the area through incumbency.
+// in the area but have not posed (or not since this client came back), it waits out the window
+// (owner 0), so whoever poses first does not win over a lower ID that joined together with it and
+// then hold the area through incumbency, and a returning client does not claim over the owner.
 uint16_t sst_motion_join_owner(uint16_t mine, bool eligible, bool listening, const SstScene *area,
                                const char *team, const SstPlayer *players, int count, uint64_t now,
                                uint16_t incumbent);

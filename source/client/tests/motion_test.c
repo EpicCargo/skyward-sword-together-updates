@@ -120,11 +120,21 @@ static void join_window(void) {
     assert(sst_motion_join_owner(5, true, true, &area, "coop", &mate, 1, 7000, 0) == 5);
     // An unposed teammate in the area: wait out the window, then own as usual if it never poses.
     mate.has_pose = false;
-    assert(sst_motion_area_pending(5, &area, "coop", &mate, 1));
+    assert(sst_motion_area_pending(5, &area, "coop", &mate, 1, 7000));
     assert(!sst_motion_join_owner(5, true, true, &area, "coop", &mate, 1, 7000, 0));
     assert(sst_motion_join_listening(&since, &since_area, 5, true, &area, 7000 + SST_MOTION_JOIN_MS - 1, 0));
     assert(!sst_motion_join_listening(&since, &since_area, 5, true, &area, 7000 + SST_MOTION_JOIN_MS, 0));
     assert(sst_motion_join_owner(5, true, false, &area, "coop", &mate, 1, 8200, 0) == 5);
+    // Back in a room the teammate never left: the roster still holds its pose from the earlier visit
+    // (poses are relayed inside one area only). Stale is unknown, not absent: wait, do not claim.
+    mate.has_pose = true; mate.pose = (SstPose){.health = 24, .equip_flags = SST_MOTION_CAPABLE};
+    mate.pose_time_ms = 9000 - SST_MOTION_FRESH_MS - 1;
+    assert(sst_motion_area_pending(5, &area, "coop", &mate, 1, 9000));
+    assert(!sst_motion_join_owner(5, true, true, &area, "coop", &mate, 1, 9000, 0));
+    mate.pose_time_ms = 9000; // its first relayed pose: defer to it while listening
+    assert(!sst_motion_area_pending(5, &area, "coop", &mate, 1, 9000));
+    assert(sst_motion_join_owner(5, true, true, &area, "coop", &mate, 1, 9000, 0) == 2);
+    mate.has_pose = false; mate.pose.equip_flags = SST_MOTION_CAPABLE | 0x40;
     assert(!sst_motion_join_owner(5, false, true, &area, "coop", NULL, 0, 7000, 0)); // ineligible never owns
     // Becoming ineligible or changing area re-arms the window.
     assert(!sst_motion_join_listening(&since, &since_area, 5, false, &area, 9000, 0) && !since);
@@ -149,8 +159,220 @@ static void join_window(void) {
     assert(sst_motion_join_owner(1, true, false, &area, "coop", &high, 1, 11500, 0) == 1); // no incumbent: lowest
 }
 
+// ---- Ownership scenarios (COOP-REMAINING item 3) ----------------------------------------------
+// Four clients and a host on one fake clock, each with its own latency. Clients run the client
+// election (join window, incumbency learned from relayed MOTION, self-incumbency as in
+// sst_net_send_motion); the host applies the sst_host.c motion_owner rule and forwards what it
+// accepts. Messages on one link stay in order (TCP). Client index i has player ID i + 1.
+enum { SIM_N = 4, SIM_Q = 1024, SIM_ROOM = 2, SIM_AWAY = 9 };
+typedef enum { M_POSE, M_MOTION, M_SCENE, M_LEAVE } SimKind;
+typedef struct { bool used; uint64_t at, seq; SimKind kind; int from, to; uint8_t flags, room; uint16_t health; } SimMsg;
+typedef struct {
+    bool online, alive, event; uint8_t room; unsigned latency;
+    uint64_t stall_until; // uplink: nothing leaves before this time, then everything in order
+    uint64_t deaf_until;  // downlink: relayed MOTION is lost until this time (poses still arrive)
+    SstPlayer roster[SIM_N]; // this client's view of the others ([self] unused)
+    uint16_t incumbent, owner; uint8_t incumbent_room; uint64_t incumbent_at, since, last_send; SstScene since_area;
+} SimClient;
+typedef struct { bool online, has_pose; uint8_t flags, room; uint16_t health; uint64_t last_pose, accepted_at; } SimPeer;
+static struct {
+    SimClient c[SIM_N]; SimPeer h[SIM_N]; SimMsg q[SIM_Q];
+    uint64_t now, seq, accepted_at; unsigned accepted_by[SIM_N]; uint16_t accepted;
+} sim;
+static SstScene sim_area(uint8_t room) { SstScene a = {.stage = "D100", .room = room}; return a; }
+static void sim_post(SimKind kind, int from, int to, uint64_t at, uint8_t flags, uint16_t health, uint8_t room) {
+    for (int i = 0; i < SIM_Q; i++)
+        if (!sim.q[i].used) {
+            sim.q[i] = (SimMsg){true, at, sim.seq++, kind, from, to, flags, room, health};
+            return;
+        }
+    assert(!"simulation queue overflow");
+}
+static void sim_up(int c, SimKind kind, uint8_t flags, uint16_t health, uint8_t room) { // client -> host
+    uint64_t leave = sim.now > sim.c[c].stall_until ? sim.now : sim.c[c].stall_until;
+    sim_post(kind, c, -1, leave + sim.c[c].latency, flags, health, room);
+}
+static void sim_down(const SimMsg *m, bool same_room_only) { // host -> every other client
+    for (int o = 0; o < SIM_N; o++)
+        if (o != m->from && sim.h[o].online && (!same_room_only || sim.h[o].room == sim.h[m->from].room))
+            sim_post(m->kind, m->from, o, sim.now + sim.c[o].latency, m->flags, m->health, m->room);
+}
+static bool sim_peer_eligible(const SimPeer *p) {
+    return p->online && p->has_pose && sst_motion_eligible(p->flags, p->health, p->last_pose, sim.now);
+}
+static bool sim_host_owner(int from) { // sst_host.c motion_owner
+    if (!sim_peer_eligible(&sim.h[from])) return false;
+    SstMotionCandidate cand[SIM_N]; SstScene areas[SIM_N]; int n = 0;
+    uint16_t incumbent = 0; uint64_t incumbent_at = 0;
+    for (int o = 0; o < SIM_N; o++) {
+        const SimPeer *p = &sim.h[o];
+        if (!sim_peer_eligible(p)) continue;
+        areas[n] = sim_area(p->room);
+        cand[n] = (SstMotionCandidate){(uint16_t)(o + 1), "coop", &areas[n], p->last_pose, p->flags, p->health};
+        n++;
+        if (p->accepted_at && sim.now - p->accepted_at <= SST_MOTION_INCUMBENT_MS && p->accepted_at > incumbent_at &&
+            p->room == sim.h[from].room) { incumbent = (uint16_t)(o + 1); incumbent_at = p->accepted_at; }
+    }
+    SstScene area = sim_area(sim.h[from].room);
+    return sst_motion_pick_owner_sticky(cand, n, "coop", &area, sim.now, incumbent) == from + 1;
+}
+static void sim_host(const SimMsg *m) {
+    SimPeer *p = &sim.h[m->from];
+    if (!p->online) return;
+    switch (m->kind) {
+    case M_POSE: p->has_pose = true; p->last_pose = sim.now; p->flags = m->flags; p->health = m->health; sim_down(m, true); break;
+    case M_SCENE: p->room = m->room; p->has_pose = false; p->accepted_at = 0; sim_down(m, false); break;
+    case M_MOTION:
+        if (p->room != m->room || !sim_host_owner(m->from)) break;
+        p->accepted_at = sim.accepted_at = sim.now; sim.accepted = (uint16_t)(m->from + 1); sim.accepted_by[m->from]++;
+        sim_down(m, true);
+        break;
+    case M_LEAVE: p->online = false; sim_down(m, false); break;
+    }
+}
+static void sim_client(const SimMsg *m) {
+    SimClient *c = &sim.c[m->to]; SstPlayer *r = &c->roster[m->from];
+    if (!c->online) return;
+    switch (m->kind) {
+    case M_POSE: r->has_pose = true; r->pose_time_ms = sim.now; r->pose.health = m->health; r->pose.equip_flags = m->flags; break;
+    case M_SCENE:
+        r->scene = sim_area(m->room); r->has_pose = false;
+        if (c->incumbent == m->from + 1) c->incumbent_at = 0;
+        break;
+    case M_MOTION:
+        if (sim.now < c->deaf_until) break;
+        c->incumbent = (uint16_t)(m->from + 1); c->incumbent_at = sim.now; c->incumbent_room = m->room;
+        break;
+    case M_LEAVE: r->active = false; break;
+    }
+}
+static void sim_tick(int i) {
+    SimClient *c = &sim.c[i]; uint16_t id = (uint16_t)(i + 1);
+    sim_up(i, M_POSE, (uint8_t)(SST_MOTION_CAPABLE | (c->event ? 0x40 : 0)), c->alive ? 24 : 0, c->room);
+    c->owner = 0;
+    if (c->event) return; // the game skips the election in a menu or cutscene
+    SstPlayer others[SIM_N]; int n = 0;
+    for (int o = 0; o < SIM_N; o++) if (o != i) others[n++] = c->roster[o];
+    SstScene area = sim_area(c->room);
+    uint16_t inc = c->incumbent_at && sim.now - c->incumbent_at <= SST_MOTION_INCUMBENT_MS &&
+                   c->incumbent_room == c->room ? c->incumbent : 0;
+    bool listening = sst_motion_join_listening(&c->since, &c->since_area, id, c->alive, &area, sim.now, inc);
+    c->owner = sst_motion_join_owner(id, c->alive, listening, &area, "coop", others, n, sim.now, inc);
+    // Only SIM_ROOM has enemies to stream.
+    if (c->owner != id || c->room != SIM_ROOM || sim.now - c->last_send < 100) return;
+    c->last_send = sim.now;
+    sim_up(i, M_MOTION, 0, 0, c->room);
+    if (sst_motion_owner_sticky(id, true, &area, "coop", others, n, sim.now, inc) == id) {
+        c->incumbent = id; c->incumbent_at = sim.now; c->incumbent_room = c->room;
+    }
+}
+static void sim_step(void) {
+    sim.now++;
+    for (;;) { // deliver everything due, oldest post first
+        SimMsg *next = NULL;
+        for (int i = 0; i < SIM_Q; i++)
+            if (sim.q[i].used && sim.q[i].at <= sim.now && (!next || sim.q[i].seq < next->seq)) next = &sim.q[i];
+        if (!next) break;
+        SimMsg m = *next; next->used = false;
+        if (m.to < 0) sim_host(&m); else sim_client(&m);
+    }
+    for (int i = 0; i < SIM_N; i++)
+        if (sim.c[i].online && (sim.now + (uint64_t)i * 7) % 33 == 0) sim_tick(i);
+}
+static void sim_move(int i, uint8_t room) { // sst_net_send_scene
+    SimClient *c = &sim.c[i];
+    c->room = room; c->incumbent_at = 0; c->since = 0; c->owner = 0;
+    sim_up(i, M_SCENE, 0, 0, room);
+}
+// Runs to `until`. From `settled` on: the host relays only `owner`, without a pause, and every
+// client that is electing in the room names `owner` (or nobody yet, while it listens). `split` is a client that may also claim then
+// (it cannot hear the owner); the host must still refuse it.
+static void sim_expect(uint16_t owner, uint64_t settled, uint64_t until, int split) {
+    while (sim.now < until) {
+        sim_step();
+        if (sim.now < settled) continue;
+        if (sim.now == settled) memset(sim.accepted_by, 0, sizeof sim.accepted_by);
+        for (int i = 0; i < SIM_N; i++) {
+            const SimClient *c = &sim.c[i];
+            assert(i + 1 == owner || !sim.accepted_by[i]);
+            if (!c->online || c->room != SIM_ROOM || c->event || i == split) continue;
+            // 0: still listening after an arrival. Never itself or a third player; decided by the end.
+            assert(c->owner == owner || (!c->owner && sim.now < until));
+        }
+        assert(sim.accepted == owner && sim.now - sim.accepted_at <= 250);
+    }
+}
+static void ownership_scenarios(void) {
+    memset(&sim, 0, sizeof sim);
+    const unsigned latency[SIM_N] = {40, 60, 20, 80};
+    for (int i = 0; i < SIM_N; i++) {
+        SimClient *c = &sim.c[i];
+        c->online = c->alive = true; c->room = SIM_AWAY; c->latency = latency[i];
+        sim.h[i] = (SimPeer){.online = true, .room = SIM_AWAY};
+        for (int o = 0; o < SIM_N; o++) {
+            c->roster[o] = (SstPlayer){.active = true, .id = (uint16_t)(o + 1), .scene = sim_area(SIM_AWAY)};
+            strcpy(c->roster[o].team, "coop");
+        }
+    }
+    // Two players enter an empty room in the same tick. Neither sees the other there yet, so both
+    // claim; the host relays one of them and the other defers as soon as it hears that stream.
+    while (sim.now < 1000) sim_step();
+    sim_move(0, SIM_ROOM); sim_move(1, SIM_ROOM);
+    uint64_t t = sim.now;
+    sim_expect(1, t + 500, t + 3000, -1);
+    // Two more arrive together: they listen, hear the owner and never claim.
+    t = sim.now; sim_move(2, SIM_ROOM); sim_move(3, SIM_ROOM);
+    sim_expect(1, t + 1, t + 3000, -1);
+
+    // The owner dies: the next ID takes over within half a second and keeps the room when the
+    // first one is revived in place (no SCENE).
+    t = sim.now; sim.c[0].alive = false;
+    sim_expect(2, t + 500, t + 3000, -1);
+    t = sim.now; sim.c[0].alive = true;
+    sim_expect(2, t + 1, t + 3000, -1);
+
+    // The owner opens a menu or enters a cutscene: the lowest eligible ID takes over, and the
+    // returning player defers although its join window was not re-armed.
+    t = sim.now; sim.c[1].event = true;
+    sim_expect(1, t + 500, t + 3000, -1);
+    t = sim.now; sim.c[1].event = false;
+    sim_expect(1, t + 1, t + 3000, -1);
+
+    // The owner leaves the room, then comes back: the stream moves once and stays.
+    t = sim.now; sim_move(0, SIM_AWAY);
+    sim_expect(2, t + 500, t + 3000, -1);
+    t = sim.now; sim_move(0, SIM_ROOM);
+    sim_expect(2, t + 1, t + 3000, -1);
+
+    // The owner's uplink stalls for 3 s (TCP backlog), then delivers everything at once. Its
+    // incumbency runs out after 1 s and the lowest ID takes over; the late burst is refused and the
+    // recovered player defers.
+    t = sim.now; sim.c[1].stall_until = t + 3000;
+    sim_expect(1, t + SST_MOTION_INCUMBENT_MS + 500, t + 6000, -1);
+
+    // A lower ID cannot hear the owner (its downlink drops MOTION) and claims after 1 s. The host
+    // keeps relaying the incumbent only, and one packet from it ends the split.
+    t = sim.now; sim.c[0].event = true;
+    sim_expect(2, t + 500, t + 3000, -1);
+    t = sim.now; sim.c[0].event = false; sim.c[0].deaf_until = t + 4000;
+    sim_expect(2, t + 1, t + 4000, 0);
+    assert(sim.c[0].owner == 1); // the split really happened
+    t = sim.now;
+    sim_expect(2, t + 300, t + 3000, -1);
+
+    // Two players leave in the same tick: of the two left, only the lower ID ever claims.
+    t = sim.now; sim_move(0, SIM_AWAY); sim_move(1, SIM_AWAY);
+    sim_expect(3, t + 500, t + 3000, -1);
+    assert(!sim.accepted_by[3]);
+
+    // The owner disconnects: the last player owns the room alone.
+    t = sim.now; sim.c[2].online = false; sim_up(2, M_LEAVE, 0, 0, 0);
+    sim_expect(4, t + 500, t + 3000, -1);
+}
+
 int main(void) {
     four_player_agreement();
+    ownership_scenarios();
     join_window();
     SstScene area = {.stage = "D000"};
     SstPlayer ps[3] = {0};
