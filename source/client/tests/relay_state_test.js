@@ -516,7 +516,7 @@ async function catalogueDrift() {
   fs.writeFileSync(file, drifted);
   const r = await startRelay({ stateDir: dir });
   const c = await client(r.port, 'C');
-  send(c, SCENE, scene('F001r', 1, 1)); send(c, WORLD_REQUEST, cookie(5));
+  send(c, WORLD_REQUEST, cookie(5)); // look only: the cleaned state is saved all the same
   await sync(c);
   const t = transcript(c);
   await stopRelay(r, [c]);
@@ -528,6 +528,9 @@ async function catalogueDrift() {
   assert.strictEqual(fs.readFileSync(file + '.bad', 'utf8'), drifted, 'the original is kept as .bad');
   const now = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.deepStrictEqual([now.flags, now.chests], [[[100, 3]], [[9, 2]]], 'the next save keeps the valid entries');
+  const next = await replayOf(dir);
+  assert.ok(next.t.includes('20 sys 00640003') && next.stats.dropped === 0, 'the cleaned file loads without drops');
+  assert.ok(!fs.existsSync(file + '.bad.2'), 'no second .bad copy');
   console.log('ok  catalogue drift: one invalid flag or chest is dropped with a log line, the rest loads, a .bad copy is kept');
 }
 
@@ -568,7 +571,12 @@ async function byteExactTeams() {
   await wait(50);
   await stopRelay(r);
   assert.strictEqual(fs.readdirSync(dir).length, 1, 'one file: only team ff has progress');
+  // After a restart each raw-named team gets back only its own progress.
+  const ffAgain = await replayOfTeam(dir, ff), feAgain = await replayOfTeam(dir, fe);
+  assert.deepStrictEqual(ffAgain.t.filter(l => l.startsWith('20 ')), ['20 sys 00640001'], ffAgain.lines.join('\n'));
+  assert.deepStrictEqual(feAgain.t.filter(l => l.startsWith('20 ')), [], feAgain.lines.join('\n'));
   // Valid UTF-8 names keep their file names (the pre-fix hash).
+  assert.strictEqual(stateFileName('room', 'team'), '7e89288b787930d5cddf1df7fdf5669034074acc18fa917c8e98afa64f62c342.json');
   assert.strictEqual(stateFileName('room', 'café'), stateFileName('room', Buffer.from('café')));
   // Legacy: a file saved before this fix under the lossy "�" key is adopted by a raw-byte team.
   const legacyDir = freshDir();

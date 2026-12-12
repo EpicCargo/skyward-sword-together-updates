@@ -882,6 +882,9 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true, idleTimeoutMs
     here.teams.set(team, saved.flags);
     here.chests.set(team, saved.chests);
     here.pickups.set(team, createPickupHost(saved.serial, () => markDirty(roomName, team)));
+    // Entries this build dropped: save the cleaned state (the original is kept as .bad), so the
+    // next load neither drops them again nor makes another .bad copy.
+    if (saved.dropped.length) markDirty(roomName, team);
     log(`state: restored room "${roomName}" team "${team}" (${saved.flags.size} flags, ${saved.chests.size} chests)`);
   }
 
@@ -996,12 +999,13 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true, idleTimeoutMs
     const sys = { id: 0 }, cache = teamCache(p), keys = sortedKeys(cache);
     let lo = 0, hi = keys.length;
     while (lo < hi) { const mid = (lo + hi) >>> 1; if (keys[mid] < d.lo) lo = mid + 1; else hi = mid; }
-    for (let i = lo; i < keys.length && keys[i] <= d.hi && s.writableLength < TX_MAX / 2 && !s.writableEnded; i++) {
+    for (let i = lo; i < keys.length && keys[i] <= d.hi; i++) {
+      if (s.writableLength >= TX_MAX / 2 || s.writableEnded) return; // resumed on 'drain'
       const key = keys[i], value = cache.get(key);
       d.lo = key + 1;
       if (value) send(p, forwarded(T.FLAG, sys, Buffer.from([key >>> 16, key & 0xff, (key >>> 8) & 0xff, value])));
     }
-    if (p.flagDefer === d && (d.lo > d.hi || !keys.length || keys[keys.length - 1] < d.lo)) p.flagDefer = null;
+    if (p.flagDefer === d) p.flagDefer = null; // every cached key in the range is sent (a deleted one is skipped)
   }
   function pumpReplay(p) {
     const w = p.replay, s = p.sock;
