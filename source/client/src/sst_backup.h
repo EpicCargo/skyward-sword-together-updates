@@ -10,7 +10,8 @@
 // just made is never pruned, even if the clock went backwards. The baseline's name is recorded in
 // <backup_root>/.baseline, so a later backup named by a wrong clock cannot take its place.
 // keep <= 0 disables pruning.
-// Failure (missing source, disk full, name too long, ...) leaves every existing backup untouched.
+// Failure (missing source, a source with no save files, disk full, name too long, ...) leaves every
+// existing backup untouched; an empty backup is never made, so it can never prune real ones.
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>

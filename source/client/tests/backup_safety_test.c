@@ -347,6 +347,31 @@ static void test_too_many_backups_in_one_second(void) {
     count(dir, &complete, &staging); CHECK(complete == 100 && staging == 0);
 }
 
+// A save folder with no save files (emptied, or pointed at the wrong place) gives no backup: an empty
+// one would count toward retention and prune real backups. It fails with a reason, with or without
+// the extra capture, and every existing backup, the baseline included, is left in place.
+static void test_empty_save_folder_fails_and_prunes_nothing(void) {
+    char out[1024], why[256], dir[700], empty[700], p[1200], sub[800];
+    snprintf(dir, sizeof dir, "%s/empty-source", root);
+    snprintf(empty, sizeof empty, "%s/empty-save", root); CHECK(!mkdir(empty, 0755));
+    snprintf(sub, sizeof sub, "%s/only-a-folder", empty); CHECK(!mkdir(sub, 0755)); // folders are not save files
+    for (int i = 0; i < 3; i++) CHECK(sst_backup_saves(saves, dir, 1, out, sizeof out, why, sizeof why));
+    int before, after, staging;
+    count(dir, &before, &staging); CHECK(before == 2 && staging == 0); // baseline + newest
+    snprintf(p, sizeof p, "%s", out);
+    for (int extra = 0; extra < 2; extra++) {
+        why[0] = 0; out[0] = 0;
+        bool ok = extra ? sst_backup_saves_extra(empty, dir, 1, "unsaved-world.bin", "W", 1, out, sizeof out, why, sizeof why)
+                        : sst_backup_saves(empty, dir, 1, out, sizeof out, why, sizeof why);
+        CHECK(!ok);
+        CHECK(strstr(why, "no save files") != NULL);
+        CHECK(!out[0]);
+        count(dir, &after, &staging); CHECK(after == before && staging == 0);
+        CHECK(exists(p));
+    }
+    wipe(empty);
+}
+
 static void test_save_is_never_modified(void) {
     char out[1024], why[256], p[700];
     snprintf(p, sizeof p, "%s/wiiking2.sav", saves);
@@ -378,6 +403,7 @@ int main(void) {
     test_odd_entries();
     test_invalid_extra_names();
     test_too_many_backups_in_one_second();
+    test_empty_save_folder_fails_and_prunes_nothing();
     test_save_is_never_modified();
 
     wipe(root);

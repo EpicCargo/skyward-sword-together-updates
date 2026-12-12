@@ -283,6 +283,7 @@ bool sst_backup_saves_extra(const char *save_dir, const char *backup_root, int k
 
     struct dirent *e;
     bool ok = true;
+    size_t copied = 0;
     while (ok && (e = readdir(d))) {
         char src[PATH_CAP], dst[PATH_CAP];
         if (!join(src, sizeof src, save_dir, e->d_name)) {
@@ -299,8 +300,11 @@ bool sst_backup_saves_extra(const char *save_dir, const char *backup_root, int k
         CopyResult r = copy_file(src, dst, &st);
         if (r == COPY_CHANGED) ok = fail(why, why_size, "%s changed during backup; retrying", src);
         else if (r != COPY_OK) ok = fail(why, why_size, "copy %s failed: %s", src, strerror(errno));
+        else copied++;
     }
     closedir(d);
+    // An empty backup protects nothing, yet it would count toward retention and prune real ones.
+    if (ok && !copied) ok = fail(why, why_size, "no save files in %s", save_dir);
     if (ok && extra_name) {
         char dst[PATH_CAP];
         if (!join(dst, sizeof dst, staging, extra_name) || !write_file(dst, extra, extra_size))

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """SST Update & Play. Standard library only; game/save data never enters managed updates."""
 from __future__ import annotations
-import argparse, ast, contextlib, ctypes, errno, hashlib, hmac, http.client, http.server, io, ipaddress, json, os, platform, re, secrets, shutil
+import argparse, ast, contextlib, ctypes, errno, hashlib, hmac, http.client, http.server, io, ipaddress, json, math, os, platform, re, secrets, shutil
 import socket, ssl, stat, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, webbrowser, zipfile
 from pathlib import Path, PurePosixPath
 
 APP_ID = 'skyward-sword-together'
-LAUNCHER_VERSION = 9
+LAUNCHER_VERSION = 10
 MAX_JSON = 8 * 1024 * 1024
 MAX_ARCHIVE = 512 * 1024 * 1024
 MAX_EXPANDED = 3 * 1024 * 1024 * 1024
@@ -220,6 +220,24 @@ def read_json(path: Path, default):
     except OSError as exc: raise UpdateError(f'Could not read {path.name}: {explain_os_error(exc)}') from exc
     except (ValueError,RecursionError) as exc: raise UpdateError(f'Could not read {path.name}: {type(exc).__name__ if isinstance(exc,RecursionError) else exc}') from exc
 
+def _finite(text):
+    value=float(text)
+    if not math.isfinite(value):raise ValueError(f'number out of range: {text[:40]}')
+    return value
+
+def _no_constant(name):raise ValueError(f'{name} is not a JSON number')
+
+def strict_json_loads(raw):
+    """json.loads without NaN/Infinity or overflowing numbers such as 1e99999: the status page could not parse them."""
+    return json.loads(raw,parse_constant=_no_constant,parse_float=_finite)
+
+def finite_json(value):
+    """A copy with every non-finite float replaced by None, so a reply is always standard JSON."""
+    if isinstance(value,float):return value if math.isfinite(value) else None
+    if isinstance(value,dict):return {k:finite_json(v) for k,v in value.items()}
+    if isinstance(value,(list,tuple)):return [finite_json(v) for v in value]
+    return value
+
 def clean_state(data):
     """launcher-state.json: active/previous are None or a record whose id is a valid release id."""
     if not isinstance(data,dict):raise UpdateError('launcher-state.json is damaged.')
@@ -316,7 +334,7 @@ def fetch_json(value: str, ca_file=None, expected=None, timeout=45, channel=None
     except http.client.HTTPException as exc: raise UpdateError('The update server did not answer.') from exc
     if len(raw)>MAX_JSON: raise UpdateError('Update metadata is too large.')
     if expected and hashlib.sha256(raw).hexdigest()!=expected: raise UpdateError('Update metadata checksum mismatch.')
-    try: return json.loads(raw)
+    try: return strict_json_loads(raw)
     except (ValueError,RecursionError) as exc: raise UpdateError('The update server did not send a valid SST update list.') from exc
 
 def validate_manifest(data):
@@ -637,9 +655,11 @@ class Launcher:
             if not isinstance(self.config[key],str) or len(self.config[key])>2048 or '\0' in self.config[key]:self.config[key]=value
         try:self.config['setup_jobs']=setup_jobs(self.config.get('setup_jobs',1))
         except UpdateError:self.config['setup_jobs']=1
-        try:self.state=clean_state(read_json(self.root/'launcher-state.json',{'active':None,'previous':None}))
-        except UpdateError:
-            self.state={'active':None,'previous':None};notes.append('The installed-version record is damaged; Update & Play will refuse until it is repaired.')
+        self.state={'active':None,'previous':None}
+        try:
+            note=self.load_state()
+            if note:notes.append(note)
+        except UpdateError as exc:notes.append(f'{exc} Close anything using the SST folder, then try again.')
         self.status={'busy':False,'message':' '.join(notes) or 'Ready to check for updates.','progress':0,'error':' '.join(notes) or None}
         if self.platform.startswith('windows') and in_onedrive(self.root):
             self.status['message']+=' SST is inside a OneDrive folder; if an update or the game reports locked or missing files, move the SST folder outside OneDrive (for example C:\\Games\\SST).'
@@ -648,6 +668,28 @@ class Launcher:
         self._online_lock=threading.RLock();self._online_epoch=0;self._closing=False
         self.config['recent']=clean_recent(self.config.get('recent'));self.config['ui_open']=clean_ui_open(self.config.get('ui_open'))
         self._config_lock=threading.RLock();self._check_lock=threading.Lock()
+
+    def load_state(self):
+        """Read launcher-state.json into self.state (a missing file keeps the current record). Damaged content
+        is moved aside, never deleted, and the launcher continues with no install record, so Update & Play
+        reinstalls instead of every action failing. Returns the notice to show, or ''. A file that cannot be
+        read at all (locked, no permission) is left alone and raises: its record may be fine."""
+        path=self.root/'launcher-state.json'
+        try:self.state=clean_state(read_json(path,self.state));return ''
+        except UpdateError as exc:
+            if isinstance(exc.__cause__,OSError):raise
+        kept=None;stamp=time.strftime('%Y%m%d-%H%M%S')
+        for n in range(100):
+            target=self.root/(f'launcher-state.json.damaged-{stamp}'+(f'-{n}' if n else ''))
+            if target.exists():continue
+            try:retry_locked(os.rename,path,target);kept=target.name
+            except OSError:
+                with contextlib.suppress(OSError):shutil.copyfile(path,target);kept=target.name
+            break
+        self.state={'active':None,'previous':None}
+        self.log_event(f'launcher-state.json was damaged; kept as {kept}' if kept else 'launcher-state.json was damaged and could not be kept')
+        return ('The installed-version record (launcher-state.json) was damaged'+(f' and was moved to {kept}' if kept else '')
+                +'. The launcher started fresh: Update & Play will install the latest SST build again. Your saves and settings are unchanged.')
 
     def report(self,message,progress=None):
         with self.mutex:
@@ -1544,7 +1586,9 @@ class Launcher:
         try:
             with self.install_lock():
                 if self.online and action in {'update','update-play','rollback','setup'}:raise UpdateError('Leave the online room before updating or changing the SST version.')
-                self.state=clean_state(read_json(self.root/'launcher-state.json',self.state))
+                note=self.load_state()
+                if note:
+                    with self.mutex:self.status.update(error=note,message=note)
                 if action=='check':self.report(self.check_summary(self.check()),100)
                 elif action in {'update','update-play'}:
                     self.update()
@@ -1602,7 +1646,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with contextlib.suppress(Exception):self.server.app.log_event(f'Local API error: {type(exc).__name__}')
             with contextlib.suppress(Exception):self.send(500,{'error':'The launcher hit an internal error. Save diagnostics and report it.'})
     def send(self,status,data,kind='application/json'):
-        raw=data if isinstance(data,bytes) else json.dumps(data).encode();self.send_response(status)
+        raw=data if isinstance(data,bytes) else json.dumps(finite_json(data),allow_nan=False).encode();self.send_response(status)
         self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(raw)));self.send_header('Cache-Control','no-store')
         self.send_header('X-Content-Type-Options','nosniff');self.send_header('X-Frame-Options','DENY');self.end_headers();self.wfile.write(raw)
     def authorized(self):
