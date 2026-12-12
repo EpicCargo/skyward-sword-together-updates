@@ -727,6 +727,10 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true, idleTimeoutMs
       idle.delete(key);
       const o = rooms.get(oldRoom);
       flushTeam(oldRoom, oldTeam); // (already clean: it was flushed when it emptied)
+      // A write that failed re-armed its retry. The memory it would retry from is deleted below, so
+      // the retry would replace the team's last good file with an empty state: cancel it instead.
+      const retry = dirty.get(key);
+      if (retry) { clearTimeout(retry); dirty.delete(key); log(`state: room "${oldRoom}" team "${oldTeam}" left memory with an unsaved change; its last saved file is kept`); }
       if (o) { o.teams.delete(oldTeam); o.chests.delete(oldTeam); o.pickups.delete(oldTeam); roomSweep(oldRoom); }
     }
     roomSweep(roomName);

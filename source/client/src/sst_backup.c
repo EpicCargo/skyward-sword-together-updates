@@ -181,11 +181,31 @@ static void prune(const char *root, int keep, const char *created) {
     }
     closedir(d);
     if (n) qsort(names, n, sizeof *names, cmp_str);
-    // The baseline is the oldest backup other than the one just made (a clock moved backwards can
-    // make the new backup sort first). It and the new backup are never removed.
+    // The baseline is recorded by name in <root>/.baseline the first time it is chosen: the oldest
+    // backup other than the one just made (a clock moved backwards can make the new backup sort
+    // first). Without the record, a backup named by a wrong clock would sort first and take the
+    // baseline's place on the next call, and the real pre-co-op copy would be pruned. A missing,
+    // damaged or stale record (its backup is gone) is chosen again. The baseline and the new backup
+    // are never removed.
     size_t baseline = n && !strcmp(names[0], created) && n > 1 ? 1 : 0;
     size_t newest_kept = 0;
     char p[PATH_CAP];
+    if (n && join(p, sizeof p, root, ".baseline")) {
+        char mark[24] = "";
+        bool found = false;
+        FILE *f = fopen(p, "rb");
+        if (f) {
+            size_t got = fread(mark, 1, sizeof mark - 1, f);
+            fclose(f);
+            mark[got] = 0; mark[strcspn(mark, "\r\n")] = 0;
+            for (size_t i = 0; backup_name(mark) && i < n && !found; i++)
+                if (!strcmp(names[i], mark)) { baseline = i; found = true; }
+        }
+        if (!found && (f = fopen(p, "wb"))) {
+            fprintf(f, "%s\n", names[baseline]);
+            fclose(f);
+        }
+    }
     for (size_t i = n; i-- > 0;) {
         if (i == baseline) continue;
         if (!strcmp(names[i], created) || newest_kept < (size_t)keep) { newest_kept++; continue; }

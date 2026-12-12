@@ -7,7 +7,9 @@
 // Consistency: a save file that changes while it is copied fails the backup (the caller retries).
 // Retention: the newest `keep` backups are kept, plus the oldest one (the baseline from before the
 // first co-op session), so a long run of sessions can never prune the last pre-co-op copy. The backup
-// just made is never pruned, even if the clock went backwards. keep <= 0 disables pruning.
+// just made is never pruned, even if the clock went backwards. The baseline's name is recorded in
+// <backup_root>/.baseline, so a later backup named by a wrong clock cannot take its place.
+// keep <= 0 disables pruning.
 // Failure (missing source, disk full, name too long, ...) leaves every existing backup untouched.
 #pragma once
 #include <stdbool.h>

@@ -444,6 +444,41 @@ async function expiryAndCaps() {
   console.log('ok  expiry after N days (0 keeps), stale temp files removed, file and byte caps drop the oldest');
 }
 
+// A team evicted from the idle set while its failed write waits for a retry must not be written
+// again from its (now deleted) memory: that replaced the good file with an empty state.
+async function evictedRetry() {
+  const dir = freshDir();
+  const r = await startRelay({ stateDir: dir, stateIntervalMs: 1500, maxPerIp: 0, maxConnections: 0 });
+  const file = path.join(dir, stateFileName('room', 'victim'));
+  const a = await client(r.port, 'A', { team: 'victim' });
+  send(a, FLAG, flag(0, 100, 1));
+  await sync(a);
+  await quit(a);
+  await wait(30);
+  const good = fs.readFileSync(file, 'utf8');
+  assert.strictEqual(JSON.parse(good).flags.length, 1);
+  const stay = await client(r.port, 'S', { team: 'stay' }); // the room outlives the victim team
+  const v = await client(r.port, 'V', { team: 'victim' });
+  send(v, FLAG, flag(0, 101, 1));
+  await sync(v);
+  fs.unlinkSync(file); fs.mkdirSync(file); // every write fails from here (a directory in the way)
+  await quit(v);
+  await wait(30);
+  assert.ok(r.relay.stats().state.failures >= 1, 'the flush on empty failed');
+  const others = await Promise.all(Array.from({ length: 64 }, (_, i) => client(r.port, `O${i}`, { team: `other${i}` })));
+  for (const o of others) send(o, FLAG, flag(0, 100, 1));
+  await syncAll(...others);
+  await Promise.all(others.map(quit));
+  // 65 idle teams: the victim is evicted from memory
+  for (let i = 0; i < 100 && !r.lines.some(l => l.includes('team "victim" left memory')); i++) await wait(20);
+  assert.ok(r.lines.some(l => l.includes('team "victim" left memory')), 'the victim team was evicted with its retry pending');
+  fs.rmdirSync(file); fs.writeFileSync(file, good); // the disk recovers with the last good state
+  await wait(1700); // past the retry interval
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), good, 'an evicted team must not overwrite its saved progress');
+  await stopRelay(r, [stay]);
+  console.log('ok  an evicted team with a pending retry keeps its saved file');
+}
+
 function cli() {
   const { parseArgs } = require(RELAY);
   let a = parseArgs(['--state-dir', '/x', '--state-interval=2.5', '--state-days', '7'], { SST_RELAY_STATE_MAX_MB: '64' });
@@ -465,6 +500,7 @@ function cli() {
   await rejectsBadFiles();
   await hostileNames();
   await debounce();
+  await evictedRetry();
   await expiryAndCaps();
   fs.rmSync(scratch, { recursive: true, force: true });
   console.log('relay_state_test: ok');

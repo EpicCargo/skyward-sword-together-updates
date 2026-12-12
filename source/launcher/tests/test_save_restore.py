@@ -41,6 +41,14 @@ class RestoreTests(unittest.TestCase):
     def outside_state(self):
         return {k:v for k,v in tree(self.base).items() if not k.startswith(('data/save/save_0','data/sst-backups/save_0/2')) and 'launcher.log' not in k}
 
+    def test_listing_follows_the_games_baseline_record(self):
+        # The game records which backup it never prunes; a backup named by a wrong clock may sort first.
+        (self.backups/'.baseline').write_text('20261105-120000\n')
+        self.assertEqual([b['baseline'] for b in self.app.list_backups()['backups']],[False,True,False])
+        for bad in ('../../x\n','20990101-000000\n','','x'*5000):  # damaged or stale: the oldest, as before
+            (self.backups/'.baseline').write_text(bad)
+            self.assertEqual([b['baseline'] for b in self.app.list_backups()['backups']],[True,False,False],bad[:20])
+
     def test_listing_time_size_and_baseline(self):
         (self.backups/'notes.txt').write_text('ignored');(self.backups/'.partial-20261106-000000-99').mkdir()
         d=self.app.list_backups()
