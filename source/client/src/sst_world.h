@@ -44,7 +44,7 @@ SstBindState sst_save_bind_update(SstSaveBind *b, bool enabled, bool online, uin
 // Identity of the save in play: where its in-memory image `mem` sits inside the on-disk save
 // image `disk` (all slots), found by comparing 32-byte chunks that are not one repeated byte.
 // Returns offset + 1 of the best-matching position, or 0 when fewer than min_percent of those
-// chunks match anywhere (a new game not saved yet, or an unreadable image). Equal best positions
+// chunks match anywhere (a new game not saved yet, long unsaved play, or an unreadable image). Equal best positions
 // (copied files) resolve to `prefer` (a previous result) when it is one of them, else the lowest.
 uint32_t sst_save_locate(const uint8_t *mem, size_t n, const uint8_t *disk, size_t m,
                          unsigned min_percent, uint32_t prefer, unsigned *matched, unsigned *distinct);

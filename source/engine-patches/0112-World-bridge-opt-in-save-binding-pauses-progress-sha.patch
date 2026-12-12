@@ -1,4 +1,4 @@
-From 83446f13e8305e2cc6e1544135cb4dbfd2460f6b Mon Sep 17 00:00:00 2001
+From 4b3ffe6ff66a8fb42e14f8f3f3597f9b8f35ce84 Mon Sep 17 00:00:00 2001
 From: SST continuation <sst-continuation@localhost>
 Date: Sat, 12 Dec 2026 01:51:53 -0500
 Subject: [PATCH] World bridge: opt-in save binding pauses progress sharing in
@@ -6,19 +6,44 @@ Subject: [PATCH] World bridge: opt-in save binding pauses progress sharing in
 
 Off unless SST_SAVE_BIND=1 or the Multiplayer tab option is on. The session
 binds to the save file in play at join (its position inside wiiking2.sav,
-looked up read-only once per save-file epoch). Another file pauses story,
-scene and item sharing and recovery for this player; the tab and an in-game
-notice say why and how to resume. Reloading the bound file or joining again
-resumes.
+looked up read-only once per save-file epoch, retried while unknown).
+Another file pauses story, scene and item sharing, pickup claims and
+recovery for this player; the tab and an in-game notice say why and how to
+resume. Reloading the bound file or joining again resumes.
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
 ---
- runtime/hle/sst_world.c       | 85 ++++++++++++++++++++++++++++++++++-
- runtime/ui/multiplayer_tab.mm | 11 ++++-
- 2 files changed, 93 insertions(+), 3 deletions(-)
+ runtime/hle/sst_pickup_bridge.h |  6 ++-
+ runtime/hle/sst_world.c         | 85 ++++++++++++++++++++++++++++++++-
+ runtime/ui/multiplayer_tab.mm   | 11 ++++-
+ 3 files changed, 97 insertions(+), 5 deletions(-)
 
+diff --git a/runtime/hle/sst_pickup_bridge.h b/runtime/hle/sst_pickup_bridge.h
+index 84eb628..4870445 100644
+--- a/runtime/hle/sst_pickup_bridge.h
++++ b/runtime/hle/sst_pickup_bridge.h
+@@ -59,7 +59,8 @@ static void pickup_capture(uint64_t actor,uint64_t caller,uint16_t item) {
+     if(pickup_remote_grant || !g_sst.sync_pickups ||
+         caller!=UINT64_C(0x70004de570) ||
+         !sst_pickup_item(item,NULL,NULL) || !pickup_actor(actor) ||
+-        sst_net_status(NULL,0)!=SST_ONLINE || sst_world_in_boss())return;
++        sst_net_status(NULL,0)!=SST_ONLINE || sst_world_in_boss() ||
++        save_bind_state==SST_BIND_PAUSED)return; // paused save binding: this file's pickups stay local
+     uint32_t params=r32(actor+0xc);
+     SstLocal local=sst_game_read_local(&SST_LAYOUT_SSHD_100,sst_game_pose_tick());
+     if(!local.valid || !local.pose.health || sst_world_boss_stage(local.scene.stage) ||
+@@ -163,7 +164,8 @@ static void pickup_tick(Cpu *c,SstLocal local,uint64_t fm,bool allowed) {
+ 
+ }
+ static bool pickup_consumed(uint64_t actor) {
+-    if(!g_sst.sync_pickups || sst_net_status(NULL,0)!=SST_ONLINE ||
++    // Paused save binding: a teammate's claim must not mark its receipt in the unbound file.
++    if(!g_sst.sync_pickups || sst_net_status(NULL,0)!=SST_ONLINE || save_bind_state==SST_BIND_PAUSED ||
+         !pickup_actor(actor) || r16(actor+0x136)==0xffff)return false;
+     SstLocal local=sst_game_read_local(&SST_LAYOUT_SSHD_100,0);if(!local.valid || sst_world_in_boss())return false;
+     bool found=false;pthread_mutex_lock(&pickup_bridge.mu);
 diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
-index 15aa4d3..36ed1a6 100644
+index 15aa4d3..d79bdd6 100644
 --- a/runtime/hle/sst_world.c
 +++ b/runtime/hle/sst_world.c
 @@ -8,6 +8,7 @@
@@ -38,7 +63,7 @@ index 15aa4d3..36ed1a6 100644
 +static SstBindState save_bind_state;
 +static uint32_t save_file_id;        // sst_save_locate result for this save-file epoch, 0 = unknown
 +static bool save_file_checked;       // save_file_id was looked up in this epoch
-+static uint64_t save_file_released_at, save_file_retry_at;
++static uint64_t save_file_retry_at;
  static uint16_t scene_before[26][8];
  static unsigned scene_primed_table;
  static SstRecovery recovery;
@@ -46,15 +71,11 @@ index 15aa4d3..36ed1a6 100644
      uint16_t peer; (void)sst_world_take_request(&peer);
      recovery = SST_RECOVER_NONE; recovery_loader_wait = false;
      recovery_load_action = SST_RECOVER_NONE; recovery_load_player = 0;
-+    save_file_id = 0; save_file_checked = false; save_file_released_at = save_file_retry_at = 0;
++    save_file_id = 0; save_file_checked = false; save_file_retry_at = 0;
  }
  static bool file_epoch_tick(void) {
      const SstGameLayout *g = &SST_LAYOUT_SSHD_100;
-@@ -2646,9 +2654,73 @@ static bool file_epoch_tick(void) {
-         file_epoch_reset();
-         LOG("[sst-world] save-file epoch %s: per-file proof cleared, backup re-armed\n",
-             ev == SST_FILE_TITLE ? "title latched" : "released in gameplay");
-+        if (ev == SST_FILE_RELEASED) save_file_released_at = sst_now_ms();
+@@ -2649,6 +2657,70 @@ static bool file_epoch_tick(void) {
      }
      return file_epoch.latched;
  }
@@ -64,27 +85,30 @@ index 15aa4d3..36ed1a6 100644
 +// bytes, the first half of the pre-sync world capture) sits inside save_0/wiiking2.sav, read
 +// read-only: a slot keeps its position across saves, so reloading the same file gives the same
 +// answer and another slot a different one. Looked up once per save-file epoch, never during the
-+// title hold (FileMgr may still hold the previous file). A lookup right after a load must match
-+// almost everywhere (a new game is on no slot); a later one tolerates unsaved play.
++// title hold (FileMgr may still hold the previous file), and retried every five seconds while
++// unknown (a new game is on no slot until its first save; long unsaved play matches again after
++// a save). The second buffer's match is only logged, for the live check of which copy tracks disk.
 +static bool save_bind_enabled(void) {
 +    const char *e = ENV("SST_SAVE_BIND");
 +    return g_sst.save_bind || (e && e[0] == '1' && !e[1]);
 +}
-+static uint32_t save_identify(uint64_t fm, bool fresh, uint32_t prefer) {
++static uint32_t save_identify(uint64_t fm, uint32_t prefer) {
 +    extern const char *g_save_dir;
 +    enum { CAP = 1 << 20 };
-+    char path[1024]; unsigned matched = 0, distinct = 0; uint32_t id = 0; size_t m = 0;
++    char path[1024]; unsigned matched = 0, distinct = 0, matched2 = 0, distinct2 = 0; uint32_t id = 0, id2 = 0; size_t m = 0;
 +    int n = snprintf(path, sizeof path, "%s/save_0/wiiking2.sav", g_save_dir);
 +    uint8_t *disk = n > 0 && (size_t)n < sizeof path ? malloc(CAP) : NULL;
 +    FILE *f = disk ? fopen(path, "rb") : NULL;
 +    if (f) { m = fread(disk, 1, CAP, f); fclose(f); }
-+    if (m) id = sst_save_locate((const uint8_t *)(uintptr_t)(fm + 16), 21440, disk, m, fresh ? 90 : 60,
-+                                prefer, &matched, &distinct);
++    if (m) {
++        id = sst_save_locate((const uint8_t *)(uintptr_t)(fm + 16), 21440, disk, m, 85, prefer, &matched, &distinct);
++        id2 = sst_save_locate((const uint8_t *)(uintptr_t)(fm + 16 + 21440), 21440, disk, m, 85, 0, &matched2, &distinct2);
++    }
 +    free(disk);
 +    if (id != save_file_id || !save_file_checked)
-+        LOG("[sst-save-bind] save in play %s: position %u, %u of %u chunks match (%s lookup, image %u bytes)\n",
-+            id ? "identified" : "not identified", id ? id - 1 : 0, matched, distinct,
-+            fresh ? "after-load" : "in-play", (unsigned)m);
++        LOG("[sst-save-bind] save in play %s: position %u, %u of %u chunks match; second buffer position %u, "
++            "%u of %u (image %u bytes)\n", id ? "identified" : "not identified", id ? id - 1 : 0, matched, distinct,
++            id2 ? id2 - 1 : 0, matched2, distinct2, (unsigned)m);
 +    return id;
 +}
 +// Returns true while progress sharing must stay paused for this player.
@@ -97,15 +121,12 @@ index 15aa4d3..36ed1a6 100644
 +        return false;
 +    }
 +    bool online = sst_net_status(NULL, 0) == SST_ONLINE;
-+    // An unidentified file (a new game before its first save) is retried while nothing is bound.
-+    if (!file_hold && (!save_file_checked ||
-+                       (!save_file_id && !save_bind.bound && online && now >= save_file_retry_at))) {
++    if (!file_hold && (!save_file_checked || (!save_file_id && now >= save_file_retry_at))) {
 +        SstLocal l = sst_game_read_local(&SST_LAYOUT_SSHD_100, 0);
 +        uint64_t fm = r64(FILE_MGR), pl = r64(PLAYER);
 +        if (l.valid && l.pose.max_health && ptr(fm, 52488) && ptr(pl, 0x470) &&
 +            r16(pl + 0x10) == 0xc8 && r8(pl + 0x12) == 1) {
-+            save_file_id = save_identify(fm, save_file_released_at && now - save_file_released_at < 2000,
-+                                         save_bind.bound ? save_bind.file : 0);
++            save_file_id = save_identify(fm, save_bind.bound ? save_bind.file : 0);
 +            save_file_checked = true; save_file_retry_at = now + 5000;
 +        }
 +    }
@@ -117,8 +138,9 @@ index 15aa4d3..36ed1a6 100644
 +            save_bind.bound ? save_bind.file - 1 : 0, save_file_id ? save_file_id - 1 : 0);
 +        if (state == SST_BIND_PAUSED) notify(SST_SAVE_BIND_PAUSED_TEXT, false);
 +        else if (save_bind_state == SST_BIND_PAUSED) notify("World sync resumed for this save file", false);
-+        save_bind_state = state; sst_world_save_guard_set(state);
++        save_bind_state = state;
 +    }
++    sst_world_save_guard_set(state);
 +    return state == SST_BIND_PAUSED;
 +}
  void sst_world_game_tick(Cpu *c) {
@@ -154,12 +176,12 @@ index 15aa4d3..36ed1a6 100644
      held_sword_tier=0;debug_sword_fault=false;held_songs=0;
      memset(&file_epoch, 0, sizeof file_epoch); file_title_player = 0; scene_primed_table = 0;
 +    memset(&save_bind, 0, sizeof save_bind); save_bind_state = SST_BIND_OFF; save_file_id = 0;
-+    save_file_checked = false; save_file_released_at = save_file_retry_at = 0;
++    save_file_checked = false; save_file_retry_at = 0;
      debug_enemy_delay=false;debug_enemy_id=0;
      debug_enemy_zero=false;debug_enemy_zero_id=0;
      debug_enemy_hold=false;debug_enemy_hold_id=debug_enemy_hold_hp=0;
 diff --git a/runtime/ui/multiplayer_tab.mm b/runtime/ui/multiplayer_tab.mm
-index 3289a7e..0caeb15 100644
+index 3289a7e..6796dcf 100644
 --- a/runtime/ui/multiplayer_tab.mm
 +++ b/runtime/ui/multiplayer_tab.mm
 @@ -140,6 +140,10 @@ void tab_multiplayer(float scale) {
@@ -169,7 +191,7 @@ index 3289a7e..0caeb15 100644
 +    ImGui::BeginDisabled(!g_sst.sync_progress);
 +    if (ImGui::Checkbox("Only share progress with the save file I joined with", &g_sst.save_bind)) settings_save();
 +    ImGui::EndDisabled();
-+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Off by default. When on, loading a different save file while connected pauses story, world and item progress sharing for you until you load the first file again or disconnect and join again. Enemies, pots and pickups keep syncing.");
++    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Off by default. When on, loading a different save file while connected pauses story, world and item progress sharing for you until you load the first file again or disconnect and join again. Enemies and carried pots keep syncing.");
      if (ImGui::Checkbox("Share regular enemy damage and defeats", &g_sst.sync_enemies)) settings_save();
      if (ImGui::IsItemHovered()) ImGui::SetTooltip("Damage waits while your game map or dialogue is open. Turning sharing back on refreshes enemy health from teammates.");
      ImGui::BeginDisabled(!g_sst.sync_enemies);
@@ -177,7 +199,7 @@ index 3289a7e..0caeb15 100644
      char world_status[320]; bool boss;
      sst_world_status(world_status, sizeof world_status, &boss);
      ImGui::TextWrapped("%s", world_status);
-+    bool save_paused = sst_world_save_guard() == SST_BIND_PAUSED;
++    bool save_paused = st != SST_OFFLINE && sst_world_save_guard() == SST_BIND_PAUSED;
 +    if (save_paused) ImGui::TextWrapped("%s", SST_SAVE_BIND_PAUSED_TEXT);
      SstRewardStatus rewards = sst_world_rewards();
      if (st == SST_ONLINE && local.valid) {

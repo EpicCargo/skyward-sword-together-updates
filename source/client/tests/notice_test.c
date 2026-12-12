@@ -416,13 +416,25 @@ static void test_save_bind_notice(void) {
     CHECK(has(&st, 200, SST_NOTICE_SAVE_PAUSED, "not the save file you joined with"));
     CHECK(has(&st, 200, SST_NOTICE_SAVE_PAUSED, "Load that file again, or disconnect and join again"));
     sst_notice_observe(&st, &on, 6000); CHECK(visible(&st, 6000, v) == 0); // once, not every frame
-    // The link notices keep their own slot.
+    // A link drop says nothing about the save ("resumed" would be wrong); the link notices keep
+    // their own slot, and a pause still on when the link returns is said again.
     SstNoticeSample lost = offline(SST_CONNECTING, 1, "timed out"); lost.save_paused = true;
-    sst_notice_observe(&st, &lost, 6100); CHECK(has(&st, 6100, SST_NOTICE_RECONNECTING, NULL));
+    sst_notice_observe(&st, &lost, 6100);
+    CHECK(has(&st, 6100, SST_NOTICE_RECONNECTING, NULL) && !has(&st, 6100, SST_NOTICE_SAVE_RESUMED, NULL));
     SstNoticeSample back = online(2, 0); back.save_paused = true; sst_notice_observe(&st, &back, 6200);
-    CHECK(has(&st, 6200, SST_NOTICE_RECONNECTED, NULL) && !has(&st, 6200, SST_NOTICE_SAVE_PAUSED, NULL));
+    CHECK(has(&st, 6200, SST_NOTICE_RECONNECTED, NULL) && has(&st, 6200, SST_NOTICE_SAVE_PAUSED, NULL));
     back.save_paused = false; sst_notice_observe(&st, &back, 12000);
     CHECK(has(&st, 12000, SST_NOTICE_SAVE_RESUMED, "resumed"));
+    // Disconnected (or never connected) with another file loaded: no co-op toast at all.
+    sst_notice_init(&st); SstNoticeSample solo = offline(SST_OFFLINE, 0, ""); sst_notice_observe(&st, &solo, 0);
+    solo.save_paused = true; sst_notice_observe(&st, &solo, 100);
+    solo.save_paused = false; sst_notice_observe(&st, &solo, 200);
+    CHECK(visible(&st, 200, v) == 0 && !sst_notice_pending(&st));
+    // A Disconnect while paused is not a "resumed".
+    sst_notice_init(&st); on = online(1, 0); sst_notice_observe(&st, &on, 0);
+    on.save_paused = true; sst_notice_observe(&st, &on, 100);
+    solo = offline(SST_OFFLINE, 1, ""); solo.save_paused = true; sst_notice_observe(&st, &solo, 5000);
+    CHECK(!has(&st, 5000, SST_NOTICE_SAVE_RESUMED, NULL));
     // Paused while the menu is open: shown when it closes.
     sst_notice_init(&st); on = online(1, 0); sst_notice_observe(&st, &on, 0);
     on.save_paused = true; on.drawable = false; sst_notice_observe(&st, &on, 100);

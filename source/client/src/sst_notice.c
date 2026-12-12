@@ -245,17 +245,20 @@ void sst_notice_observe(SstNoticeState *s, const SstNoticeSample *in, uint64_t n
     if (s->started) follow_catchup(s, in, now);
     // Save binding (opt-in): say why progress stopped and how to resume; the Multiplayer tab keeps
     // the same line up for as long as the pause lasts. A pause that started and ended unseen is silent.
-    if (in->save_paused && !s->save_paused) {
+    // Only while connected: offline nothing is shared anyway, and a pause still on after a link
+    // drop is said again when the link returns.
+    bool save_paused = in->save_paused && in->status == SST_ONLINE;
+    if (save_paused && !s->save_paused) {
         s->save_paused = true;
         snprintf(push(s, SST_NOTICE_SAVE_PAUSED, 0, now)->text, SST_NOTICE_TEXT,
                  "Co-op progress paused: this is not the save file you joined with. "
                  "Load that file again, or disconnect and join again to share with this one.");
-    } else if (!in->save_paused && s->save_paused) {
+    } else if (!save_paused && s->save_paused) {
         s->save_paused = false;
         bool unseen = false;
         for (int i = s->count - 1; i >= 0; i--)
             if (s->notices[i].kind == SST_NOTICE_SAVE_PAUSED && !s->notices[i].shown_ms) { unseen = true; drop_at(s, i); }
-        if (!unseen) snprintf(push(s, SST_NOTICE_SAVE_RESUMED, 0, now)->text, SST_NOTICE_TEXT,
+        if (!unseen && in->status == SST_ONLINE) snprintf(push(s, SST_NOTICE_SAVE_RESUMED, 0, now)->text, SST_NOTICE_TEXT,
                               "Co-op progress sharing resumed.");
     }
     if (s->drawable)
