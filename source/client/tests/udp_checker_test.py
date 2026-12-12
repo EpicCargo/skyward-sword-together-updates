@@ -67,12 +67,20 @@ def check_backend(name, command, checker, rejects_room):
 def udp_blocked_by_nat(checker, host_port):
     """TCP reaches the host through a forwarder, UDP to the same address is silently dropped:
     the host offers UDP but never hears a probe, like a router with only TCP forwarded."""
-    listener = socket.socket()
-    listener.bind(("127.0.0.1", 0))
+    for attempt in range(20):  # the free TCP port's UDP twin may be held by another check
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        sink = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sink.bind(("127.0.0.1", port))  # swallow probes (no ICMP refusal), never answer
+            break
+        except OSError:
+            sink.close()
+            listener.close()
+            if attempt == 19:
+                raise
     listener.listen(4)
-    port = listener.getsockname()[1]
-    sink = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sink.bind(("127.0.0.1", port))  # swallow probes (no ICMP refusal), never answer
     stop = threading.Event()
     def pipe(a, b):
         try:
