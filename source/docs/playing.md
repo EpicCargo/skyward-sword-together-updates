@@ -189,14 +189,15 @@ By default teammates stay visible during your cutscenes and NPC dialogue. To hid
 - The map, inventory and Silent Realm trials do not hide teammates.
 - If the game stops reporting the event, for example during a loading screen or a disconnect,
   teammates come back within half a second. A teammate can never stay hidden after the event.
-- A pot a hidden teammate is carrying may stay still where you last saw it until they reappear.
+- A pot a hidden teammate is carrying goes back to where it last rested until they reappear.
 
 Not yet tried in a live session.
 
 <!-- Sources: client/src/sst_remote.h (sst_remote_set_event_hide, SST_REMOTE_EVENT_HIDE_MS 500, filter
 in sst_remote_network_sample); client/src/sst_game.c (sst_game_hide_peers_in_events,
 sst_hide_peers_in_events setting); engine-patches/0114 (engine/runtime/hle/sst_world.c reports
-event && !trial each tick and false on offline/loading ticks; SST_TRACE "[sst-event]" words for a
+event && !trial each tick (fail-open read) and false on offline/loading ticks; SST_TRACE "[sst-event]" words; carried pot of an undrawn carrier parks at its rest pose in
+engine/runtime/hle/sst_prop_bridge.h prop_display_pose caller for a
 future cutscene/dialogue split; engine/runtime/ui/multiplayer_tab.mm checkbox);
 client/tests/remote_frame_test.c event_hide, client/tests/unit.c test_settings. -->
 
