@@ -268,6 +268,22 @@ run/pose_probe_test: $(B)/pose_probe_test FORCE
 run/prop_capacity_test: $(B)/prop_capacity_test FORCE
 	for m in 1 2 3; do ./$(B)/prop_capacity_test $$m || exit 1; done
 
+# Origin state is latched per process: one process per scenario.
+ORIGIN_REASONS := arm_overlap source_overlap known hard known_hard hard_known race poison
+GPU_RETIRE_PASS := normal hard_wait closed_submit
+# A failed or short GPU acknowledgement must abort (fail closed), not trip an assert.
+GPU_RETIRE_ABORT := failure short
+run/origin_reason_test: $(B)/origin_reason_test FORCE
+	for m in $(ORIGIN_REASONS); do ./$(B)/origin_reason_test $$m || exit 1; done
+
+run/gpu_retirement_test: $(B)/gpu_retirement_test FORCE
+	for m in $(GPU_RETIRE_PASS); do ./$(B)/gpu_retirement_test $$m || exit 1; done
+	@for m in $(GPU_RETIRE_ABORT); do \
+	  log=$$(ulimit -c 0; ./$(B)/gpu_retirement_test $$m 2>&1); rc=$$?; \
+	  if [ $$rc -ne 134 ] || printf '%s' "$$log" | grep -q 'Assertion'; then \
+	    echo "gpu_retirement_test $$m: expected abort, got rc=$$rc"; printf '%s\n' "$$log" | tail -n 5; exit 1; fi; \
+	  echo "gpu_retirement_test $$m: aborted as required"; done
+
 run/udp_e2e_relay: $(FIXTURES) FORCE
 	SST_UDP_RESULTS=$(B)/udp-network-relay SST_TEST_HOST_COMMAND='["node","tests/relay_fixture.js"]' python3 tests/udp_e2e.py
 
@@ -352,6 +368,10 @@ test: run/backup_safety_test
 test: run/unit
 test: run/overlay_test
 test: run/origin_test
+test: run/origin_lifetime_test
+test: run/origin_reason_test
+test: run/gpu_retirement_test
+test: run/origin_authority_test
 test: run/geometry_only_test
 test: run/phase_admission_test
 test: run/remote_frame_test
@@ -497,6 +517,9 @@ $(B)/origin_recovery_test: tests/origin_recovery_test.c src/sst_origin.c $(HDR) 
 
 $(B)/gpu_retirement_test: tests/gpu_retirement_test.c src/sst_origin.c $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/gpu_retirement_test.c src/sst_origin.c -lpthread
+
+$(B)/origin_authority_test: tests/origin_authority_test.c src/sst_origin.c $(HDR) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/origin_authority_test.c src/sst_origin.c -lpthread
 
 $(B)/prop_roster_test: tests/prop_roster_test.c src/sst_props.c $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/prop_roster_test.c src/sst_props.c -lm
@@ -671,8 +694,9 @@ COV_TESTS := backup_safety_test chest_test chest_rewards_test pickup_state_test 
 	carry_cohort_test carry_transport_test carry_playout_test render_local_test sword_state_test \
 	drawn_context_test hand_offset_test pose_cadence_test motion_queue_test motion_reconcile_test \
 	protocol_compat_test net_regress_test enemy_motion_merge_test net_queue_alloc_test presence_frame_test \
-	debug_test teleport_test destinations_test teammate_test dev_tools_test fuzz_net_test fuzz_host_test fuzz_state_test fuzz_file_test
-COV_BINS := $(addprefix $(COV)/,$(COV_TESTS) prop_capacity_test)
+	debug_test teleport_test destinations_test teammate_test dev_tools_test fuzz_net_test fuzz_host_test fuzz_state_test fuzz_file_test \
+	origin_test origin_lifetime_test origin_authority_test
+COV_BINS := $(addprefix $(COV)/,$(COV_TESTS) prop_capacity_test origin_reason_test gpu_retirement_test)
 # The build maps $(HOME) to ~ in recorded paths; map it back so sources match and open.
 COV_COMMA := ,
 COV_ARGS = -instr-profile=$(COV)/merged.profdata $(if $(HOME),-path-equivalence=~$(COV_COMMA)$(HOME)) $(firstword $(COV_BINS)) $(addprefix -object=,$(wordlist 2,999,$(COV_BINS))) src/*.c
@@ -686,6 +710,8 @@ coverage:
 	for t in $(COV_TESTS); do echo "coverage run: $$t"; \
 	  LLVM_PROFILE_FILE=$$P ./$(COV)/$$t >$(COV)/prof/$$t.log 2>&1 || { tail -n 20 $(COV)/prof/$$t.log; exit 1; }; done; \
 	for m in 1 2 3; do LLVM_PROFILE_FILE=$$P ./$(COV)/prop_capacity_test $$m >$(COV)/prof/prop_capacity_test.log 2>&1; done
+	for m in $(ORIGIN_REASONS); do LLVM_PROFILE_FILE=$$P ./$(COV)/origin_reason_test $$m >$(COV)/prof/origin_reason_test.log 2>&1; done
+	for m in $(GPU_RETIRE_PASS); do LLVM_PROFILE_FILE=$$P ./$(COV)/gpu_retirement_test $$m >$(COV)/prof/gpu_retirement_test.log 2>&1; done
 	$(COV_PROFDATA) merge -sparse -o $(COV)/merged.profdata $(COV)/prof/*.profraw
 	$(COV_LLVM_COV) report $(COV_ARGS) >$(COV)/report.txt
 	$(COV_LLVM_COV) report -show-functions $(COV_ARGS) >$(COV)/functions.txt

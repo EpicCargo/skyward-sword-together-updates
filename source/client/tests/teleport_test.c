@@ -206,9 +206,46 @@ static void locked_area_or_layer_after_load(void) {
     assert(lstep(&s,&p,busy,9000).reason==SST_TELEPORT_REASON_WAIT_LOCAL);
     assert(lstep(&s,&p,here_local(other,31),9001).action==SST_TELEPORT_WAIT);
 }
+static void boundaries_and_refusals(void) {
+    SstPlayer p=player();SstTeleport s={0};SstScene other=area("F000",0,0,0);
+    // Nonce wraps to 1, never 0 (0 would match a zeroed decision).
+    s.nonce=UINT32_MAX;assert(sst_teleport_begin(&s,&p,5,1000) && s.nonce==1);
+    // Peer slot that is inactive or has no ID is refused with a reason.
+    p.active=false;assert(!sst_teleport_begin(&s,&p,5,0) && !s.active);
+    assert(s.reason==SST_TELEPORT_REASON_INVALID && s.last_action==SST_TELEPORT_CANCEL);
+    p=player();p.id=0;assert(!sst_teleport_begin(&s,&p,5,0) && s.reason==SST_TELEPORT_REASON_INVALID);
+    // Stage names: 1..7 of [A-Za-z0-9_]. Eight characters or empty is refused.
+    p=player();strcpy(p.scene.stage,"F_0123r");assert(sst_teleport_begin(&s,&p,5,0));
+    p=player();strcpy(p.scene.stage,"F_01234r");assert(!sst_teleport_begin(&s,&p,5,0));
+    p=player();p.scene.stage[0]=0;assert(!sst_teleport_begin(&s,&p,5,0));
+    // A local scene that is not a valid stage only waits, it never loads.
+    p=player();SstScene junk=area("bad name",0,0,0);assert(sst_teleport_begin(&s,&p,5,1000));
+    assert(step(&s,&p,junk,true,30,1001).reason==SST_TELEPORT_REASON_WAIT_LOCAL);
+    assert(sst_teleport_step(&s,&p,5,NULL,true,30,1002).reason==SST_TELEPORT_REASON_WAIT_LOCAL);
+    // Clock stepping back between two steps (but not before begin) cancels.
+    assert(sst_teleport_begin(&s,&p,5,1000));assert(step(&s,&p,other,false,30,1100).action==SST_TELEPORT_WAIT);
+    assert(step(&s,&p,other,false,30,1050).reason==SST_TELEPORT_REASON_TIMEOUT && !s.active);
+    // After the load is accepted the 45 s load budget applies, not the 15 s wait budget.
+    assert(sst_teleport_begin(&s,&p,5,1000));assert(step(&s,&p,other,true,30,1001).action==SST_TELEPORT_LOAD_AREA);
+    assert(sst_teleport_load_accepted(&s,s.nonce,30) && s.load_started_ms==1001);
+    assert(step(&s,&p,other,true,30,1001+SST_TELEPORT_WAIT_TIMEOUT_MS+1).reason==SST_TELEPORT_REASON_WAIT_LOAD);
+    assert(step(&s,&p,other,true,30,1001+SST_TELEPORT_LOAD_TIMEOUT_MS).reason==SST_TELEPORT_REASON_WAIT_LOAD);
+    assert(step(&s,&p,other,true,30,1002+SST_TELEPORT_LOAD_TIMEOUT_MS).reason==SST_TELEPORT_REASON_TIMEOUT);
+    // Arrived, then the local player leaves the target area before placement: cancel.
+    assert(sst_teleport_begin(&s,&p,5,1000));assert(step(&s,&p,other,true,30,1001).action==SST_TELEPORT_LOAD_AREA);
+    assert(sst_teleport_load_accepted(&s,s.nonce,30));
+    assert(step(&s,&p,p.scene,true,31,1100).reason==SST_TELEPORT_REASON_WAIT_POSE && s.arrived);
+    assert(step(&s,&p,other,true,31,1101).reason==SST_TELEPORT_REASON_LOCAL_INSTANCE && !s.active);
+    // Completion and load acceptance need a live session in the right phase.
+    assert(!sst_teleport_load_accepted(NULL,1,1) && !sst_teleport_complete(NULL,1));
+    assert(sst_teleport_begin(&s,&p,5,1000));assert(!sst_teleport_complete(&s,s.nonce)); // not PLACE yet
+    sst_teleport_cancel(&s,SST_TELEPORT_REASON_NONE);assert(!s.active && s.reason==SST_TELEPORT_REASON_CANCELLED);
+    sst_teleport_cancel(NULL,SST_TELEPORT_REASON_LEFT);
+    assert(!strcmp(sst_teleport_reason_text((SstTeleportReason)999),"Teleport unavailable"));
+}
 int main(void) {
     same_area_without_recovery();crossing_load_ack_and_fresh_arrival();source_identity_and_timeouts();
-    invalid_and_busy_pose_guards();local_reloads_wrong_layer_and_reset();
+    invalid_and_busy_pose_guards();local_reloads_wrong_layer_and_reset();boundaries_and_refusals();
     boss_arena_is_per_player();teammate_cutscene_flight_or_menu();teammate_loading_or_moved();
     local_dead_carry_boss_busy();locked_area_or_layer_after_load();
     puts("peer teleport policy PASS: exact fresh pose, acknowledged load, new actor/arrival sample, cancellation guards; no state/progress requests");
