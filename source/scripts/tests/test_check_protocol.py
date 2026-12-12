@@ -57,6 +57,12 @@ DRIFTS = [
     ('server/relay.js', "'no protocol sent'", "'no version sent'", 'error.proto.missing',
      ('server/relay.js', 'client/src/sst_host.c', 'docs/protocol.md')),
     ('server/relay.js', " [T.PING]: 'Invalid ping',", '', 'error.fatal_types', ('server/relay.js', 'client/src/sst_host.c')),
+    ('docs/protocol.md', '`Invalid enemy movement` and `Invalid pickup request`',
+     '`Invalid enemy movement`, `Invalid pickup request` and `Invalid prop event`', 'error.reason.relay.invalid_prop_event',
+     ('docs/protocol.md', 'server/relay.js')),
+    ('client/src/sst_host.c', '|| b[n - 1] > 1)', '|| b[n - 1] > 2)', 'enemy.mode_max', ('client/src/sst_host.c', 'server/relay.js')),
+    # PLAYER_JOIN must re-send raw team bytes like the host, not a re-encoded string.
+    ('server/relay.js', 'strBuf(o.teamBytes, 63)', 'strBuf(o.team, 63)', 'join.raw_strings', ('server/relay.js',)),
     ('client/src/sst_net.c', 's.reject = !strncmp(last_error, "Session full", 12)',
      's.reject = !strncmp(last_error, "Session full", 11)', 'error.session_full_prefix', ('client/src/sst_net.c',)),
     # Limits and timings repeated as literals.

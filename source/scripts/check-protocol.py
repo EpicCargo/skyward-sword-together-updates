@@ -849,6 +849,9 @@ def extract_more(s, facts, define, ctx):
 
     # ---- direction of every message in the Messages table, against who sends and parses it
     rows = ctx['rows']
+    # HELLO is parsed before the dispatch switch, by the not-yet-joined gate.
+    host.search(r'if \(!p->id\) \{\s*if \(type == HELLO\)\s*hello\(', 'the host HELLO gate')
+    relay.search(r"if \(!state\.p\) \{\s*if \(type !== T\.HELLO\) throw", 'the relay HELLO gate')
     host_accepts = {ctx['host_names'].get(k, ALIASES.get(k, k)) for k in ctx['host_cases']} | {'HELLO'}
     relay_accepts = set(ctx['relay_cases']) | {'HELLO'}
     client_receives = {('UDP_' + k[8:]) if k.startswith('SST_UDP_') else k[2:] for k in ctx['client_cases']}
@@ -882,7 +885,15 @@ def extract_more(s, facts, define, ctx):
     str_max = c_define('str.max', 'net_h', 'SST_STR', -1)
     one(relay, 'str.max', r'hstr\(\) \{ const n = this\.u8\(\); if \(n >= (\d+)\)', 'the relay string cap', offset=-1)
     one(relay, 'str.max', r'utf8Prefix\(r\.hstr\(\), (\d+)\)', 'the relay name cut')
-    one(relay, 'str.max', r'strBuf\(\w+\.(?:nameBytes|team), (\d+)\)', 'the relay PLAYER_JOIN string caps')
+    one(relay, 'str.max', r'utf8Prefix\(teamRaw, (\d+)\)', 'the relay team cut')
+    one(relay, 'str.max', r'strBuf\(\w+\.(?:nameBytes|teamBytes), (\d+)\)', 'the relay PLAYER_JOIN string caps')
+    # PLAYER_JOIN re-sends the joiner's raw name and team bytes on both backends (never a re-encoded string).
+    joins = re.findall(r'frame\(T\.PLAYER_JOIN, u16\(\w+\.id\), strBuf\(\w+\.(\w+), \d+\), strBuf\(\w+\.(\w+), \d+\)\)', relay.text)
+    if not joins:
+        raise ExtractError(f'cannot find the PLAYER_JOIN sends in {relay.rel}')
+    for fields in joins:
+        add('join.raw_strings', ','.join(fields), relay.where(relay.text.index('frame(T.PLAYER_JOIN')))
+    add('join.raw_strings', 'nameBytes,teamBytes', 'required: sst_host.c str() re-sends the raw bytes')
     one(doc, 'str.max', r'rooms and teams are at most (\d+) bytes', 'the name limit')
     one(relay, 'str.wire_max', r'function strBuf\(s, max = (\d+)\)', 'the relay strBuf default')
     one(doc, 'str.wire_max', r'UTF-8 bytes \(max (\d+)\)', 'the string limit')
@@ -944,6 +955,29 @@ def extract_more(s, facts, define, ctx):
         add(fact, m.group(1), relay.where(m.start()))
     m = doc.search(r'refused with `(Unsupported chest reward)`', 'the unsupported chest reason')
     add('error.unsupported_chest', m.group(1), doc.where(m.start()))
+    m = doc.search(r'gets ERROR `(Invalid packet size)`', 'the frame size reason')
+    add('error.frame_size', m.group(1), doc.where(m.start()))
+    one(doc, 'host.frame_max', r'accepts client frames of at most (\d+) bytes\s+\(type \+ body\)', 'the host frame limit')
+    one(doc, 'frame.max', r'The relay does the\s+same outside 1 \.\. (\d+)\.', 'the relay frame limit')
+    # Every other fatal reason, as a set: which backend sends it, against the Rules list.
+    host_reasons = {m.group(1) for m in re.finditer(r'\bfail\(p,\s*"([^"]+)"\)', host.text)}
+    for m in re.finditer(r'\bfail\(p,\s*(SST_\w+)\)', host.text):
+        d = s['host_h'].search(r'#define ' + m.group(1) + r' "([^"]+)"', m.group(1))
+        host_reasons.add(d.group(1))
+    relay_reasons = ({m.group(1) for m in re.finditer(r"\bnew Fatal\('([^']+)'\)", relay.text)} |
+                     set(ctx['relay_errors'].values()))
+    m = doc.search(r'Other fatal ERROR reasons \(one ERROR, then close\)\. Host and relay: (.*?)\.\s+'
+                   r'Built-in host only: (.*?)\.\n', 'the fatal reason list', re.S)
+    both = set(re.findall(r'`([^`]+)`', m.group(1)))
+    host_only = set(re.findall(r'`([^`]+)`', m.group(2)))
+    where = doc.where(m.start())
+    for reason in sorted((host_reasons | relay_reasons | both | host_only) - {r for r in host_reasons if
+                                                                              r.startswith('Session full')}):
+        key = re.sub(r'\W+', '_', reason.lower()).strip('_')
+        add(f'error.reason.host.{key}', yes(reason in host_reasons), f'{host.rel}:fail()')
+        add(f'error.reason.host.{key}', yes(reason in both | host_only), where)
+        add(f'error.reason.relay.{key}', yes(reason in relay_reasons), f'{relay.rel}:Fatal')
+        add(f'error.reason.relay.{key}', yes(reason in both), where)
     # Fatal types: the relay closes on exactly the host's malformed core frames, minus the
     # documented 0x32/0x34 exception.
     m = doc.search(r'the relay ignores a malformed ((?:0x[0-9a-f]{2}/?)+) instead of closing', 'the relay exception')
@@ -1033,6 +1067,14 @@ def extract_more(s, facts, define, ctx):
     one(relay, 'resync.gap_ms', r'nowMs\(\) - \(p\.lastRequest \|\| 0\) >= (\d+)\)', 'the relay RESYNC throttle')
     one(doc, 'resync.gap_ms', r'RESYNC requests are throttled to (one) per\s+second per sender', 'the RESYNC throttle',
         scale=1000)
+
+    # Value rules both dispatchers enforce before forwarding (a violation is fatal on both).
+    for fact, host_re, relay_re in (
+            ('flag.kinds', r'if \(n != 4 \|\| b\[0\] >= (\d+)\)', r'body\.length !== 4 \|\| body\[0\] >= (\d+)\)'),
+            ('enemy.mode_max', r'\|\| b\[n - 1\] > (\d+)\)', r'\|\| body\[body\.length - 1\] > (\d+)\)')):
+        one(host, fact, host_re, fact)
+        one(relay, fact, relay_re, fact)
+    one(doc, 'enemy.mode_max', r'u8 mode\s+\(0 = damage event, (\d) = health snapshot', 'the ENEMY modes')
 
     # ---- enemy movement ownership
     c_define('motion.incumbent_ms', 'motion_h', 'SST_MOTION_INCUMBENT_MS')

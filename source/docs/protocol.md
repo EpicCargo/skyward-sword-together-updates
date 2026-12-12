@@ -16,10 +16,14 @@ u8  type
 ... body
 ```
 
+That range is the client's and the relay's. The built-in host accepts client frames of at most 512 bytes
+(type + body); an empty or larger frame gets ERROR `Invalid packet size`, then close. The relay does the
+same outside 1 .. 65536.
+
 Strings are `u8 length` + UTF-8 bytes (max 255). All integers and floats are little endian.
 Player names, rooms and teams are at most 63 bytes. Every place that cuts one (settings, client
 receive, host and relay re-send) cuts on a UTF-8 code-point boundary and drops a trailing incomplete
-sequence, so a name never ends mid-character. The relay forwards a joiner's raw name bytes, like the host.
+sequence, so a name never ends mid-character. The relay forwards a joiner's raw name and team bytes, like the host (invalid UTF-8 is not re-encoded).
 
 When the relay forwards a frame from a client it inserts the sender's `u16 player_id` directly after
 `type`. Frames a client sends never carry its own id.
@@ -48,7 +52,7 @@ When the relay forwards a frame from a client it inserts the sender's `u16 playe
 | 0x24 | WORLD_DONE | s→c | `u32 request_token` (no sender ID) | host-only completion marker after the requested cache |
 | 0x30 | ENEMY | c→s→c | see below | team, same stage/room/layer; live only, not cached |
 | 0x31 | MOTION | c→s→c | see below | elected area owner → same-area teammates; live/droppable, not cached |
-| 0x32 | PROP | c→s→c | optional legacy small vase (profile 0x1f0) from props58 clients; current clients send it as 0x34 and still accept 0x32, see "Ordinary carried vases" | host-arbitrated → same-area teammates; live, not cached |
+| 0x32 | PROP | c→s→c | optional legacy small vase (profile 0x1f0); current clients send it as 0x34, while the host, the relay and clients still parse 0x32, see "Ordinary carried vases" | host-arbitrated → same-area teammates; live, not cached |
 | 0x33 | PICKUP | c→s / s→c | optional, see "Collected pickups" (request; commit, snapshot or refusal back) | host receipts: commits to the team, snapshots to an arriving player, refusal to the requester; cached per area |
 | 0x34 | PROPS_ALL | c→s→c | optional, the 0x32 body for any reviewed object (pots, big pots, normal barrels), see "Ordinary carried vases" | as 0x32 |
 | 0x35 | ENEMY_ANIM | c→s→c | optional, see below | elected area owner → same-area teammates; live/droppable TCP, not cached; ignored by older peers |
@@ -432,6 +436,12 @@ samples is pending live verification.
   document repeats (UDP pacing, owner election, props, pickups) across the client, the built-in host,
   the relay and this document. It also checks the room transport limits, close codes and error codes
   of `server/rooms/worker.mjs`, `launcher/sst_online_transport.py` and `server/rooms/README.md`.
+- Other fatal ERROR reasons (one ERROR, then close). Host and relay: `Expected join request`,
+  `Invalid join request`, `Invalid packet size`, `Invalid ping`, `Invalid scene`, `Invalid pose`,
+  `Invalid shared flag`, `Invalid world request`, `Invalid chest reward`, `Unsupported chest reward`,
+  `Invalid resync request`, `Invalid enemy event`, `Invalid enemy movement` and `Invalid pickup request`.
+  Built-in host only: `Room does not match the host`, `Team must match the host`, `Invalid prop event`
+  (a malformed 0x32/0x34), `Removed by the host` and `Session locked by the host` (host controls).
 - A reconnect with the same `session` replaces the old connection and keeps the player id.
 - `Session full (4 players)` is transient: a restarted game can arrive before the host reaps its
   previous socket. Clients with auto-reconnect keep retrying with backoff; other ERRORs are final.
