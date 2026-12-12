@@ -1,0 +1,147 @@
+From fdace8e856c67b19d091d1c7e542adf751862724 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Fri, 11 Dec 2026 20:57:57 -0500
+Subject: [PATCH] World bridge audit fixes: clear the previous team's progress
+ cache on a new session; identity-check enemy actors before writes; defeat
+ table bounds and copy-on-write only; title screen drops recovery requests;
+ reboot resets vis73 thread state
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/hle/sst_dev.c   |  4 ++++
+ runtime/hle/sst_world.c | 51 ++++++++++++++++++++++++++++++++++-------
+ 2 files changed, 47 insertions(+), 8 deletions(-)
+
+diff --git a/runtime/hle/sst_dev.c b/runtime/hle/sst_dev.c
+index e1c0ed2..ad415d2 100644
+--- a/runtime/hle/sst_dev.c
++++ b/runtime/hle/sst_dev.c
+@@ -723,6 +723,10 @@ void sst_dev_dispatch_init(void) {
+ }
+ RT_ON_RESET(sst_dev_reset_runtime) {
+     pthread_mutex_lock(&source74_mu);memset(source74_members,0,sizeof source74_members);pthread_mutex_unlock(&source74_mu);sst_origin_reset();
++    // The rebooted guest runs on a new thread/Cpu/stack: the old registration context would flag
++    // every later entry as "multiple threads" and keep the queue off for the rest of the process.
++    pthread_mutex_lock(&vis73_thread_mu);vis73_have_thread=vis73_multiple_threads=false;
++    vis73_normal_cpu=NULL;vis73_normal_stack=vis73_normal_link=0;pthread_mutex_unlock(&vis73_thread_mu);
+ 
+     sst_dev_reset();sst_teleport_reset(&teleport);pending=(SstDevRequest){0};scratch=tracked_actor=0;tracked_instance=0;
+     pending_since=0;memset(&tracked_scene,0,sizeof tracked_scene);destination_loading=false;was_flying=false;last_flight_ms=0;memset(&input,0,sizeof input);
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index 6358797..b33c0d0 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -117,6 +117,7 @@ static bool recovery_snapshot_wait, recovery_snapshot_reported;
+ static bool recovery_loader_wait;
+ static SstRecovery recovery_load_action;
+ static uint32_t recovery_load_player;
++static char session_key[400]; // sst_net_session_key of the last handshake this bridge announced to
+ static pthread_mutex_t tick_mu = PTHREAD_MUTEX_INITIALIZER;
+ static _Thread_local bool in_tick;
+ 
+@@ -1682,7 +1683,8 @@ static void chest_rewards(Cpu *c, uint64_t fm, bool apply, bool announce) {
+             for (unsigned i = 0; i < chest_count; i++) {
+                 uint64_t a = chest_actors[i];
+                 unsigned profile = r16(a + 0x10);
+-                if (actor_chest_index(a, table, scene_table) == index &&
++                // chest_actors[] predates this tick's grant calls: still a live, undeleted actor.
++                if (r8(a + 0x12) == 1 && !r8(a + 0x13) && actor_chest_index(a, table, scene_table) == index &&
+                     ((profile == 0x1e8 && !r8(a + 0x1994)) || profile == 0x1eb || profile == 0x281))
+                     call(c, DELETE_REQUEST, a, 0, 0);
+             }
+@@ -1702,6 +1704,15 @@ static void chest_rewards(Cpu *c, uint64_t fm, bool apply, bool announce) {
+     }
+     if (announce) sst_chest_announce(&chests, send_chest, NULL);
+ }
++// actors[] is sampled by find_actors() before chest_rewards()/song_progress()/logical_flags() run
++// native setters, heals and pouch inserts in the same tick (see movement()). Re-prove the exact
++// discovered actor at its address before reading or writing through the snapshot.
++static bool enemy_actor_same(const Actor *a, uint8_t room) {
++    return ptr(a->address, 0x430) && r16(a->address + 0x10) == a->profile &&
++        r8(a->address + 0x12) == 1 && r32(a->address + 8) == a->instance &&
++        (r8(a->address + 0x17c) == room || r8(a->address + 0x17c) == 0xff) &&
++        sst_world_enemy_key(a->profile, r16(a->address + 0x136), r32(a->address + 0xc)) == a->key;
++}
+ static void send_enemy(const SstEnemyEvent *e, void *u) {
+     (void)u; sst_net_send_enemy(e);
+     if (ENV("SST_TRACE")) LOG("[sst-enemy] sent key=%llx sequence=%u hp=%u damage=%u snapshot=%u\n",
+@@ -1713,18 +1724,20 @@ static void remote_enemy(const SstEnemyEvent *e, void *u) {
+     Cpu *c = u; SstEnemyTrack *t = sst_enemies_exchange(&enemies, e, send_enemy, NULL); if (!t) return;
+     for (unsigned i = 0; i < actor_count; i++) {
+         Actor *a = &actors[i];
+-        if (a->key != t->key || a->instance != t->instance || r8(a->address + 0x13)) continue;
++        if (a->key != t->key || a->instance != t->instance ||
++            !enemy_actor_same(a, enemies.scene.room) || r8(a->address + 0x13)) continue;
+         w16(a->address + 0x42e, t->health);
+         if (!t->health) {
+             // dAcBase::deleteWithFlagNoItemDrop semantics: no duplicate drops; record the placed
+             // enemy defeat through its copy-on-write FlagSpace, then invoke native deleteRequest.
+             w32(a->address + 0x12c, r32(a->address + 0x12c) | 0xff000000);
+             uint64_t m = r64(ENEMY_MGR); unsigned id = r16(a->address + 0x136);
+-            if (ptr(m, 0x28)) {
+-                uint64_t vt = r64(m + 0x10), fn = ptr(vt, 8) ? r64(vt) : 0;
+-                if (code(fn)) call(c, fn, m + 0x10, 0, 0);
+-                uint64_t raw = r64(m + 0x18);
+-                if (ptr(raw, 8192)) {
++            // Same 4096-word defeat table the read path (sst_enemies_defeat_flags) requires, and
++            // only through its native copy-on-write: never write a shared or differently sized table.
++            if (ptr(m, 0x28) && r16(m + 0x20) == 4096) {
++                uint64_t vt = r64(m + 0x10), fn = ptr(vt, 8) ? r64(vt) : 0, raw = 0;
++                if (code(fn)) { call(c, fn, m + 0x10, 0, 0); raw = r64(m + 0x18); }
++                if (raw && ptr(raw, 8192)) {
+                     w16(raw + (id / 16) * 2, r16(raw + (id / 16) * 2) | (1u << (id % 16)));
+                     *(uint8_t *)(uintptr_t)(m + 8) = 1;
+                 }
+@@ -2603,6 +2616,10 @@ static void file_epoch_reset(void) {
+     deferred_pouch_flags = 0;
+     backed_up = false; backup_retry_at = 0; scene_primed = false; sst_scene_catchup_reset(&scene_catchup);
+     loaded_player = 0; memset(&loaded_scene, 0, sizeof loaded_scene);
++    // A catch-up/reload requested for the previous file must not move the next file's Link.
++    uint16_t peer; (void)sst_world_take_request(&peer);
++    recovery = SST_RECOVER_NONE; recovery_loader_wait = false;
++    recovery_load_action = SST_RECOVER_NONE; recovery_load_player = 0;
+ }
+ static bool file_epoch_tick(void) {
+     const SstGameLayout *g = &SST_LAYOUT_SSHD_100;
+@@ -2764,6 +2781,20 @@ void sst_world_game_tick(Cpu *c) {
+     previous_progress = progress; previous_enemy = enemy;
+     uint32_t gen = sst_net_generation(); bool announce = gen != generation;
+     if (announce) {
++        // A handshake with a different host/room/team must not inherit the previous team's
++        // received progress: sst_world_announce/sst_chest_announce below would replay it to the new
++        // team and its pending grants would still be applied here. Same-session reconnects keep the
++        // cache (the host replays its own on WORLD_REQUEST). Local save bits are re-learned exactly
++        // as on a fresh process; scene receipts, pickup metadata and conflicts stay.
++        char key[sizeof session_key]; sst_net_session_key(key, sizeof key);
++        if (session_key[0] && strcmp(key, session_key)) {
++            memset(world.known, 0, sizeof world.known); memset(world.pending, 0, sizeof world.pending);
++            memset(chests.item, 0, sizeof chests.item); memset(chests.claimed, 0, sizeof chests.claimed);
++            sst_scene_catchup_reset(&scene_catchup);
++            backed_up = false; backup_retry_at = 0; // the new team's first write takes its own backup
++            LOG("[sst-world] new co-op session: previous team progress cache cleared, backup re-armed\n");
++        }
++        snprintf(session_key, sizeof session_key, "%s", key);
+         memset(&enemy_inbox, 0, sizeof enemy_inbox);
+         generation = gen;
+         memset(enemies.sender, 0, sizeof enemies.sender);
+@@ -2794,7 +2825,10 @@ void sst_world_game_tick(Cpu *c) {
+     if (enemy && !boss && !trial && !event && !paused) {
+         sst_enemies_begin(&enemies, &l.scene, load);
+         for (unsigned i = 0; i < actor_count; i++) {
+-            Actor *a = &actors[i]; int16_t hp = (int16_t)r16(a->address + 0x42e);
++            Actor *a = &actors[i];
++            // Identity only: a native kill that set delete-request (+0x13) this frame is still published.
++            if (!enemy_actor_same(a, l.scene.room)) continue;
++            int16_t hp = (int16_t)r16(a->address + 0x42e);
+             if (debug_enemy_zero && (uint16_t)a->key==debug_enemy_zero_id) hp=0;
+             if (debug_enemy_hold && (uint16_t)a->key==debug_enemy_hold_id) hp=debug_enemy_hold_hp;
+             sst_enemies_observe_live(&enemies, a->key, a->instance, a->profile, hp < 0 ? 0 : hp, send_enemy, NULL);
+@@ -2865,4 +2899,5 @@ RT_ON_RESET(sst_world_bridge_reset) {
+     recovery_token = recovery_generation = 0; recovery_snapshot_wait = recovery_snapshot_reported = false;
+     recovery_load_action = SST_RECOVER_NONE; recovery_load_player = 0;
+     have_reward_status = false; memset(&last_rewards, 0, sizeof last_rewards);
++    session_key[0] = 0;
+ }
+-- 
+2.43.0
+

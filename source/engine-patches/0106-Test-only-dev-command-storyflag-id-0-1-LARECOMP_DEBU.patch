@@ -1,0 +1,70 @@
+From f83339093f416cc51308172060dce652fdb53561 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Fri, 11 Dec 2026 20:57:57 -0500
+Subject: [PATCH] Test-only dev command 'storyflag <id> <0|1>'
+ (LARECOMP_DEBUG_DATA) for world-sync live checks; logs the read-back
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/hle/sst_dev.c   |  5 +++++
+ runtime/hle/sst_world.c | 21 +++++++++++++++++++++
+ 2 files changed, 26 insertions(+)
+
+diff --git a/runtime/hle/sst_dev.c b/runtime/hle/sst_dev.c
+index ad415d2..af4abce 100644
+--- a/runtime/hle/sst_dev.c
++++ b/runtime/hle/sst_dev.c
+@@ -180,6 +180,11 @@ static void test_input(void) {
+     }
+     else if(n>=1 && !strcmp(command,"kill"))test_health=0;  // test-only: death transitions (COOP-REMAINING 2/5)
+     else if(n>=2 && !strcmp(command,"hp") && number<=80)test_health=(int)number;
++    else if(!strcmp(command,"storyflag")) {  // test-only: host story state for world-sync live checks (docs/world-sync.md)
++        unsigned id=0,value=2;extern void sst_world_debug_storyflag(unsigned id,unsigned value);
++        if(sscanf(line,"storyflag %u %u",&id,&value)==2 && id<1202 && value<=1)sst_world_debug_storyflag(id,value);
++        else LOG("[sst-dev] storyflag refused: usage 'storyflag <id 0-1201> <0|1>'\n");
++    }
+     else if(n>=1 && !strcmp(command,"rejoin") && !sst_host_port()){LOG("[sst-dev] rejoin: dropping and reconnecting the co-op link\n");sst_connect();}  // test-only, joiners only
+ }
+ static void dev_update(Cpu *c) {
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index b33c0d0..15aa4d3 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -97,6 +97,10 @@ static bool debug_shield_fault;
+ static uint32_t deferred_pouch_flags;
+ static bool debug_ammo_fault;
+ static bool debug_sword_fault;
++static int debug_story_request = -1; // test-only: id<<1|value from 'storyflag <id> <0|1>' (sst_dev.c, same thread)
++void sst_world_debug_storyflag(unsigned id, unsigned value) {
++    if (ENV("LARECOMP_DEBUG_DATA") && id < 1202 && value <= 1) debug_story_request = (int)(id << 1 | value);
++}
+ static bool debug_enemy_delay;
+ static uint16_t debug_enemy_id;
+ static bool debug_enemy_zero;
+@@ -2651,6 +2655,23 @@ void sst_world_game_tick(Cpu *c) {
+     recovery_test_input();
+     pickup_debug_test_input(c);
+     bool file_hold = file_epoch_tick();
++    // Test-only story flag request: the native StoryflagManager setter (vt+0x38, as remote application uses)
++    // or the value setter with 0 (vt+0x48, as the shop fault injection uses). Live flags only; the host's
++    // normal sampling then learns and sends a rise like any played one. Unsets are never sent.
++    if (debug_story_request >= 0 && !file_hold) {
++        unsigned id = (unsigned)debug_story_request >> 1, value = (unsigned)debug_story_request & 1;
++        Flags f = flags(STORY_MGR, 1202, 128); uint64_t a = 0, fm = r64(FILE_MGR); uint16_t mask = 0;
++        uint64_t vt = f.mgr ? r64(f.mgr) : 0, fn = ptr(vt, 0x50) ? r64(vt + (value ? 0x38 : 0x48)) : 0;
++        if (f.mgr && !location(&f, id, &a, &mask)) {
++            debug_story_request = -1;
++            LOG("[sst-dev] storyflag refused: id=%u has no boolean definition\n", id);
++        } else if (f.mgr && code(fn) && ptr(fm, 0xcd08) && backup(fm)) {  // else wait for gameplay
++            debug_story_request = -1;
++            unsigned before = (r16(a) & mask) != 0;
++            call(c, fn, f.mgr, id, 0);
++            LOG("[sst-dev] storyflag id=%u %u -> %u (read back %u)\n", id, before, value, (r16(a) & mask) != 0);
++        }
++    }
+     // Fault injection is confined to isolated debug-data runs and the local test mailbox.
+     // Align it before observation: native frame writeback can otherwise erase an external
+     // saved-only injection before the input hook gets a chance to see it.
+-- 
+2.43.0
+
