@@ -67,7 +67,7 @@ def clean_recent(items, now=None):
     for item in items if isinstance(items,list) else []:
         if not isinstance(item,dict):continue
         when=item.get('time')
-        if type(when) not in (int,float) or when<=0:continue
+        if type(when) not in (int,float) or not 0<when<float('inf'):continue  # NaN fails too
         when=int(min(when,now))
         if item.get('kind')=='room' and isinstance(item.get('code'),str) and ROOM_CODE.fullmatch(item['code']):
             entry={'kind':'room','code':item['code'],'label':'Room '+item['code'],'time':when}
@@ -102,8 +102,17 @@ def read_json(path: Path, default):
     if not path.exists(): return default
     try:
         if path.stat().st_size > MAX_JSON: raise UpdateError('Configuration is too large.')
-        return json.loads(path.read_text(encoding='utf-8'))
-    except (ValueError,OSError) as exc: raise UpdateError(f'Could not read {path.name}: {exc}') from exc
+        return json.loads(path.read_text(encoding='utf-8-sig'))  # Notepad may add a BOM
+    except (ValueError,OSError,RecursionError) as exc: raise UpdateError(f'Could not read {path.name}: {type(exc).__name__ if isinstance(exc,RecursionError) else exc}') from exc
+
+def clean_state(data):
+    """launcher-state.json: active/previous are None or a record whose id is a valid release id."""
+    if not isinstance(data,dict):raise UpdateError('launcher-state.json is damaged.')
+    for key in ('active','previous'):
+        value=data.get(key)
+        if value is not None and not (isinstance(value,dict) and isinstance(value.get('id'),str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,95}',value['id'])
+                                      and all(type(value.get(n,0)) is int for n in ('sequence','protocol'))):raise UpdateError('launcher-state.json is damaged.')
+    return data
 
 def safe_name(name: str) -> str:
     if not isinstance(name,str) or not name or '\\' in name or '\0' in name:
@@ -493,21 +502,33 @@ def _sync_dir(path):
 def _backup_time(name):
     s=name[:15];return f'{s[0:4]}-{s[4:6]}-{s[6:8]} {s[9:11]}:{s[11:13]}:{s[13:15]}'
 
+CONFIG_KEYS=('feed','fallback_feed','game_dir','data_dir','room_service','setup_jobs')  # what the page sees; unknown keys in a hand-edited file stay private
+
 class Launcher:
     def __init__(self, root: Path, target_platform=None):
         self.root=root.absolute();self.root.mkdir(parents=True,exist_ok=True)
         self.platform=target_platform or platform_key();self.ca=self.root/'ca-bundle.pem'
         default_data=str(Path.home()/'.local/share/skyward-sword-together') if self.platform.startswith('linux') else str(self.root/'user-data/skyrecomp')
-        saved=read_json(self.root/'launcher-config.json',{})
-        if not isinstance(saved,dict):raise UpdateError('Launcher configuration must be an object.')
-        self.config={'feed':DEFAULT_FEED,'fallback_feed':'updates/sst-updates.json','game_dir':'','data_dir':default_data,**saved}
-        self.config.setdefault('setup_jobs',1)
-        self.state=read_json(self.root/'launcher-state.json',{'active':None,'previous':None})
-        self.status={'busy':False,'message':'Ready to check for updates.','progress':0,'error':None}
+        defaults={'feed':DEFAULT_FEED,'fallback_feed':'updates/sst-updates.json','game_dir':'','data_dir':default_data,'room_service':DEFAULT_ROOM_SERVICE}
+        notes=[]
+        # A damaged settings or state file must not stop the launcher: use defaults and say so.
+        try:saved=read_json(self.root/'launcher-config.json',{})
+        except UpdateError:saved=None
+        if not isinstance(saved,dict):
+            saved={};notes.append('The launcher configuration must be an object; it was damaged, so defaults are shown until you save. A copy is kept as launcher-config.json.damaged.')
+            with contextlib.suppress(OSError):shutil.copyfile(self.root/'launcher-config.json',self.root/'launcher-config.json.damaged')
+        self.config={**defaults,**saved}
+        for key,value in defaults.items():
+            if not isinstance(self.config[key],str) or len(self.config[key])>2048 or '\0' in self.config[key]:self.config[key]=value
+        try:self.config['setup_jobs']=setup_jobs(self.config.get('setup_jobs',1))
+        except UpdateError:self.config['setup_jobs']=1
+        try:self.state=clean_state(read_json(self.root/'launcher-state.json',{'active':None,'previous':None}))
+        except UpdateError:
+            self.state={'active':None,'previous':None};notes.append('The installed-version record is damaged; Update & Play will refuse until it is repaired.')
+        self.status={'busy':False,'message':' '.join(notes) or 'Ready to check for updates.','progress':0,'error':' '.join(notes) or None}
         self.mutex=threading.Lock();self.operation=threading.Lock();self.game=None;self.feed=None
         self.online=None
         self._online_lock=threading.RLock();self._online_epoch=0;self._closing=False
-        self.config.setdefault('room_service',DEFAULT_ROOM_SERVICE)
         self.config['recent']=clean_recent(self.config.get('recent'));self.config['ui_open']=clean_ui_open(self.config.get('ui_open'))
         self._config_lock=threading.RLock();self._check_lock=threading.Lock()
 
@@ -519,7 +540,7 @@ class Launcher:
     def snapshot(self):
         with self.mutex: result=dict(self.status)
         result.update({'app':APP_ID,'launcher_version':LAUNCHER_VERSION,'platform':self.platform,'active':self.state.get('active'),
-                       'previous':self.state.get('previous'),'config':{k:v for k,v in self.config.items() if k not in ('recent','ui_open')},'recent':self.recent_sessions(),'ui_open':dict(self.config.get('ui_open') or {}),'running':bool(self.game and self.game.poll() is None),
+                       'previous':self.state.get('previous'),'config':{k:v for k,v in self.config.items() if k in CONFIG_KEYS},'recent':self.recent_sessions(),'ui_open':dict(self.config.get('ui_open') or {}),'running':bool(self.game and self.game.poll() is None),
                        'latest':self.feed.get('release') if self.feed else None})
         online=self.online
         result['online']=online.snapshot() if online else {'state':'offline','code':'','role':''}
@@ -1042,7 +1063,7 @@ class Launcher:
 
     def guard_candidates(self):
         here=Path(__file__).resolve().parent;found=[]
-        with contextlib.suppress(UpdateError,OSError):
+        with contextlib.suppress(UpdateError,OSError,AttributeError,TypeError):  # damaged manifest: not a candidate
             folder=self.active_dir();manifest=read_json(folder/'installed-manifest.json',{})
             path=folder/'online/package_guard.py';expected=manifest.get('files',{}).get('online/package_guard.py',{}) if isinstance(manifest,dict) else {}
             if path.is_file() and not path.is_symlink() and digest(path)==expected.get('sha256'):found.append(path)
@@ -1055,7 +1076,8 @@ class Launcher:
 
     def build_diagnostics(self, known_secrets=()):
         """Return (zip bytes, member names). Only named logs and records are read, never a folder walk."""
-        state=read_json(self.root/'launcher-state.json',self.state) or {}
+        try:state=read_json(self.root/'launcher-state.json',self.state) or {}
+        except UpdateError:state=self.state  # a damaged record is exactly when a bug report is needed
         if not isinstance(state,dict):state={}
         active=state.get('active') if isinstance(state.get('active'),dict) else None
         tokens=set(known_secrets)
@@ -1361,7 +1383,7 @@ class Launcher:
         try:
             with self.install_lock():
                 if self.online and action in {'update','update-play','rollback','setup'}:raise UpdateError('Leave the online room before updating or changing the SST version.')
-                self.state=read_json(self.root/'launcher-state.json',self.state)
+                self.state=clean_state(read_json(self.root/'launcher-state.json',self.state))
                 if action=='check':self.report(self.check_summary(self.check()),100)
                 elif action in {'update','update-play'}:
                     self.update()
@@ -1406,14 +1428,24 @@ class Server(http.server.ThreadingHTTPServer):
         self.app=app;self.token=secrets.token_urlsafe(32);super().__init__(address,Handler)
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    timeout=30  # a stalled or trickling client cannot hold a handler thread forever
     def log_message(self,*args):pass
+    def handle_one_request(self):
+        # Last line of defence: an unexpected error answers 500 without any traceback text.
+        try:super().handle_one_request()
+        except (OSError,http.client.HTTPException):self.close_connection=True
+        except Exception as exc:
+            self.close_connection=True
+            with contextlib.suppress(Exception):self.server.app.log_event(f'Local API error: {type(exc).__name__}')
+            with contextlib.suppress(Exception):self.send(500,{'error':'The launcher hit an internal error. Save diagnostics and report it.'})
     def send(self,status,data,kind='application/json'):
         raw=data if isinstance(data,bytes) else json.dumps(data).encode();self.send_response(status)
         self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(raw)));self.send_header('Cache-Control','no-store')
         self.send_header('X-Content-Type-Options','nosniff');self.send_header('X-Frame-Options','DENY');self.end_headers();self.wfile.write(raw)
     def authorized(self):
         host=f'127.0.0.1:{self.server.server_port}';origin=self.headers.get('Origin')
-        return self.headers.get('Host')==host and (not origin or origin==f'http://{host}') and hmac.compare_digest(self.headers.get('Authorization',''), 'Bearer '+self.server.token)
+        if any(len(self.headers.get_all(name) or ())>1 for name in ('Host','Origin','Authorization')):return False
+        return self.headers.get('Host')==host and (not origin or origin==f'http://{host}') and hmac.compare_digest(self.headers.get('Authorization','').encode('utf-8','surrogateescape'), ('Bearer '+self.server.token).encode())
     def do_GET(self):
         if self.headers.get('Host')!=f'127.0.0.1:{self.server.server_port}':self.send(403,{'error':'Invalid host'});return
         if self.path=='/':
@@ -1444,14 +1476,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 else:self.send(200,self.server.app.restore_backup(name,confirm=data.get('confirm') is True))
             elif self.path=='/api/action':
                 action=data.get('action')
-                if action not in {'check','update','update-play','play','setup','rollback'}:raise UpdateError('Unknown action.')
+                if not isinstance(action,str) or action not in {'check','update','update-play','play','setup','rollback'}:raise UpdateError('Unknown action.')
                 def work():
                     try:self.server.app.run(action)
                     except Exception:pass
                 threading.Thread(target=work,daemon=True).start();self.send(202,{'ok':True})
             elif self.path=='/api/online':
                 action=data.get('action');code=data.get('code','')
-                if action not in {'host','join','leave'} or not isinstance(code,str):raise UpdateError('Invalid online action.')
+                if not isinstance(action,str) or action not in {'host','join','leave'} or not isinstance(code,str):raise UpdateError('Invalid online action.')
                 def online_work():
                     try:self.server.app.online_action(action,code)
                     except Exception:pass
@@ -1473,8 +1505,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 try:self.send(200,{'ok':True})
                 finally:threading.Thread(target=self.server.shutdown,daemon=True).start()
             else:self.send(404,{'error':'Not found'})
-        except (ValueError,UpdateError,OSError) as exc:
-            with self.server.app.mutex:self.server.app.status.update(error=str(exc),message=str(exc))
+        except (ValueError,UpdateError,OSError,RecursionError) as exc:  # RecursionError: JSON nested too deeply
+            if isinstance(exc,RecursionError):exc=UpdateError('Invalid request.')
+            with self.server.app.mutex:
+                # Echo the error on the idle status line; never overwrite a running action's progress.
+                if not self.server.app.status['busy']:self.server.app.status.update(error=str(exc),message=str(exc))
             self.send(400,{'error':str(exc)})
 
 UI = r'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Skyward Sword Together · Update & Play</title>
@@ -1633,8 +1668,8 @@ def main():
                     os.execv(sys.executable,[sys.executable,'-I',str(app.root/'sst_launcher.py'),'--app-dir',str(app.root)])
         # A launcher self-update is optional: no channel problem may stop offline play.
         except Exception:pass
-    previous=read_json(app.root/'launcher-session.json',{})
     try:
+        previous=read_json(app.root/'launcher-session.json',{})
         old_url=previous.get('url','');old=urllib.parse.urlparse(old_url)
         if old.scheme=='http' and old.hostname=='127.0.0.1' and old.port:
             token=urllib.parse.parse_qs(old.fragment).get('token',[''])[0]
@@ -1647,7 +1682,7 @@ def main():
                 print(old_url,flush=True)
                 if not args.no_browser:webbrowser.open(old_url)
                 return
-    except (OSError,ValueError):pass
+    except (OSError,ValueError,TypeError,AttributeError,UpdateError):pass  # a damaged session record only means no window to reuse
     server=Server(('127.0.0.1',args.port),app);url=f'http://127.0.0.1:{server.server_port}/#token={server.token}'
     atomic_json(app.root/'launcher-session.json',{'url':url,'pid':os.getpid()});print(url,flush=True)
     if not args.no_browser:webbrowser.open(url)
