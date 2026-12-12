@@ -406,6 +406,64 @@ int main(void) {
     assert(sst_world_story_trial("1,2,3,4,6,8,9,10,12,14,16,17,18,19,20,21,22") == 0);
     assert(sst_world_story_trial(NULL) == 0 && sst_world_story_trial("") == 0);
     assert(!sst_world_pending(&w, SST_WORLD_STORY, 340)); // pending bits of a dropped trial ID are inert
+    // Opt-in quest-item hold (SST_QUEST_HOLD): off by default, strict list, and every release flag
+    // reaches the receiver (shared, or the personal 477 crystal-pack transaction).
+    for (unsigned id = 0; id < 1202; id++) assert(!sst_world_quest_release(id, 0));
+    assert(sst_world_quest_hold("all") == 3);
+    for (unsigned id = 0, held = 0; id < 1202; id++) {
+        unsigned first = sst_world_quest_release(id, 0);
+        assert((first != 0) == (id == 324 || id == 476 || id == 677));
+        assert(!sst_world_quest_release(id, SST_QUEST_HOLD_DONE));
+        if (!first) { assert(!sst_world_quest_release(id, 1)); continue; }
+        held++; assert(sst_world_flag_allowed(SST_WORLD_STORY, id) && held <= 3);
+        for (unsigned slot = 0, done; slot < SST_QUEST_HOLD_DONE && (done = sst_world_quest_release(id, slot)); slot++)
+            assert(done != id && !sst_world_quest_release(done, 0) && (sst_world_flag_allowed(SST_WORLD_STORY, done) ||
+                sst_chest_quest_flag(SST_CONTAINER_CHESTS + done) == done));
+    }
+    assert(sst_world_quest_release(324, 0) == 325 && sst_world_quest_release(324, 1) == 661);
+    assert(sst_world_quest_release(476, 0) == 477 && !sst_world_quest_release(476, 1));
+    assert(sst_world_quest_release(677, 0) == 187 && !sst_world_quest_release(677, 1));
+    assert(sst_world_quest_hold("476") == 1 && sst_world_quest_release(476, 0) == 477 && !sst_world_quest_release(324, 0));
+    assert(sst_world_quest_hold("677,324") == 2 && !sst_world_quest_release(476, 0) && sst_world_quest_release(677, 0));
+    for (unsigned i = 0; i < 9; i++) {
+        const char *bad = (const char *[]){"64", "476,", ",476", "476,476", "476;324", "47x", "ALL", "477", "99999999999"}[i];
+        assert(sst_world_quest_hold("all") == 3 && sst_world_quest_hold(bad) == 0);
+        assert(!sst_world_quest_release(476, 0) && !sst_world_quest_release(324, 0) && !sst_world_quest_release(677, 0));
+    }
+    {   // The bridge loop's order (gate before learn and apply), two players. The collector picks
+        // up the cage (476) and leaves before 477: nothing was sent, the teammate stays uncollected.
+        // With the hold off the same step sends 476 at once (today's behaviour).
+        for (unsigned on = 0; on < 2; on++) {
+            SstWorld holder = {0}, mate = {0}; bool own[1202] = {0}, theirs[1202] = {0}; unsigned sent = 0, wrote = 0;
+            assert(sst_world_quest_hold(on ? "476" : NULL) == on);
+            own[476] = true;
+            for (unsigned tick = 0; tick < 4; tick++) {
+                if (tick == 2) own[477] = theirs[477] = true; // hand-over; the pack sets the receiver's 477
+                for (unsigned side = 0; side < 2; side++) for (unsigned id = 0; id < 1202; id++) {
+                    SstWorld *me = side ? &mate : &holder; bool *flag = side ? theirs : own;
+                    if (!sst_world_flag_allowed(SST_WORLD_STORY, id)) continue;
+                    unsigned done = sst_world_quest_release(id, 0), other = sst_world_quest_release(id, 1);
+                    if (done && !flag[done] && !(other && flag[other])) continue;
+                    if (flag[id] && sst_world_learn(me, SST_WORLD_STORY, id)) {
+                        assert(!side && id == 476 && tick == (on ? 2 : 0)); sent++;
+                        assert(sst_world_receive(&mate, SST_WORLD_STORY, id, 1));
+                    }
+                    if (!sst_world_pending(me, SST_WORLD_STORY, id)) continue;
+                    flag[id] = true; sst_world_applied(me, SST_WORLD_STORY, id); wrote++;
+                    assert(side && id == 476 && tick == (on ? 2 : 0));
+                }
+                if (tick == 1) assert(theirs[476] == !on); // the holder could leave here
+            }
+            assert(sent == 1 && wrote == 1 && theirs[476]);
+        }
+        // A receiver with the hold on keeps a 476 from a sender without it pending, not lost.
+        SstWorld late = {0};
+        assert(sst_world_quest_hold("476") == 1 && sst_world_receive(&late, SST_WORLD_STORY, 476, 1));
+        assert(sst_world_pending(&late, SST_WORLD_STORY, 476));
+        // Either windmill completion flag releases the propeller.
+        assert(sst_world_quest_hold("324") == 1 && sst_world_quest_release(324, 0) == 325 && sst_world_quest_release(324, 1) == 661);
+    }
+    assert(sst_world_quest_hold(NULL) == 0 && sst_world_quest_hold("") == 0 && !sst_world_quest_release(476, 0));
     assert(!sst_world_flag_allowed(SST_WORLD_ITEM, 180)); // Stone needs its trial receipt
     assert(!sst_world_receive(&w,SST_WORLD_ITEM,180,1));
     assert(!sst_world_flag_allowed(SST_WORLD_ITEM, 2)); // rupees

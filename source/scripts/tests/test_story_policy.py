@@ -30,6 +30,8 @@ ENCOUNTER = (5, 7, 11, 13, 15, 136, 288, 775)
 FOLLOWS = {293: 292, 368: 292, 688: 296}
 # Held until the live checks in docs/world-sync.md pass.
 HELD = (292, 293, 294, 296, 399, 581)
+# Opt-in SST_QUEST_HOLD (client/src/sst_world.c quest_holds): collected flag -> completion flags.
+QUEST_HOLD = {324: (325, 661), 476: (477,), 677: (187,)}
 
 
 def rows():
@@ -72,6 +74,17 @@ class StoryPolicy(unittest.TestCase):
         for follow, completion in FOLLOWS.items():
             if self.policy.get(completion) != 'shared':
                 self.assertEqual(self.policy.get(follow), 'local', f'{follow} follows {completion}')
+
+    def test_quest_hold_flags_and_releases_reach_every_player(self):
+        source = (ROOT / 'client/src/sst_world.c').read_text()
+        for collected, done in QUEST_HOLD.items():
+            self.assertEqual(self.policy[collected], 'shared', collected)
+            row = '{%d, {%d, %d}}' % (collected, done[0], done[1] if len(done) > 1 else 0)
+            self.assertIn(row, source)
+            for flag in done:
+                # 477 travels as Beedle's personal crystal-pack transaction, which sets it.
+                self.assertIn(self.policy[flag], ('shared', 'reserved-reward'), flag)
+        self.assertEqual(len(re.findall(r'^    \{\d+, \{\d+, \d+\}\},', source, re.M)), len(QUEST_HOLD))
 
     def test_every_local_flag_is_refused_by_the_c_test(self):
         source = (ROOT / 'client/tests/world_test.c').read_text()
