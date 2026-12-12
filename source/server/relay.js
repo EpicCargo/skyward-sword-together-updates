@@ -1524,10 +1524,93 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true, // maxId: tes
 // ---- first-session connectivity self-check (`node server/relay.js --selftest [PORT]`).
 // Binds TCP and UDP on the port the in-game host uses, proves both answer on this PC over loopback,
 // and prints what to forward. It cannot see the router or the public address.
-function lanAddresses() {
+// Address scope for first-session advice. Pure: no lookups, nothing is sent.
+const SCOPE_TEXT = {
+  public: 'public internet address',
+  private: 'home network (LAN) address',
+  shared: 'VPN (such as Tailscale) or carrier-grade NAT range 100.64.0.0/10',
+  'link-local': 'link-local: no address from the router (DHCP failed)',
+  loopback: 'this PC only (loopback)',
+  reserved: 'reserved or special-purpose address',
+  'ipv6-global': 'public IPv6 address',
+  'ipv6-ula': 'private IPv6 (ULA) address',
+  'ipv6-link-local': 'IPv6 link-local address',
+  'ipv6-loopback': 'this PC only (IPv6 loopback)',
+  invalid: 'not an IP address',
+};
+function addressScope(ip) {
+  ip = String(ip || '').trim().replace(/^\[(.*)\]$/, '$1');
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split('.').map(Number);
+    if (a === 127) return 'loopback';
+    if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) return 'private';
+    if (a === 100 && b >= 64 && b <= 127) return 'shared';
+    if (a === 169 && b === 254) return 'link-local';
+    if (a === 0 || a >= 224 || ip.startsWith('192.0.0.') || (a === 198 && (b === 18 || b === 19))) return 'reserved';
+    return 'public';
+  }
+  const v = ip.replace(/%.*$/, '').toLowerCase();
+  if (net.isIPv6(v)) {
+    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(v);
+    if (mapped) return addressScope(mapped[1]);
+    if (v === '::1') return 'ipv6-loopback';
+    if (/^fe[89ab]/.test(v)) return 'ipv6-link-local';
+    if (/^f[cd]/.test(v)) return 'ipv6-ula';
+    if (/^[23]/.test(v)) return 'ipv6-global';
+    return 'reserved';
+  }
+  return 'invalid';
+}
+// What the router's WAN address (from its status page) and the public address (from any
+// "what is my IP" site) say about hosting. Both are typed by the player; nothing is fetched.
+function natVerdict(wan, pub, port = 7623) {
+  wan = String(wan || '').trim(); pub = pub ? String(pub).trim() : '';
+  const w = addressScope(wan), p = pub ? addressScope(pub) : null;
+  const room = 'Use a launcher room code (Host & Play) or a VPN such as Tailscale instead.';
+  if (w === 'invalid') return { verdict: 'invalid', text: `"${wan}" is not an IP address. Copy the WAN or Internet IPv4 address from the router status page.` };
+  if (w.startsWith('ipv6')) return { verdict: 'ipv6', text: `${wan} is IPv6, but the in-game host listens on IPv4 only. Look for the router's IPv4 WAN address. ` +
+    `If the router has none (IPv6-only or DS-Lite), you cannot host directly. ${room}` };
+  // Routers show 0.0.0.0 or a DS-Lite address (192.0.0.0/29) when they have no IPv4 internet address of their own.
+  if (wan === '0.0.0.0' || /^192\.0\.0\.[0-7]$/.test(wan)) return { verdict: 'ipv6', text: `The router's WAN address ${wan} means it ` +
+    `has no IPv4 internet address of its own (IPv6-only or DS-Lite). The in-game host listens on IPv4 only, so you cannot host directly. ${room}` };
+  if (w === 'shared') return { verdict: 'cgnat', text: `The router's WAN address ${wan} is in 100.64.0.0/10, the range ISPs use for carrier-grade NAT. ` +
+    `Port forwarding cannot reach this PC. ${room} Some ISPs give a public IPv4 address on request.` };
+  if (w === 'private') return { verdict: 'double-nat', text: `The router's WAN address ${wan} is private: another router or modem sits in front of it (double NAT). ` +
+    `Forward the ports on both boxes, or put the modem in bridge mode. ${room}` };
+  if (w !== 'public') return { verdict: 'invalid', text: `${wan} (${SCOPE_TEXT[w]}) is not a WAN address. Copy the WAN or Internet IPv4 address from the router status page.` };
+  if (pub && p !== 'public') return { verdict: 'invalid', text: `${pub} (${SCOPE_TEXT[p]}) is not a public IPv4 address. Copy the IPv4 address a "what is my IP" site shows.` };
+  if (pub && pub !== wan) return { verdict: 'cgnat', text: `The router's WAN address ${wan} differs from your public address ${pub}: ` +
+    `your ISP uses carrier-grade NAT, or this PC browses through a VPN (turn it off and compare again). Port forwarding cannot reach this PC. ${room}` };
+  return { verdict: 'public', text: `The router's WAN address ${wan} is public` + (pub ? ' and matches your public address' : '') +
+    `, so port forwarding can work. Guests join ${wan}:${port}.` + (pub ? '' : ' Compare it with a "what is my IP" site to rule out carrier-grade NAT.') };
+}
+const ROUTER_FAIL = { cgnat: 'carrier-grade NAT', 'double-nat': 'double NAT', ipv6: 'a router without IPv4' };
+function lanAddresses(interfaces = require('node:os').networkInterfaces()) {
+  const v4 = [], v6 = [];
+  for (const [name, list] of Object.entries(interfaces))
+    for (const a of list || []) {
+      if (a.internal) continue;
+      const scope = addressScope(a.address);
+      if (a.family === 'IPv4' || a.family === 4) v4.push({ address: a.address, name, scope });
+      else if (scope === 'ipv6-global') v6.push({ address: a.address, name, scope });
+    }
+  return { v4, v6 };
+}
+// Advice lines about this PC's own addresses (selftest; separate for tests).
+function addressAdvice({ v4, v6 }, port) {
   const out = [];
-  for (const [name, list] of Object.entries(require('node:os').networkInterfaces()))
-    for (const a of list || []) if (a.family === 'IPv4' && !a.internal) out.push(`${a.address} (${name})`);
+  out.push(`This PC's IPv4 address${v4.length === 1 ? '' : 'es'}: ` +
+    (v4.length ? v4.map(a => `${a.address} (${a.name}, ${SCOPE_TEXT[a.scope]})`).join(', ') : 'none found'));
+  const lan = v4.filter(a => a.scope === 'private'), pub = v4.filter(a => a.scope === 'public');
+  const vpn = v4.some(a => a.scope === 'shared');
+  if (pub.length) out.push(`NOTE: ${pub[0].address} is a public address on this PC itself: there is no router to forward. ` +
+    `Allow TCP and UDP ${port} in the firewall and give guests ${pub[0].address}:${port}.`);
+  else if (lan.length > 1) out.push('NOTE: several home network addresses. Forward to the one in the same range as your router ' +
+    '(often 192.168.x.x). Others usually belong to Hyper-V, WSL, a virtual machine or a VPN.');
+  else if (!lan.length && !vpn) out.push('NOTE: no home network IPv4 address found. Connect to the router (cable or Wi-Fi) first.');
+  if (vpn) out.push('NOTE: a 100.64-100.127 address is usually a VPN such as Tailscale. ' +
+    'Guests on the same VPN can join that address with no port forwarding.');
+  if (v6.length && !pub.length) out.push('NOTE: this PC also has a public IPv6 address, but the in-game host listens on IPv4 only. Give guests an IPv4 address.');
   return out;
 }
 function bindError(kind, port, e) {
@@ -1537,7 +1620,8 @@ function bindError(kind, port, e) {
   if (e.code === 'EACCES') return `${kind} port ${port} needs other permissions or is reserved by the system; try another port.`;
   return `${kind} port ${port} could not be opened: ${e.message}`;
 }
-async function selftest({ port = 7623, host = '0.0.0.0', out = console.log, timeoutMs = 2000 } = {}) {
+async function selftest({ port = 7623, host = '0.0.0.0', out = console.log, timeoutMs = 2000, wan = null, publicIp = null,
+  interfaces = null } = {}) {
   const results = { tcp: false, udp: false, port };
   const relay = createRelay();
   const target = host === '0.0.0.0' ? '127.0.0.1' : host;
@@ -1597,22 +1681,35 @@ async function selftest({ port = 7623, host = '0.0.0.0', out = console.log, time
     try { probe.close(); } catch { /* never bound */ }
     await new Promise(r => relay.server.close(r));
   }
-  const lan = lanAddresses();
-  out(`This PC's LAN IPv4 address${lan.length === 1 ? '' : 'es'}: ${lan.length ? lan.join(', ') : 'none found'}`);
+  for (const line of addressAdvice(interfaces ? lanAddresses(interfaces) : lanAddresses(), port)) out(line);
   out('To host over the internet, on your router forward to this PC:');
   out(`  TCP ${port} (required: join, progress, rewards, and movement fallback)`);
   out(`  UDP ${port} (optional: smoother movement, for the in-game host and this relay alike)`);
   out('Also allow the game (or node) through the PC firewall for both. Guests join PUBLIC-IP:' + port +
     ' with the same Room and Team. LAN guests use the LAN address above.');
-  out('This check cannot test your router, public IP or ISP (CGNAT). Have a friend run ' +
-    `sst-network-check YOUR-PUBLIC-IP:${port} ROOM TEAM --udp while you host.`);
-  out(results.tcp ? 'RESULT: PASS (TCP ready' + (results.udp ? ', UDP ready)' : '; UDP unavailable, movement would use TCP)')
+  let routerFail = '';
+  if (wan) {
+    const v = natVerdict(wan, publicIp, port);
+    results.nat = v.verdict;
+    routerFail = ROUTER_FAIL[v.verdict] || '';
+    out(`${v.verdict === 'public' ? 'PASS' : routerFail ? 'FAIL' : 'WARN'} ROUTER: ${v.text}`);
+  } else {
+    out('ROUTER: not checked. Open your router status page and note its WAN (Internet) IPv4 address, and the address a ' +
+      '"what is my IP" site shows. Then run again with --wan WAN-IP --public PUBLIC-IP to spot carrier-grade NAT.' +
+      (publicIp ? ' (--public alone is not enough: add --wan.)' : ''));
+  }
+  out('This check cannot test the port forward itself. Have a friend run ' +
+    `sst-network-check YOUR-PUBLIC-IP:${port} ROOM TEAM --udp while you host. Testing your own public IP from this ` +
+    'network often fails even when forwarding works (many routers lack NAT loopback), so it proves nothing.');
+  results.ok = results.tcp && !routerFail;
+  if (results.tcp && routerFail) out(`RESULT: FAIL (this PC is ready, but ${routerFail} blocks direct hosting; use a room code or VPN)`);
+  else out(results.tcp ? 'RESULT: PASS (TCP ready' + (results.udp ? ', UDP ready)' : '; UDP unavailable, movement would use TCP)')
     : 'RESULT: FAIL (TCP is not usable on this port)');
   return results;
 }
 
 module.exports = { createRelay, selftest, PROTO, T, UDP, frame, strBuf, udpPack, udpCrc, COOP_PLAYERS, LIMITS, ipKey,
-  STATE, stateFileName };
+  STATE, stateFileName, addressScope, natVerdict, lanAddresses, addressAdvice };
 
 // `--name value`, `--name=value` or the environment variable; null when neither is given.
 const CLI_LIMITS = [
@@ -1625,7 +1722,7 @@ const CLI_LIMITS = [
   { flag: '--state-interval', env: 'SST_RELAY_STATE_INTERVAL', key: 'stateIntervalMs', scale: 1000, integer: false },
 ];
 function parseArgs(args, env = process.env) {
-  const out = { help: false, selftest: false, positional: [], limits: {}, stateDir: null, error: null };
+  const out = { help: false, selftest: false, positional: [], limits: {}, stateDir: null, wan: null, publicIp: null, error: null };
   const raw = {};
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -1634,10 +1731,15 @@ function parseArgs(args, env = process.env) {
     else if (a.startsWith('-')) {
       const [name, inline] = a.split(/=(.*)/s);
       const spec = CLI_LIMITS.find(c => c.flag === name);
-      if (!spec && name !== '--state-dir') { out.error = `Unknown option "${a}". See --help.`; return out; }
+      const ip = name === '--wan' || name === '--public';
+      if (!spec && !ip && name !== '--state-dir') { out.error = `Unknown option "${a}". See --help.`; return out; }
       const value = inline !== undefined ? inline : args[++i];
       if (value === undefined) { out.error = `${name} needs a value. See --help.`; return out; }
       if (spec) raw[spec.key] = [name, value];
+      else if (ip) {
+        if (addressScope(value) === 'invalid') { out.error = `${name} needs an IP address, not "${value}".`; return out; }
+        out[name === '--wan' ? 'wan' : 'publicIp'] = value;
+      }
       else if (!value) { out.error = '--state-dir needs a directory. See --help.'; return out; }
       else out.stateDir = value;
     } else out.positional.push(a);
@@ -1663,6 +1765,8 @@ if (require.main === module) {
   if (opts.help) {
     console.log('Usage: node server/relay.js [OPTIONS] [PORT]  run the relay on TCP+UDP PORT (default 7623, or $PORT)\n' +
       '       node server/relay.js --selftest [PORT]     check this PC can bind TCP+UDP PORT and print what to forward\n' +
+      '         [--wan IP] [--public IP]                 also judge the router: its WAN IPv4 (status page) and the\n' +
+      '                                                  address a "what is my IP" site shows; spots CGNAT/double NAT\n' +
       '\n' +
       'Options (each also read from an environment variable; 0 turns a limit off):\n' +
       `  --max-connections N   open TCP connections in total, joined or not (default ${LIMITS.maxConnections};\n` +
@@ -1694,7 +1798,7 @@ if (require.main === module) {
   }
   const host = process.env.HOST || '0.0.0.0';
   if (opts.selftest) {
-    selftest({ port, host }).then(r => process.exit(r.tcp ? 0 : 1), e => { console.error(e); process.exit(1); });
+    selftest({ port, host, wan: opts.wan, publicIp: opts.publicIp }).then(r => process.exit(r.ok ? 0 : 1), e => { console.error(e); process.exit(1); });
   } else {
     let relay;
     try {

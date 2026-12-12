@@ -54,10 +54,25 @@ class NetworkCheck(unittest.TestCase):
         self.assertTrue(any(x.startswith('PASS:') for x in r['lines']));self.assertTrue(r['udp'].startswith('UDP PASS'))
         self.assertEqual(self.argv(self.app.network_check('host.example','','')),['host.example:7623','--udp'])
         # A Team without a Room keeps its position: blank Room means public.
-        self.assertEqual(self.argv(self.app.network_check('[::1]:9000','','Blue')),['[::1]:9000','','Blue','--udp'])
+        v6=self.app.network_check('[::1]:9000','','Blue');self.assertEqual(self.argv(v6),['[::1]:9000','','Blue','--udp'])
+        self.assertTrue(v6['ok']);self.assertIn('reaches only a Node relay listening on IPv6',v6['note'])
         recent=self.app.recent_sessions();self.assertEqual([e['address'] for e in recent],['[::1]:9000','host.example:7623','203.0.113.5:7623'])
         stored=json.loads((self.app.root/'launcher-config.json').read_text())['recent']
         self.assertNotIn('Blue',json.dumps(stored));self.assertNotIn('My Room',json.dumps(stored))
+
+    def test_address_note_flags_lan_vpn_cgnat_loopback_and_ipv6(self):
+        note=m.direct_address_note
+        for public in ('203.0.113.5:7623','8.8.8.8:7623','172.32.0.1:7623','100.128.0.1:7623','host.example:7623','sst.example:9000'):
+            self.assertEqual(note(public),'',public)
+        for lan in ('192.168.1.50:7623','10.0.0.2:7623','172.16.4.4:7623','[::ffff:192.168.0.9]:7623'):
+            self.assertIn('home network (LAN) address',note(lan),lan)
+        self.assertIn('carrier-grade NAT',note('100.64.0.1:7623'));self.assertIn('Tailscale',note('100.127.1.1:7623'))
+        self.assertIn('this PC itself',note('127.0.0.1:7623'));self.assertIn('IPv4 only',note('[2001:db8::1]:7623'))
+        self.assertIn('IPv4 only',note('[fe80::1%eth0]:7623'));self.assertIn('169.254',note('169.254.2.2:7623'))
+        # The note reaches the page result whether or not the check passed.
+        self.install(FAIL)
+        self.assertIn('home network',self.app.network_check('192.168.1.50')['note'])
+        self.assertEqual(self.app.network_check('203.0.113.5')['note'],'')
 
     def test_fail_reports_reason_and_hint_without_remembering(self):
         self.install(FAIL)
