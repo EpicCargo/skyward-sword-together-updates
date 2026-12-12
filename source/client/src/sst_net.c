@@ -196,6 +196,8 @@ static void set_error(SstNetFailure kind, const char *fmt, ...) {
     va_list ap; va_start(ap, fmt);
     vsnprintf(last_error, sizeof last_error, fmt, ap);
     va_end(ap);
+    // Reasons and host names can be any UTF-8: a cut at the buffer size keeps whole characters.
+    last_error[sst_utf8_prefix(last_error, sizeof last_error - 1)] = 0;
     failure = kind; failure_serial++;
     netdiag_note_locked();
     pthread_mutex_unlock(&mu);
@@ -760,8 +762,12 @@ static void on_frame_locked(uint8_t type, const uint8_t *body, size_t n) {
         memcpy(last_error,reason,sizeof last_error);
         // Hosts before protocol 46 send a bare "protocol mismatch" that cannot say which side
         // is older; add our own number so players can compare builds.
-        if (strstr(reason,"protocol mismatch") && !strstr(reason,"host ") && !strstr(reason,"relay "))
-            snprintf(last_error,sizeof last_error,"%.90s (this game: protocol %d; host differs). Everyone needs the same SST build.",reason,SST_PROTO);
+        if (strstr(reason,"protocol mismatch") && !strstr(reason,"host ") && !strstr(reason,"relay ")) {
+            // Host text is cut on a character boundary, and so is the whole message.
+            snprintf(last_error,sizeof last_error,"%.*s (this game: protocol %d; host differs). Everyone needs the same SST build.",
+                     (int)sst_utf8_prefix(reason,90),reason,SST_PROTO);
+            last_error[sst_utf8_prefix(last_error,sizeof last_error-1)]=0;
+        }
         failure=SST_FAIL_REJECTED;sst_debug_log(SST_DBG_NET,"host rejected join");
         // A full session clears when a slot frees, including the host reaping a restarted
         // or crashed client's previous socket. Keep auto-reconnect retrying; other rejections
@@ -1336,9 +1342,9 @@ const char *sst_net_failure_hint(SstNetFailure f) {
 SstNetDiag sst_net_diag(void) {
     SstNetDiag d={0};uint64_t now=sst_now_ms();pthread_mutex_lock(&mu);
     d.status=status;d.phase=phase;d.failure=failure;
-    snprintf(d.host,sizeof d.host,"%s",cfg.host);d.port=cfg.port;d.protocol=SST_PROTO;
+    sst_utf8_copy(d.host,sizeof d.host,cfg.host);d.port=cfg.port;d.protocol=SST_PROTO;
     d.my_id=status==SST_ONLINE?my_id:0;d.auto_reconnect=cfg.auto_reconnect;d.use_udp=cfg.use_udp;
-    snprintf(d.last_error,sizeof d.last_error,"%s",last_error);
+    sst_utf8_copy(d.last_error,sizeof d.last_error,last_error);
     d.attempts=attempts;d.consecutive_failures=consecutive_failures;d.handshakes=handshakes;
     d.next_retry_in_ms=phase==SST_PHASE_BACKOFF && retry_at>now?retry_at-now:0;
     d.has_handshake=handshakes>0;d.since_handshake_ms=handshakes && now>=handshake_at?now-handshake_at:0;
@@ -1362,7 +1368,7 @@ const char *sst_net_diag_hint(const SstNetDiag *d) {
 }
 
 SstStatus sst_net_status(char *why, int why_size) {
-    if (why && why_size > 0) { pthread_mutex_lock(&mu); snprintf(why, why_size, "%s", last_error); pthread_mutex_unlock(&mu); }
+    if (why && why_size > 0) { pthread_mutex_lock(&mu); sst_utf8_copy(why, (size_t)why_size, last_error); pthread_mutex_unlock(&mu); }
     return status;
 }
 uint16_t sst_net_my_id(void) {

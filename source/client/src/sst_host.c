@@ -874,7 +874,10 @@ bool sst_host_start(uint16_t port, const char *room, char *why, size_t cap) {
         if(why && cap)snprintf(why,cap,"Invalid SST_HOST_BIND IPv4 address");
         sst_debug_log(SST_DBG_HOST,"invalid explicit host bind address");return false;
     }
-    if (!sst_socket_init()) { if (cap) snprintf(why,cap,"Could not initialize networking: %s",sst_socket_strerror(errno)); return false; }
+    if (!sst_socket_init()) {
+        if (cap) { snprintf(why,cap,"Could not initialize networking: %s",sst_socket_strerror(errno)); why[sst_utf8_prefix(why,cap-1)]=0; }
+        return false;
+    }
     Host *h = calloc(1, sizeof *h);
     if (!h) {
         if (cap)
@@ -910,7 +913,7 @@ bool sst_host_start(uint16_t port, const char *room, char *why, size_t cap) {
     }
     for (int i = 0; i < CONNECTIONS; i++)
         h->peer[i].fd = SST_INVALID_SOCKET;
-    snprintf(h->room, sizeof h->room, "%s", room ? room : "");
+    sst_utf8_copy(h->room, sizeof h->room, room ? room : ""); // same cut as the client's Room
     h->next_id = 1;
     atomic_store(&running, true);
     int err = pthread_create(&worker, NULL, serve, h);
@@ -929,6 +932,7 @@ bool sst_host_start(uint16_t port, const char *room, char *why, size_t cap) {
                  bound_port,bound_port,sst_socket_strerror(udp_code));
     else if (cap)
         why[0] = 0;
+    if (cap) why[sst_utf8_prefix(why, cap - 1)] = 0; // OS text may be localized UTF-8
     return true;
 error:
     code=errno;
@@ -937,6 +941,7 @@ error:
         snprintf(why, cap, "Could not host on port %u: %s%s", port, sst_socket_strerror(code),
                  code==EADDRINUSE ? ". Another program (a second game or the Node relay) already uses that port" :
                  code==EACCES ? ". The port is reserved or needs other permissions; try another port" : "");
+    if (cap) why[sst_utf8_prefix(why, cap - 1)] = 0;
     if (h->listener != SST_INVALID_SOCKET)
         sst_socket_close(h->listener);
     if (h->udp!=SST_INVALID_SOCKET) sst_socket_close(h->udp);
