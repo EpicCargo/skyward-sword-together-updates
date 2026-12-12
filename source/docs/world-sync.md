@@ -80,6 +80,29 @@ process. Switches set while the game was closed are not recovered. Changes made 
 sharing off are not sampled offline, which matches the online behavior. The queue goes to the
 next session joined, even if that is a different room.
 
+## Host and relay restart (CPU check 2026-12-12)
+
+The built-in host keeps its flag and chest cache in memory only. A relay keeps it across a
+restart only with `--state-dir`, and a crash can lose up to one write interval. Progress still
+converges because every client keeps its own copy. On each reconnect it sends the flags it
+queued offline, then WORLD_REQUEST and RESYNC. On the new net generation the bridge announces
+every known flag and proven chest. A teammate's RESYNC makes it announce again. The host
+OR-merges and forwards only new bits, so the union reaches everyone in any join order.
+
+- Guests or the host player who progressed while the host was gone, and guests with diverging
+  progress, end with the same shared bits. A player who missed everything gets them too.
+- `local` and `reserved-reward` story IDs are never learned, so they are never announced.
+  The host and relay drop raw reserved IDs. A raw `local` ID is not filtered by the host, but
+  no receiver admits it.
+- A reward claim announced again after a restart is inert: receivers grant only without their
+  personal receipt. A relay that already holds the claim does not forward it again.
+
+Tests: `client/tests/restart_resync_test.c` drives the real host frame by frame with a model of
+the bridge. `client/tests/relay_restart_resync_test.js` SIGKILLs a relay mid-session, with and
+without `--state-dir`. Not covered: a game restarted during the outage. It loses received
+flags it had not applied yet, and offline scene switches; a teammate who still has them sends
+them again.
+
 ## Late joiner story application (audit 2026-12-11)
 
 A fresh save joining a late-game host receives every shared story ID from
