@@ -1,5 +1,6 @@
 engine/
 build/
+build-coverage/
 .deps/
 __pycache__/
 *.pyc

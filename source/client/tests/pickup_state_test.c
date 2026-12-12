@@ -347,8 +347,81 @@ static void outgoing_claims(void) {
     free(s);
 }
 
+// Error and ordering paths the scenarios above do not reach.
+static void edge_paths(void) {
+    SstScene here=scene(1),away=scene(2);
+    // Claims go out in sequence order, across the 32-bit wrap, whatever their queue slots.
+    SstPickupOutgoing q[3]={{.request=pickup(1,500,3,4),.generation=1,.queued=true},
+        {.request=pickup(1,501,UINT32_MAX-1,4),.generation=1,.queued=true},
+        {.request=pickup(1,502,UINT32_MAX,4),.generation=1,.queued=true}};
+    assert(sst_pickup_outgoing_next(q,3,&here,1,10,NULL)==1);
+    q[1].queued=false;assert(sst_pickup_outgoing_next(q,3,&here,1,10,NULL)==2);
+    q[2].queued=false;assert(sst_pickup_outgoing_next(q,3,&here,1,10,NULL)==0);
+    assert(sst_pickup_outgoing_next(NULL,3,&here,1,10,NULL)==-1 && sst_pickup_outgoing_next(q,3,NULL,1,10,NULL)==-1);
+    // An unreadable current area neither sends nor starts away clocks.
+    SstScene none={0};
+    assert(sst_pickup_outgoing_next(q,3,&none,1,10,NULL)==-1 && !q[0].away_ms && q[0].queued);
+    // Away clock: time 0 still starts it; a clock that steps back restarts it instead of retiring.
+    unsigned gone=0;uint64_t window=(uint64_t)SST_PICKUP_CLAIM_ATTEMPTS*SST_PICKUP_RETRY_MS;
+    assert(sst_pickup_outgoing_next(q,3,&away,1,0,&gone)==-1 && q[0].away_ms==1);
+    assert(sst_pickup_outgoing_next(q,3,&away,1,50000,&gone)==-1 && !q[0].queued && gone==1); // a full window away
+    q[0].queued=true;q[0].attempts=0;q[0].away_ms=0;gone=0;
+    assert(sst_pickup_outgoing_next(q,3,&away,1,50000,&gone)==-1 && q[0].away_ms==50000);
+    assert(sst_pickup_outgoing_next(q,3,&away,1,40000,&gone)==-1 && q[0].away_ms==40000 && q[0].queued);
+    assert(sst_pickup_outgoing_next(q,3,&away,1,40000+window-1,&gone)==-1 && q[0].queued && !gone);
+    assert(sst_pickup_outgoing_next(q,3,&away,1,40000+window,&gone)==-1 && !q[0].queued && gone==1);
+    sst_pickup_outgoing_sent(NULL,1);sst_pickup_outgoing_receipt(NULL,3,7,1,NULL);
+    assert(!sst_pickup_outgoing_refused(q,3,0,1,&q[0].request) && !sst_pickup_outgoing_refused(NULL,3,7,1,&q[0].request));
+
+    // Local collection: refused before a context, with no local ID, or in another area.
+    SstPickupState *s=calloc(1,sizeof *s);assert(s);
+    SstPickup mine=pickup(1,600,9,4),there=pickup(2,600,9,4);
+    assert(!sst_pickup_local(s,7,&mine,100));
+    assert(!sst_pickup_begin(s,&none,1) && !s->initialized);
+    assert(sst_pickup_begin(s,&here,3));
+    assert(!sst_pickup_local(s,0,&mine,100) && !sst_pickup_local(s,7,&there,100) && !sst_pickup_local(NULL,7,&mine,100));
+    assert(sst_pickup_local(s,7,&mine,100));
+    assert(!sst_pickup_local(s,7,&mine,200)); // already applied: one local proof per key
+    // A rarity source rolls another approved material on this PC: still the same consumed key.
+    SstPickup rare=pickup(1,601,10,165);rare.params=61|(255u<<10);
+    SstPickup rolled=rare;rolled.item=166;
+    assert(sst_pickup_local(s,7,&rare,100) && !sst_pickup_local(s,7,&rolled,200));
+    SstPickupCommit c=(SstPickupCommit){.pickup=mine,.epoch=0,.from=7};assert(sst_pickup_accept(s,&c,150)==SST_PICKUP_INVALID);
+    c.epoch=3;c.from=0;assert(sst_pickup_accept(s,&c,150)==SST_PICKUP_INVALID);
+    assert(sst_pickup_accept(NULL,&c,150)==SST_PICKUP_INVALID);
+    c.from=7;assert(sst_pickup_accept(s,&c,150)==SST_PICKUP_LOCAL);
+    c.snapshot=true;assert(!sst_pickup_applied(s,&c));c.snapshot=false;
+    assert(!sst_pickup_applied(NULL,&c) && !sst_pickup_forget_local(s,0,&mine) && !sst_pickup_forget_local(NULL,7,&mine));
+    assert(!sst_pickup_forget_local(s,7,&mine)); // committed: no longer an uncommitted local proof
+    free(s);
+
+    // Host: no context, invalid claims and an exhausted epoch counter never admit anything.
+    SstPickupHost *h=calloc(1,sizeof *h);assert(h);SstPickupCommit out;
+    assert(!sst_pickup_host_begin(NULL,&here) && !sst_pickup_host_begin(h,&none));
+    assert(sst_pickup_host_claim(h,7,&mine,&out)==SST_PICKUP_CLAIM_INVALID); // area not begun
+    uint32_t epoch=sst_pickup_host_begin(h,&here);assert(epoch);
+    assert(sst_pickup_host_claim(h,0,&mine,&out)==SST_PICKUP_CLAIM_INVALID);
+    assert(sst_pickup_host_claim(h,7,&mine,NULL)==SST_PICKUP_CLAIM_INVALID);
+    assert(sst_pickup_host_claim(NULL,7,&mine,&out)==SST_PICKUP_CLAIM_INVALID);
+    h->serial=UINT32_MAX;assert(!sst_pickup_host_begin(h,&away));
+    assert(sst_pickup_host_begin(h,&here)==epoch); // an existing area keeps its epoch
+    sst_pickup_host_snapshots(h,&none,record,NULL);sst_pickup_host_snapshots(NULL,&here,record,NULL);
+    sst_pickup_host_prune(h,NULL,1); // count without seats: ignored
+    assert(sst_pickup_host_begin(h,&here)==epoch);
+    free(h);
+
+    // Wire: a stage holding a NUL byte inside its declared length is malformed.
+    uint8_t bytes[SST_PICKUP_WIRE_MAX];SstPickup decoded;
+    size_t n=sst_pickup_encode(&mine,bytes,sizeof bytes);assert(n);
+    bytes[3]=0;assert(!sst_pickup_decode(bytes,n,&decoded));
+    assert(!sst_pickup_encode(&mine,bytes,n-1) && !sst_pickup_encode(&mine,NULL,sizeof bytes));
+    assert(!sst_pickup_refusal_encode(&mine,bytes,n-1) && !sst_pickup_decode(NULL,n,&decoded));
+    SstPickupCommit cc={.pickup=mine,.epoch=3,.from=7};
+    n=sst_pickup_commit_encode(&cc,bytes,sizeof bytes);assert(n && !sst_pickup_commit_encode(&cc,bytes,n-1));
+}
+
 int main(void) {
-    registry_and_codecs();host_ledger();personal_decisions();outgoing_claims();
+    registry_and_codecs();host_ledger();personal_decisions();outgoing_claims();edge_paths();
     puts("pickup state PASS: consumed-only registry, native drop/rarity/class guards, strict codecs, non-evicting claims, source-token identity, cross-area consumption records and local/snapshot dedup; refused or unanswered claims retire without blocking the area");
     return 0;
 }

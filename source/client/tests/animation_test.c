@@ -272,7 +272,51 @@ static void child_hands_survive_rigid_sample_loss(void) {
     sst_animation_set_length(20,25);assert(!sst_animation_select(52,&remote,0,0,&replay));
     sst_animation_reset();
 }
+// The render-thread observer sees exactly the admitted source draws, with the inverse of the
+// canonical model-view, and nothing once it is removed.
+static unsigned observed;
+static uint16_t observed_mesh;
+static size_t observed_bytes[2];
+static float observed_inverse[12];
+static void observe_draw(uint64_t at,uint16_t mesh,uint16_t context,const SstPose *pose,const float inv[12],
+                         const float model[12],const void *positions,size_t pn,const void *normals,size_t nn,void *user) {
+    assert(user==&observed && at==frame && !context && pose && model && positions && normals);
+    observed++;observed_mesh=mesh;observed_bytes[0]=pn;observed_bytes[1]=nn;
+    memcpy(observed_inverse,inv,48);
+}
+static void observer_sees_admitted_draws(void) {
+    SstScene scene={.stage="F001r",.room=1,.layer=1};
+    SstPose idle={.pos={250,10,-400},.rot={0,16384,0},.anim_id=26,.anim_frame=6};
+    const float view[12]={0,0,1,100, 0,1,0,-80, -1,0,0,-300};
+    float model[12],bone[12];memcpy(model,identity,48);memcpy(bone,identity,48);
+    sst_animation_reset();
+    sst_animation_observer(observe_draw,&observed);
+    observed=0;
+    assert(!sst_animation_capture(1,&idle,view,model,bone,48,bone,48)); // not settled: no callback
+    assert(!observed);
+    settle(&scene,&idle);
+    assert(sst_animation_capture(7,&idle,view,model,bone,48,bone,48));
+    assert(observed==1 && observed_mesh==7 && observed_bytes[0]==48 && observed_bytes[1]==48);
+    // The reported inverse composed with the canonical model-view (the view after Link's
+    // +90 degree yaw and his position) is the identity.
+    float c=0,s=1,mv[12];
+    for(unsigned i=0;i<3;i++) {
+        mv[i*4]=view[i*4]*c-view[i*4+2]*s;mv[i*4+1]=view[i*4+1];mv[i*4+2]=view[i*4]*s+view[i*4+2]*c;
+        mv[i*4+3]=view[i*4+3];for(unsigned j=0;j<3;j++)mv[i*4+3]+=view[i*4+j]*idle.pos[j];
+    }
+    for(unsigned r=0;r<3;r++)for(unsigned col=0;col<4;col++) {
+        float v=col==3?observed_inverse[r*4+3]:0;
+        for(unsigned k=0;k<3;k++)v+=observed_inverse[r*4+k]*mv[k*4+col];
+        closef(v,identity[r*4+col]);
+    }
+    assert(!sst_animation_capture(0,&idle,view,model,bone,48,bone,48) && observed==1); // mesh 0 is never a draw
+    assert(!sst_animation_capture(7,&idle,view,model,bone,47,bone,48) && observed==1); // partial matrix
+    sst_animation_observer(NULL,NULL);
+    assert(sst_animation_capture(8,&idle,view,model,bone,48,bone,48) && observed==1);
+    sst_animation_reset();
+}
 int main(void) {
+    observer_sees_admitted_draws();
     SstScene scene = {.stage = "F001r", .room = 1, .layer = 1};
     SstPose idle = {.pos = {250,10,-400}, .anim_id = 26, .anim_frame = 6};
     SstPose walk = idle; walk.anim_id = 27; walk.anim_frame = 12;

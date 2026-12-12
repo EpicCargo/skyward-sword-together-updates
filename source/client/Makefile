@@ -568,3 +568,45 @@ tsan-test: $(B)/remote_thread_test
 	    echo "tsan canary: off-thread network_sample reported as expected"; \
 	  else echo "tsan canary NOT reported (rc=$$rc): TSan is not observing sst_remote"; cat $(B)/remote_thread_canary.log; exit 1; fi
 .PHONY: tsan-test
+
+# Line/function coverage (not part of `test`): clang source-based coverage in build-coverage/,
+# never build/. Builds the C tests below with their normal recipes (B=build-coverage), runs them
+# with one .profraw per process, merges, and writes build-coverage/report.txt (per file),
+# build-coverage/functions.txt (per function) and build-coverage/html/index.html.
+# Run it niced on shared machines: nice -n 19 make -j2 coverage
+COV := build-coverage
+COV_CC ?= clang
+COV_LLVM_MAJOR := $(shell $(COV_CC) -dumpversion 2>/dev/null | cut -d. -f1)
+COV_PROFDATA ?= $(firstword $(shell command -v llvm-profdata-$(COV_LLVM_MAJOR) llvm-profdata 2>/dev/null))
+COV_LLVM_COV ?= $(firstword $(shell command -v llvm-cov-$(COV_LLVM_MAJOR) llvm-cov 2>/dev/null))
+COV_CFLAGS := -O0 -g -Wall -Wextra -std=c11 -D_GNU_SOURCE -fprofile-instr-generate -fcoverage-mapping
+COV_TESTS := backup_safety_test chest_test chest_rewards_test pickup_state_test pickup_net_test pickup_host_test \
+	prop_state_test prop_roster_test prop_net_test prop_host_test prop_lifecycle_test prop_contention_test \
+	prop_event_net_test prop_event_host_test prop_defeat_test world_test spawn_test stream_test defeat_test \
+	motion_test animation_test avatar_test geometry_only_test phase_admission_test unit census_test \
+	scene_history_test scene_incarnation_test scene_reload_test flag_spill_test enemy_anim_test \
+	anim_net_test anim_host_test resource_pose_test resource_model_test resource_world_test rig_test \
+	remote_test remote_frame_test diagnostics_test session_lifecycle_test carry_context_test \
+	carry_cohort_test carry_transport_test carry_playout_test render_local_test sword_state_test \
+	drawn_context_test hand_offset_test pose_cadence_test motion_queue_test motion_reconcile_test \
+	protocol_compat_test net_regress_test enemy_motion_merge_test net_queue_alloc_test presence_frame_test \
+	debug_test teleport_test destinations_test dev_tools_test fuzz_net_test fuzz_host_test
+COV_BINS := $(addprefix $(COV)/,$(COV_TESTS) prop_capacity_test)
+# The build maps $(HOME) to ~ in recorded paths; map it back so sources match and open.
+COV_COMMA := ,
+COV_ARGS = -instr-profile=$(COV)/merged.profdata $(if $(HOME),-path-equivalence=~$(COV_COMMA)$(HOME)) $(firstword $(COV_BINS)) $(addprefix -object=,$(wordlist 2,999,$(COV_BINS))) src/*.c
+.PHONY: coverage
+coverage:
+	@test -n "$(COV_PROFDATA)" -a -n "$(COV_LLVM_COV)" || { echo "coverage: no llvm-profdata/llvm-cov matching $(COV_CC) $(COV_LLVM_MAJOR)"; exit 1; }
+	rm -rf $(COV)/prof $(COV)/html
+	$(MAKE) B=$(COV) CC=$(COV_CC) CFLAGS='$(COV_CFLAGS)' $(COV_BINS)
+	mkdir -p $(COV)/prof
+	@set -e; P='$(abspath $(COV))/prof/%m-%p.profraw'; \
+	for t in $(COV_TESTS); do echo "coverage run: $$t"; \
+	  LLVM_PROFILE_FILE=$$P ./$(COV)/$$t >$(COV)/prof/$$t.log 2>&1 || { tail -n 20 $(COV)/prof/$$t.log; exit 1; }; done; \
+	for m in 1 2 3; do LLVM_PROFILE_FILE=$$P ./$(COV)/prop_capacity_test $$m >$(COV)/prof/prop_capacity_test.log 2>&1; done
+	$(COV_PROFDATA) merge -sparse -o $(COV)/merged.profdata $(COV)/prof/*.profraw
+	$(COV_LLVM_COV) report $(COV_ARGS) >$(COV)/report.txt
+	$(COV_LLVM_COV) report -show-functions $(COV_ARGS) >$(COV)/functions.txt
+	$(COV_LLVM_COV) show -format=html -show-line-counts-or-regions -show-branches=count -output-dir=$(COV)/html $(COV_ARGS)
+	@tail -n 1 $(COV)/report.txt; echo "coverage: $(COV)/report.txt $(COV)/functions.txt $(COV)/html/index.html"
