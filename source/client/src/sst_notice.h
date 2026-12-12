@@ -14,7 +14,12 @@ extern "C" {
 
 #define SST_NOTICE_SHOW_MS 4000      // visible time, counted from the first drawable frame
 #define SST_NOTICE_FADE_MS 500       // fade out over the last part of the visible time
-#define SST_NOTICE_LEAVE_SETTLE_MS 500 // a roster drop must survive this long to be a real "left"
+#define SST_NOTICE_LEAVE_SETTLE_MS 1500 // a roster drop must survive this long to be a real "left"
+                                       // (covers a teammate's 1 s reconnect backoff)
+#define SST_NOTICE_LINK_GRACE_MS 1000 // a link loss waits this long before it is shown: a quick
+                                      // drop-and-restore becomes one "dropped briefly" notice
+#define SST_NOTICE_FLAP_QUIET_MS 30000 // after a "dropped briefly" notice, further quick drops are silent
+#define SST_NOTICE_REJOIN_MS 10000   // a teammate back this soon after "left" is "back", not "joined"
 #define SST_NOTICE_ROSTER_SETTLE_MS 250 // peers listed right after a handshake (host JOIN replay) are not news
 #define SST_NOTICE_UNSHOWN_MS 15000  // drop a notice that never became drawable (title, long loads)
 #define SST_NOTICE_CATCHUP_SLOW_MS 1500 // in-game wait before a catch-up is announced
@@ -52,6 +57,8 @@ typedef struct {
     SstNoticePeer peers[SST_MAX_PLAYERS];
     bool in_game;             // gameplay is running (not title/file select/loading); menu state ignored
     bool drawable;            // in_game, notices enabled and the menu is closed
+    bool held;                // a cutscene, dialogue, native pause menu or death screen covers the
+                              // HUD: notices wait (they are not dropped) until it ends
     unsigned udp_state;       // optional: sst_net_diag().udp_state (SstUdpState); 0 = off/unknown
     SstNetCatchup catchup;    // optional: sst_net_diag().catchup; all zero = no catch-up notices
 } SstNoticeSample;
@@ -60,6 +67,7 @@ typedef struct {
     SstNoticeKind kind;
     uint16_t peer;
     uint64_t born_ms, shown_ms; // shown_ms: first drawable frame, 0 until then
+    uint64_t hold_until_ms;     // not shown before this (link-loss grace)
     char text[SST_NOTICE_TEXT];
 } SstNotice;
 
@@ -69,7 +77,10 @@ typedef struct {
     uint32_t generation;
     bool lost;                // a loss was announced; the next handshake says "reconnected"
     SstNetFailure join_failure; // failure class last announced for a join that has not reached ONLINE
-    bool udp_noticed;         // UDP_BLOCKED already announced for this handshake generation
+    bool udp_noticed;         // UDP_BLOCKED already announced for this session (kept across reconnects)
+    uint64_t lost_at_ms;      // when the announced loss happened
+    uint64_t blip_ms;         // last "dropped briefly" notice (0: none)
+    struct { uint16_t id; uint64_t at_ms; } left[SST_MAX_PLAYERS]; // recent "left" notices, for "is back"
     uint64_t roster_settle_ms; // until then, peers appearing after a handshake are part of its roster
     int peer_count;
     SstNoticePeer peers[SST_MAX_PLAYERS];
@@ -89,11 +100,15 @@ typedef struct {
 void sst_notice_init(SstNoticeState *s);
 // Feed one sample. Call every frame, including while nothing is drawable.
 void sst_notice_observe(SstNoticeState *s, const SstNoticeSample *sample, uint64_t now_ms);
-// Copies the notices to draw this frame (oldest first) and returns how many. Only returns
-// anything when the last sample was drawable.
+// Copies the notices to draw this frame and returns how many: problems (link lost, join failed,
+// UDP blocked) first, then the rest, each oldest first. Only returns anything when the last
+// sample was drawable. When the queue is full, a new notice replaces the oldest one of the same
+// or lower priority, so news never pushes out an unseen problem.
 int sst_notice_visible(const SstNoticeState *s, uint64_t now_ms, SstNotice *out, int max);
 // 1..0 opacity for a visible notice (fades over the last SST_NOTICE_FADE_MS).
 float sst_notice_alpha(const SstNotice *n, uint64_t now_ms);
+// True for kinds that report a problem (drawn first, kept over news when the queue is full).
+bool sst_notice_is_problem(SstNoticeKind kind);
 // True while anything is waiting or visible (the renderer must run its overlay pass).
 bool sst_notice_pending(const SstNoticeState *s);
 

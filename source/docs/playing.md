@@ -140,15 +140,18 @@ wait until leaving the shop). -->
 
 ## In-game notices
 
-Short messages appear on screen for about 4 seconds during gameplay (not while a menu is open).
+Short messages appear on screen for about 4 seconds during gameplay. They wait while a menu,
+cutscene, dialogue or the death screen is up, then show. Problems are listed above other news.
 You can turn them off with **Show connection notices** in **ESC -> Multiplayer**.
 
 | Notice | Meaning |
 | --- | --- |
 | `NAME joined the session.` / `NAME left the session.` | A teammate arrived or left. |
+| `NAME is back.` | A teammate who left in the last 10 seconds rejoined. |
 | `Co-op link lost: REASON. Reconnecting...` | Your connection dropped; the game is retrying on its own. |
 | `Co-op link lost: REASON.` | Your connection dropped and automatic reconnect is off. Rejoin from the Multiplayer tab. |
 | `Co-op link restored.` | You are back in the session after a drop. |
+| `Co-op link dropped briefly and is back.` | Your connection dropped for under a second. Further quick drops in the next 30 seconds show nothing. |
 | `Co-op reconnect stopped: REASON.` | Reconnecting gave up, for example because the host refused you. |
 | `Co-op join failed: REASON. HINT Retrying...` | Your first join didn't work yet and is retrying. The hint suggests a fix, such as `Check the address and the host's TCP port forward.` |
 | `Co-op join rejected: REASON.` | The host refused you for good, for example a wrong Room or Team, or a different build. |
@@ -162,14 +165,18 @@ catch-up its notice disappears without a "Caught up"; the reconnect starts a fre
 catch-up notices need the engine to pass `diag.catchup` into the notice sample (see
 client/src/sst_notice.h); without it they never appear.
 
-A normal first join and a deliberate Disconnect show no notice. These notices are new and have not
+A link loss waits 1 second before it shows, so a quick drop does not flash "lost" then "restored".
+A teammate who drops and rejoins within 1.5 seconds shows nothing. The UDP notice shows once per
+session, not after every reconnect. A normal first join and a deliberate Disconnect show no notice. These notices are new and have not
 yet been seen in a live session.
 
 <!-- Sources: client/src/sst_notice.c (all notice texts and hints: "%s joined the session.",
 "%s left the session.", "Co-op link lost: %s. Reconnecting...", "Co-op link lost: %s.",
-"Co-op link restored.", "Co-op reconnect stopped%s%s.", "Co-op join failed: %.110s. %sRetrying...",
-"Co-op join %s: %.150s." with "rejected"/"failed", "Co-op connected.", the UDP text; intentional
-Disconnect is silent); client/src/sst_notice.h (SST_NOTICE_SHOW_MS 4000; roster notices only in game);
+"Co-op link restored.", "Co-op link dropped briefly and is back.", "%s is back.",
+"Co-op reconnect stopped%s%s.", "Co-op join failed: %s. %sRetrying...", "Co-op join %s: %s." with
+"rejected"/"failed", "Co-op connected.", the UDP text; intentional
+Disconnect is silent); client/src/sst_notice.h (SST_NOTICE_SHOW_MS 4000, LINK_GRACE_MS 1000, FLAP_QUIET_MS 30000,
+LEAVE_SETTLE_MS 1500, REJOIN_MS 10000; roster notices only in game; `held` set by engine patch 0115);
 engine/runtime/ui/multiplayer_tab.mm:98 ("Show connection notices"; added by
 engine-patches/0091-In-game-co-op-notices-link-lost-reconnecting-restore.patch);
 docs/hosting.md failure table (Room/Team and protocol mismatch are final); COOP-REMAINING.md priority 6

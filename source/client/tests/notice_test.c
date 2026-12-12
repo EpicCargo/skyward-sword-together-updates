@@ -126,9 +126,11 @@ static void test_reconnect_cycle(void) {
     SstNoticeSample lost = offline(SST_CONNECTING, 1, "relay stopped answering.");
     sst_notice_observe(&st, &lost, 100);
     SstNotice v[SST_NOTICE_MAX];
-    CHECK(visible(&st, 100, v) == 1 && v[0].kind == SST_NOTICE_RECONNECTING);
+    CHECK(visible(&st, 100, v) == 0 && sst_notice_pending(&st)); // grace: it may come right back
+    sst_notice_observe(&st, &lost, 100 + SST_NOTICE_LINK_GRACE_MS);
+    CHECK(visible(&st, 100 + SST_NOTICE_LINK_GRACE_MS, v) == 1 && v[0].kind == SST_NOTICE_RECONNECTING);
     CHECK(strcmp(v[0].text, "Co-op link lost: relay stopped answering. Reconnecting...") == 0);
-    for (uint64_t t = 200; t < 3000; t += 100) sst_notice_observe(&st, &lost, t); // backoff attempts
+    for (uint64_t t = 1200; t < 3000; t += 100) sst_notice_observe(&st, &lost, t); // backoff attempts
     CHECK(visible(&st, 3000, v) == 1 && v[0].born_ms == 100);
     SstNoticeSample back = online(2, 0); add_peer(&back, 2, "Zelda"); add_peer(&back, 4, "Fi");
     sst_notice_observe(&st, &back, 3100);
@@ -185,7 +187,8 @@ static void test_lost_without_reconnect(void) {
     SstNoticeState st; sst_notice_init(&st);
     SstNoticeSample s = online(1, 0); sst_notice_observe(&st, &s, 0);
     SstNoticeSample off = offline(SST_OFFLINE, 1, "connection lost"); sst_notice_observe(&st, &off, 100);
-    CHECK(has(&st, 100, SST_NOTICE_LINK_LOST, "Co-op link lost: connection lost."));
+    sst_notice_observe(&st, &off, 100 + SST_NOTICE_LINK_GRACE_MS);
+    CHECK(has(&st, 100 + SST_NOTICE_LINK_GRACE_MS, SST_NOTICE_LINK_LOST, "Co-op link lost: connection lost."));
 }
 
 // Retrying ends in a final rejection: show the final reason once.
@@ -285,10 +288,10 @@ static void test_not_drawable(void) {
     CHECK(visible(&st, 3500 + SST_NOTICE_SHOW_MS - 1, v) == 1);
     // title screen: auto-connect flaps long before gameplay; nothing shows up later
     SstNoticeState t; sst_notice_init(&t);
-    SstNoticeSample title = online(1, 0); title.drawable = false; sst_notice_observe(&t, &title, 0);
-    SstNoticeSample tl = offline(SST_CONNECTING, 1, "connection lost"); tl.drawable = false;
+    SstNoticeSample title = online(1, 0); title.in_game = title.drawable = false; sst_notice_observe(&t, &title, 0);
+    SstNoticeSample tl = offline(SST_CONNECTING, 1, "connection lost"); tl.in_game = tl.drawable = false;
     for (uint64_t ms = 100; ms < 20000; ms += 100) sst_notice_observe(&t, &tl, ms);
-    tl.drawable = true; sst_notice_observe(&t, &tl, 20000);
+    tl.in_game = tl.drawable = true; sst_notice_observe(&t, &tl, 20000);
     CHECK(visible(&t, 20000, v) == 0 && !sst_notice_pending(&t));
 }
 
@@ -305,7 +308,8 @@ static void test_bounds(void) {
     char why[200]; memset(why, 'w', sizeof why); why[sizeof why - 1] = 0;
     SstNoticeSample lost = offline(SST_CONNECTING, 1, ""); memcpy(lost.why, why, sizeof lost.why - 1); lost.why[sizeof lost.why - 1] = 0;
     sst_notice_observe(&st, &lost, 300);
-    CHECK(has(&st, 300, SST_NOTICE_RECONNECTING, "Reconnecting..."));
+    sst_notice_observe(&st, &lost, 300 + SST_NOTICE_LINK_GRACE_MS);
+    CHECK(has(&st, 300 + SST_NOTICE_LINK_GRACE_MS, SST_NOTICE_RECONNECTING, "Reconnecting..."));
 }
 
 static SstNoticeSample failing(SstStatus st, SstNetFailure f, const char *why) {
@@ -388,7 +392,7 @@ static void test_lost_then_rejected_no_join_notice(void) {
     CHECK(!has(&st, 300, SST_NOTICE_JOIN_FAILED, NULL));
 }
 
-// Online with UDP enabled but the host never answers UDP: one notice per connection.
+// Online with UDP enabled but the host never answers UDP: one notice per session, not per reconnect.
 static void test_udp_blocked_notice(void) {
     SstNoticeState st; sst_notice_init(&st);
     SstNoticeSample s = offline(SST_CONNECTING, 0, ""); sst_notice_observe(&st, &s, 0);
@@ -402,7 +406,12 @@ static void test_udp_blocked_notice(void) {
     SstNoticeSample relay = online(2, 0); relay.udp_state = SST_UDP_STATE_NOT_OFFERED; sst_notice_observe(&st, &relay, 9000);
     CHECK(visible(&st, 9000, v) == 0); // a TCP-only relay is not "blocked"
     SstNoticeSample again = online(3, 0); again.udp_state = SST_UDP_STATE_BLOCKED; sst_notice_observe(&st, &again, 10000);
-    CHECK(has(&st, 10000, SST_NOTICE_UDP_BLOCKED, NULL)); // new handshake, still blocked: say it again
+    CHECK(!has(&st, 10000, SST_NOTICE_UDP_BLOCKED, NULL)); // auto-reconnect, same session: not again
+    // Disconnect and join again (maybe another host): still blocked is news again.
+    SstNoticeSample off = offline(SST_OFFLINE, 3, ""); sst_notice_observe(&st, &off, 11000);
+    SstNoticeSample dial = offline(SST_CONNECTING, 3, ""); sst_notice_observe(&st, &dial, 11100);
+    SstNoticeSample fresh = online(4, 0); fresh.udp_state = SST_UDP_STATE_BLOCKED; sst_notice_observe(&st, &fresh, 12000);
+    CHECK(has(&st, 12000, SST_NOTICE_UDP_BLOCKED, NULL));
 }
 
 // The verdict that feeds diagnostics, the checker and the notice.
@@ -526,7 +535,7 @@ static void test_catchup_reconnect(void) {
     lost.failure = SST_FAIL_CLOSED;
     lost.catchup = cu(1, false); lost.catchup.aborted = true; lost.catchup.story_flags = 77;
     sst_notice_observe(&st, &lost, 2016);
-    CHECK(!has(&st, 2016, SST_NOTICE_CATCHING_UP, NULL) && has(&st, 2016, SST_NOTICE_RECONNECTING, NULL));
+    CHECK(!has(&st, 2016, SST_NOTICE_CATCHING_UP, NULL) && count_kind(&st, SST_NOTICE_RECONNECTING) == 1);
     frames(&st, &lost, 2032, 4000);
     SstNoticeSample back = online(2, 0); back.catchup = cu(2, true);
     sst_notice_observe(&st, &back, 4000);
@@ -584,6 +593,184 @@ static void test_catchup_absent(void) {
     CHECK(st.count == 0);
 }
 
+// ---------------------------------------------------------------- spam, priority and text safety
+// A link that drops and is back within the grace shows one short notice, never "lost" then
+// "restored"; more quick drops soon after are silent.
+static void test_brief_drop_coalesced(void) {
+    SstNoticeState st; sst_notice_init(&st);
+    SstNoticeSample on = online(1, 0); add_peer(&on, 2, "Zelda"); sst_notice_observe(&st, &on, 0);
+    SstNoticeSample lost = offline(SST_CONNECTING, 1, "relay closed the connection"); lost.failure = SST_FAIL_CLOSED;
+    for (uint64_t t = 1000; t < 1600; t += 16) {
+        sst_notice_observe(&st, &lost, t);
+        CHECK(!has(&st, t, SST_NOTICE_RECONNECTING, NULL));
+    }
+    SstNoticeSample back = online(2, 0); add_peer(&back, 2, "Zelda"); sst_notice_observe(&st, &back, 1600);
+    SstNotice v[SST_NOTICE_MAX];
+    CHECK(visible(&st, 1600, v) == 1 && strcmp(v[0].text, "Co-op link dropped briefly and is back.") == 0);
+    CHECK(count_kind(&st, SST_NOTICE_RECONNECTING) == 0);
+    // another quick drop 10 s later: nothing at all
+    lost.generation = 2; sst_notice_observe(&st, &lost, 10000);
+    back.generation = 3; sst_notice_observe(&st, &back, 10400);
+    sst_notice_observe(&st, &back, 11000);
+    CHECK(visible(&st, 11000, v) == 0 && !sst_notice_pending(&st));
+    // after the quiet window a quick drop is reported once more
+    lost.generation = 3; sst_notice_observe(&st, &lost, 1600 + SST_NOTICE_FLAP_QUIET_MS);
+    back.generation = 4; sst_notice_observe(&st, &back, 1600 + SST_NOTICE_FLAP_QUIET_MS + 200);
+    CHECK(has(&st, 1600 + SST_NOTICE_FLAP_QUIET_MS + 200, SST_NOTICE_RECONNECTED, "dropped briefly"));
+}
+
+// A link flapping (down 300 ms, up 2 s) for a minute: a couple of notices, not one per flap.
+static void test_flapping_link_is_not_spam(void) {
+    SstNoticeState st; sst_notice_init(&st);
+    SstNoticeSample on = online(1, 0); sst_notice_observe(&st, &on, 0);
+    uint64_t seen[64]; int distinct = 0;
+    uint32_t gen = 1;
+    for (uint64_t t = 16; t < 60000; t += 16) {
+        bool down = (t % 2300) < 300;
+        SstNoticeSample in = down ? offline(SST_CONNECTING, gen, "connection reset") : online(gen, 0);
+        if (down) in.failure = SST_FAIL_CLOSED;
+        else if (st.status != SST_ONLINE) { gen++; in.generation = gen; }
+        sst_notice_observe(&st, &in, t);
+        SstNotice v[SST_NOTICE_MAX]; int n = visible(&st, t, v);
+        for (int i = 0; i < n; i++) {
+            bool known = false;
+            for (int k = 0; k < distinct; k++) known |= seen[k] == v[i].born_ms;
+            if (!known && distinct < 64) seen[distinct++] = v[i].born_ms;
+        }
+    }
+    CHECK(distinct >= 1 && distinct <= 2);
+}
+
+// A loss longer than the grace is shown, then "restored" replaces it.
+static void test_slow_restore_shows_loss(void) {
+    SstNoticeState st; sst_notice_init(&st);
+    SstNoticeSample on = online(1, 0); sst_notice_observe(&st, &on, 0);
+    SstNoticeSample lost = offline(SST_CONNECTING, 1, "relay closed the connection");
+    sst_notice_observe(&st, &lost, 1000);
+    sst_notice_observe(&st, &lost, 1000 + SST_NOTICE_LINK_GRACE_MS);
+    CHECK(has(&st, 1000 + SST_NOTICE_LINK_GRACE_MS, SST_NOTICE_RECONNECTING, "Reconnecting..."));
+    SstNoticeSample back = online(2, 0); sst_notice_observe(&st, &back, 3000);
+    SstNotice v[SST_NOTICE_MAX];
+    CHECK(visible(&st, 3000, v) == 1 && strcmp(v[0].text, "Co-op link restored.") == 0);
+}
+
+// Cutscenes, dialogue, native pause and death (held) defer notices; the clock starts afterwards.
+static void test_held_defers(void) {
+    SstNoticeState st; sst_notice_init(&st);
+    SstNoticeSample s = online(1, 0); sst_notice_observe(&st, &s, 0);
+    s.held = true; add_peer(&s, 2, "Zelda"); sst_notice_observe(&st, &s, 100);
+    SstNotice v[SST_NOTICE_MAX];
+    CHECK(visible(&st, 100, v) == 0 && sst_notice_pending(&st)); // in game: deferred, not dropped
+    sst_notice_observe(&st, &s, 5000);
+    s.held = false; sst_notice_observe(&st, &s, 6000);
+    CHECK(has(&st, 6000, SST_NOTICE_PEER_JOINED, "Zelda joined"));
+    CHECK(has(&st, 6000 + SST_NOTICE_SHOW_MS - 1, SST_NOTICE_PEER_JOINED, NULL));
+}
+
+// A link still down after a long cutscene is shown when it ends, not dropped as stale.
+static void test_long_cutscene_keeps_link_problem(void) {
+    SstNoticeState st; sst_notice_init(&st);
+    SstNoticeSample on = online(1, 0); sst_notice_observe(&st, &on, 0);
+    SstNoticeSample lost = offline(SST_CONNECTING, 1, "relay stopped answering"); lost.held = true;
+    for (uint64_t t = 100; t < 100 + SST_NOTICE_UNSHOWN_MS + 5000; t += 100) sst_notice_observe(&st, &lost, t);
+    lost.held = false; sst_notice_observe(&st, &lost, 25000);
+    CHECK(has(&st, 25000, SST_NOTICE_RECONNECTING, "relay stopped answering"));
+}
+
+// A full queue keeps problems: news makes room, and problems are listed first.
+static void test_problems_first_and_kept(void) {
+    SstNoticeState st; sst_notice_init(&st);
+    SstNoticeSample s = online(1, 0); s.drawable = false; sst_notice_observe(&st, &s, 0); // menu open
+    s.udp_state = SST_UDP_STATE_BLOCKED; sst_notice_observe(&st, &s, 100);
+    for (int i = 0; i < 6; i++) { add_peer(&s, (uint16_t)(10 + i), "P"); sst_notice_observe(&st, &s, 200 + (uint64_t)i); }
+    CHECK(st.count == SST_NOTICE_MAX && count_kind(&st, SST_NOTICE_UDP_BLOCKED) == 1);
+    s.drawable = true; sst_notice_observe(&st, &s, 1000);
+    SstNotice v[SST_NOTICE_MAX];
+    CHECK(visible(&st, 1000, v) == SST_NOTICE_MAX && v[0].kind == SST_NOTICE_UDP_BLOCKED);
+    CHECK(v[SST_NOTICE_MAX - 1].peer == 15); // the newest news is kept
+    SstNotice one;
+    CHECK(sst_notice_visible(&st, 1000, &one, 1) == 1 && one.kind == SST_NOTICE_UDP_BLOCKED);
+    // a link loss on top still finds room and is drawn above the news
+    SstNoticeSample lost = offline(SST_CONNECTING, 1, "connection lost"); sst_notice_observe(&st, &lost, 1100);
+    sst_notice_observe(&st, &lost, 1100 + SST_NOTICE_LINK_GRACE_MS);
+    CHECK(visible(&st, 1100 + SST_NOTICE_LINK_GRACE_MS, v) >= 2 && sst_notice_is_problem(v[0].kind) &&
+          sst_notice_is_problem(v[1].kind));
+    CHECK(count_kind(&st, SST_NOTICE_RECONNECTING) == 1);
+}
+
+// A teammate back soon after "left" is "back"; one gone for a while "joined"; a round trip that
+// was never seen (menu open) or shorter than the settle time is silent.
+static void test_peer_back(void) {
+    SstNoticeState st; sst_notice_init(&st);
+    SstNoticeSample with = online(1, 0); add_peer(&with, 2, "Zelda");
+    SstNoticeSample without = online(1, 0);
+    sst_notice_observe(&st, &with, 0);
+    sst_notice_observe(&st, &without, 1000); sst_notice_observe(&st, &with, 1000 + SST_NOTICE_LEAVE_SETTLE_MS - 100);
+    sst_notice_observe(&st, &with, 4000);
+    CHECK(!sst_notice_pending(&st)); // quick teammate reconnect: nothing
+    sst_notice_observe(&st, &without, 5000); sst_notice_observe(&st, &without, 5000 + SST_NOTICE_LEAVE_SETTLE_MS);
+    CHECK(has(&st, 5000 + SST_NOTICE_LEAVE_SETTLE_MS, SST_NOTICE_PEER_LEFT, "Zelda left"));
+    sst_notice_observe(&st, &with, 8000);
+    SstNotice v[SST_NOTICE_MAX];
+    CHECK(visible(&st, 8000, v) == 1 && strcmp(v[0].text, "Zelda is back.") == 0);
+    // left while the menu was open, back before it closed: nothing to say
+    without.drawable = with.drawable = false;
+    sst_notice_observe(&st, &without, 20000); sst_notice_observe(&st, &without, 20000 + SST_NOTICE_LEAVE_SETTLE_MS);
+    sst_notice_observe(&st, &with, 23000);
+    with.drawable = true; sst_notice_observe(&st, &with, 24000);
+    CHECK(visible(&st, 24000, v) == 0);
+    // gone longer than SST_NOTICE_REJOIN_MS: a normal join
+    without.drawable = true;
+    sst_notice_observe(&st, &without, 30000); sst_notice_observe(&st, &without, 30000 + SST_NOTICE_LEAVE_SETTLE_MS);
+    sst_notice_observe(&st, &with, 30000 + SST_NOTICE_LEAVE_SETTLE_MS + SST_NOTICE_REJOIN_MS);
+    CHECK(has(&st, 30000 + SST_NOTICE_LEAVE_SETTLE_MS + SST_NOTICE_REJOIN_MS, SST_NOTICE_PEER_JOINED, "Zelda joined"));
+}
+
+static bool valid_utf8(const char *t) {
+    const unsigned char *u = (const unsigned char *)t;
+    while (*u) {
+        int need = *u < 0x80 ? 0 : (*u & 0xe0) == 0xc0 ? 1 : (*u & 0xf0) == 0xe0 ? 2 : (*u & 0xf8) == 0xf0 ? 3 : -1;
+        if (need < 0) return false;
+        u++;
+        for (int i = 0; i < need; i++, u++) if ((*u & 0xc0) != 0x80) return false;
+    }
+    return true;
+}
+
+// Long multi-byte reasons and names are cut on a character boundary; control bytes become spaces.
+static void test_text_utf8_and_plain(void) {
+    SstNoticeState st; sst_notice_init(&st);
+    SstNoticeSample on = online(1, 0); sst_notice_observe(&st, &on, 0);
+    SstNoticeSample lost = offline(SST_CONNECTING, 1, "");
+    lost.why[0] = 'x'; lost.why[1] = '\n';                                  // a stray newline
+    for (size_t i = 2; i + 3 < sizeof lost.why; i += 3) memcpy(lost.why + i, "\xe6\x8e\xa5", 3);
+    lost.why[sizeof lost.why - 1] = 0;
+    sst_notice_observe(&st, &lost, 100); sst_notice_observe(&st, &lost, 100 + SST_NOTICE_LINK_GRACE_MS);
+    SstNotice v[SST_NOTICE_MAX];
+    CHECK(visible(&st, 100 + SST_NOTICE_LINK_GRACE_MS, v) == 1);
+    CHECK(valid_utf8(v[0].text) && !strchr(v[0].text, '\n') && strstr(v[0].text, "Reconnecting..."));
+    // first join, retrying: the shorter reason cut
+    SstNoticeState j; sst_notice_init(&j);
+    SstNoticeSample dial = offline(SST_CONNECTING, 0, ""); sst_notice_observe(&j, &dial, 0);
+    SstNoticeSample f = lost; f.generation = 0; f.failure = SST_FAIL_CONNECT_TIMEOUT;
+    sst_notice_observe(&j, &f, 100);
+    CHECK(visible(&j, 100, v) == 1 && v[0].kind == SST_NOTICE_JOIN_FAILED);
+    CHECK(valid_utf8(v[0].text) && strstr(v[0].text, "Retrying..."));
+    // names: a 3-byte character split by an older peer's byte cut, and a newline
+    SstNoticeSample s = online(2, 0);
+    for (int i = 0; i < 21; i++) memcpy(s.peers[0].name + 3 * i, "\xe6\x8e\xa5", 3);
+    s.peers[0].name[SST_STR - 2] = 0; // 62 bytes: the last character is cut in half
+    s.peers[0].id = 4; s.peer_count = 1;
+    sst_notice_observe(&st, &s, 5000);
+    sst_notice_observe(&st, &s, 6000); // still none: the reconnect baselines peer 4
+    s.peers[0].id = 6; sst_notice_observe(&st, &s, 6100);
+    add_peer(&s, 5, "Ze\nlda"); sst_notice_observe(&st, &s, 6200);
+    CHECK(has(&st, 6200, SST_NOTICE_PEER_JOINED, "Ze lda joined"));
+    CHECK(count_kind(&st, SST_NOTICE_PEER_JOINED) == 2);
+    int n = visible(&st, 6200, v);
+    for (int i = 0; i < n; i++) CHECK(valid_utf8(v[i].text) && !strchr(v[i].text, '\n'));
+}
+
 int main(void) {
     RUN(test_startup_is_silent);
     RUN(test_startup_torn_roster_is_silent);
@@ -617,6 +804,14 @@ int main(void) {
     RUN(test_catchup_own_slot);
     RUN(test_catchup_stalled_consumer);
     RUN(test_catchup_absent);
+    RUN(test_brief_drop_coalesced);
+    RUN(test_flapping_link_is_not_spam);
+    RUN(test_slow_restore_shows_loss);
+    RUN(test_held_defers);
+    RUN(test_long_cutscene_keeps_link_problem);
+    RUN(test_problems_first_and_kept);
+    RUN(test_peer_back);
+    RUN(test_text_utf8_and_plain);
     fprintf(stderr, "%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }
