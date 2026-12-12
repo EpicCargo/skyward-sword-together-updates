@@ -1,0 +1,66 @@
+From a4d398d5b80fb218bb020e66d5c949de36005183 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Fri, 11 Dec 2026 20:40:45 -0500
+Subject: [PATCH] Skip SST per-frame work and name tags while the name-entry
+ dialog re-presents from the game thread
+
+Keeps the render-thread-only remote avatar state single-threaded (remote_thread_test documents the rule).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/nvn/vulkan/device.c | 3 ++-
+ runtime/ui/menu.mm          | 9 ++++++++-
+ 2 files changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/runtime/nvn/vulkan/device.c b/runtime/nvn/vulkan/device.c
+index 5a6555f..71a44a9 100644
+--- a/runtime/nvn/vulkan/device.c
++++ b/runtime/nvn/vulkan/device.c
+@@ -627,7 +627,8 @@ void backend_present(NvnTexture *t) {
+     extern void warp_frame(uint64_t frame);
+     warp_frame(total_frames);
+     extern void sst_frame(uint64_t frame);  // Skyward Sword Together (runtime/sst)
+-    if (g_is_skyward) sst_frame(total_frames);
++    extern bool menu_representing(void);  // runtime/ui/menu.mm: the swkbd re-present is not the render thread
++    if (g_is_skyward && !menu_representing()) sst_frame(total_frames);
+     extern void reboot_test_frame(uint64_t frame);  // runtime/main.c (LARECOMP_REBOOT_AT)
+     reboot_test_frame(total_frames);
+     extern void save_editor_frame(uint64_t frame);
+diff --git a/runtime/ui/menu.mm b/runtime/ui/menu.mm
+index 2e8baad..cbcf08e 100644
+--- a/runtime/ui/menu.mm
++++ b/runtime/ui/menu.mm
+@@ -756,6 +756,11 @@ static void keyboard_draw(ImGuiIO &io, float scale) {
+     if (g_kbd.load() != 1) was_open = false;
+ }
+ 
++// This thread is menu_keyboard_run re-presenting, not the game's render thread: SST's per-frame state
++// (sst_frame, name labels) belongs to the render thread and must not run here.
++static thread_local bool t_representing;
++extern "C" bool menu_representing(void) { return t_representing; }
++
+ // Game thread (runtime/hle/swkbd.c): show the dialog, re-present the last frame until it's answered.
+ // Returns 1 confirmed (out = text, UTF-8), 0 cancelled.
+ extern "C" int menu_keyboard_run(const char *initial, int max_len, char *out, int cap) {
+@@ -768,7 +773,9 @@ extern "C" int menu_keyboard_run(const char *initial, int max_len, char *out, in
+     if (getenv("LARECOMP_KBD_AUTO")) { snprintf(g_kbd_text, sizeof g_kbd_text, "%s", getenv("LARECOMP_KBD_AUTO")); g_kbd = 2; }
+     while (g_kbd.load() == 1 && !g_rt_unwind) {  // ~60 Hz (a reboot cancels)
+         uint64_t t0 = SDL_GetTicks();
++        t_representing = true;
+         backend_represent();
++        t_representing = false;
+         uint64_t dt = SDL_GetTicks() - t0;
+         if (dt < 16) SDL_Delay((uint32_t)(16 - dt));
+     }
+@@ -965,7 +972,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
+ #endif
+     ImGui::NewFrame();
+ 
+-    if (multiplayer && !open && !kbd) {
++    if (multiplayer && !open && !kbd && !t_representing) {
+         SstCamera camera;
+         if (sst_game_read_camera(&SST_LAYOUT_SSHD_100, (float)tw, (float)th, &camera))
+             sst_overlay_draw(&camera);
+-- 
+2.43.0
+
