@@ -13,6 +13,7 @@ import struct
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -258,6 +259,42 @@ class ActualWorkerRoomCodes(unittest.TestCase):
             self.addCleanup(peer.close); peer.scene(); peer.pose()
             creator.until(0x11, lambda body: body[:2] == struct.pack("<H", peer.id))
             self.assertEqual(host.tunnel.status()["connections"], 1)
+
+    def test_joined_session_survives_a_session_full_refusal(self):
+        """The game retries "Session full"; the launcher session must still be there when a seat frees."""
+        with tempfile.TemporaryDirectory(prefix="sst-room-codes-") as temporary:
+            url, host, _ = self.hosted(temporary)
+            late = online.OnlineSession(url, lease=Path(temporary) / "late.lease")
+            self.addCleanup(late.close); late.join(host.code)  # joined while the room had a seat
+            guests = []
+            for index in range(3):
+                bridge = transport.GuestTunnel(url, host.code).start(); self.addCleanup(bridge.close)
+                peer = Peer(bridge.address(), host.code, "Guest %d" % index); self.addCleanup(peer.close)
+                guests.append((bridge, peer))
+            sock = socket.create_connection(late.tunnel.address(), timeout=5); self.addCleanup(sock.close)
+            body = struct.pack("<H", online.SST_PROTO) + string("Late") + string(host.code) + string("") + os.urandom(16)
+            sock.sendall(struct.pack("<IB", len(body) + 1, 1) + body)
+            data = b""
+            while True:
+                try:
+                    chunk = sock.recv(4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                data += chunk
+            self.assertTrue(data[6:6 + data[5]].startswith(b"Session full"), data)
+            sock.close()
+            time.sleep(0.6)  # several lifecycle polls
+            self.assertIsNotNone(late.tunnel, "the refusal ended the online session")
+            self.assertNotIn(late.tunnel.status()["state"], ("error", "closed", "failed"))
+            guests[0][1].close(); guests[0][0].close()
+            def seated():
+                try:
+                    peer = Peer(late.tunnel.address(), host.code, "Late"); self.addCleanup(peer.close); return True
+                except Exception:
+                    return False
+            self.assertTrue(wait_for(seated, 5), "the retry after a seat freed did not join")
 
     def test_full_and_closed_rooms_are_named_for_the_guest(self):
         with tempfile.TemporaryDirectory(prefix="sst-room-codes-") as temporary:

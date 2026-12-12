@@ -936,10 +936,13 @@ class GuestTunnel(_Tunnel):
                 if published:
                     self._fail(message)
                     _shutdown(self._listener)
+                elif isinstance(error, TransportError) and error.reason == "room_full":
+                    # Retryable: the game keeps trying "Session full", so the bridge must stay up.
+                    # State "error" would make the session's lifecycle watch close it.
+                    self._set("listening", message)
+                    _refuse_full(local)
                 else:
                     self._set("error", message)
-                    if isinstance(error, TransportError) and error.reason == "room_full":
-                        _refuse_full(local)
             finally:
                 if not published:
                     _shutdown(local)
