@@ -92,8 +92,41 @@ static void search_and_filters(void) {
     assert(!sst_destination_search("no such native place",0,0,NULL,0));
     assert(!sst_destination_search("F000",0,SST_DEST_VERIFIED,NULL,0));
 }
+// Teammate area names in the Multiplayer tab come from the room-zone table.
+static void area_names(void) {
+    char out[96];
+    // Every catalogued room finds its own zone entry (binary search over the whole table).
+    for(size_t i=0;i<sst_destination_room_zone_count();i++) {
+        const SstDestinationZone *z=sst_destination_room_zone_at(i);
+        assert(sst_destination_room_zone_find(z->stage,z->room)==z);
+    }
+    const SstDestinationZone *z=sst_destination_room_zone_find("F001r",3);
+    assert(z && !strcmp(z->zone,"Knight Academy") && !strcmp(z->region,"Skyloft"));
+    assert(sst_destination_area_name(out,sizeof out,"F001r",3)==strlen("Knight Academy, Skyloft"));
+    assert(!strcmp(out,"Knight Academy, Skyloft"));
+    // The region is left out when the zone already names it.
+    sst_destination_area_name(out,sizeof out,"F000",0);assert(!strcmp(out,"Skyloft"));
+    sst_destination_area_name(out,sizeof out,"D301",4);assert(!strcmp(out,"Sandship A (main), Lanayru"));
+    sst_destination_area_name(out,sizeof out,"S000",0);assert(!strcmp(out,"Goddess's Silent Realm, Sky"));
+    // Uncatalogued room or stage: raw but readable. Malformed or empty stage: no raw bytes echoed.
+    assert(!sst_destination_room_zone_find("F001r",200));
+    sst_destination_area_name(out,sizeof out,"F001r",200);assert(!strcmp(out,"F001r room 200"));
+    sst_destination_area_name(out,sizeof out,"Zz99",1);assert(!strcmp(out,"Zz99 room 1"));
+    sst_destination_area_name(out,sizeof out,"F0\x01",0);assert(!strcmp(out,"Unknown area"));
+    sst_destination_area_name(out,sizeof out,"F000/../x",0);assert(!strcmp(out,"Unknown area"));
+    sst_destination_area_name(out,sizeof out,"TOOLONGSTAGE",0);assert(!strcmp(out,"Unknown area"));
+    assert(!sst_destination_room_zone_find("F000",256) && !sst_destination_room_zone_find(NULL,0));
+    out[0]='x';assert(sst_destination_area_name(out,sizeof out,"",0)==0 && !out[0]);
+    out[0]='x';assert(sst_destination_area_name(out,sizeof out,NULL,0)==0 && !out[0]);
+    // Truncation keeps a terminator and reports the full length; a zero-size buffer is allowed.
+    char tiny[6];
+    assert(sst_destination_area_name(tiny,sizeof tiny,"F001r",3)==strlen("Knight Academy, Skyloft"));
+    assert(!strcmp(tiny,"Knigh"));
+    assert(sst_destination_area_name(NULL,0,"F001r",3)==strlen("Knight Academy, Skyloft"));
+}
+
 int main(void) {
-    native_anchors();tuple_and_bounds();search_and_filters();
+    native_anchors();tuple_and_bounds();search_and_filters();area_names();
     printf("destinations metadata: %zu native tuples, %zu room-zones; no native arrival/execution claim\n",
            sst_destination_count(),sst_destination_room_zone_count());
     return 0;

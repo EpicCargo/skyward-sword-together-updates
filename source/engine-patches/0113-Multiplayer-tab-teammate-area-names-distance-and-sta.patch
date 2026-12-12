@@ -1,0 +1,84 @@
+From e03ca6e86a90aabd4ef06163fac6a01b06f14b12 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Sat, 12 Dec 2026 01:42:03 -0500
+Subject: [PATCH] Multiplayer tab: teammate area names, distance and status
+
+The players table shows each teammate's area as a readable name from the
+destinations catalogue (raw stage/room in a tooltip), the distance when in
+the same area, and a Status column: playing, carrying, cutscene or menu,
+boss fight, Silent Realm, defeated, no updates (reconnecting or loading),
+another area, not in game. The host player list uses the same area names.
+Derived from SCENE/POSE already received; no protocol change.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/ui/multiplayer_tab.mm | 29 ++++++++++++++++++++++++-----
+ 1 file changed, 24 insertions(+), 5 deletions(-)
+
+diff --git a/runtime/ui/multiplayer_tab.mm b/runtime/ui/multiplayer_tab.mm
+index 3289a7e..e70b48a 100644
+--- a/runtime/ui/multiplayer_tab.mm
++++ b/runtime/ui/multiplayer_tab.mm
+@@ -13,6 +13,8 @@ extern "C" {
+ #include "../sst/sst_host.h"
+ #include "../sst/sst_world.h"
+ #include "../sst/sst_dev_tools.h"
++#include "../sst/sst_destinations.h"
++#include "../sst/sst_teammate.h"
+ #include "../sst/sst_notice.h"
+ #include "menu.h"
+ 
+@@ -111,8 +113,11 @@ void tab_multiplayer(float scale) {
+                 ImGui::TableNextRow();
+                 ImGui::TableNextColumn(); ImGui::Text("%s%s", hp[i].name, self ? " (you)" : "");
+                 ImGui::TableNextColumn();
+-                if (hp[i].stage[0]) ImGui::Text("%s / room %u", hp[i].stage, hp[i].room);
+-                else ImGui::TextDisabled("not in game");
++                char host_area[96];
++                if (sst_destination_area_name(host_area, sizeof host_area, hp[i].stage, hp[i].room)) {
++                    ImGui::TextUnformatted(host_area);
++                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s / room %u", hp[i].stage, hp[i].room);
++                } else ImGui::TextDisabled("not in game");
+                 ImGui::TableNextColumn(); ImGui::Text("%u:%02u:%02u", age / 3600, age / 60 % 60, age % 60);
+                 ImGui::TableNextColumn();
+                 ImGui::PushID(hp[i].id);
+@@ -196,10 +201,12 @@ void tab_multiplayer(float scale) {
+     ImGui::TextWrapped("Teleport to player moves only your position. It does not request their progress; normal story sharing still follows your settings.");
+     SstDevStatus travel_status=sst_dev_status();
+     ImGui::Text("Players (%d / %d)", n + (st == SST_ONLINE), SST_COOP_PLAYERS);
+-    if (ImGui::BeginTable("##sst_players", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
++    uint64_t roster_now = sst_now_ms();
++    if (ImGui::BeginTable("##sst_players", 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
+         ImGui::TableSetupColumn("Name");
+         ImGui::TableSetupColumn("Team");
+         ImGui::TableSetupColumn("Area");
++        ImGui::TableSetupColumn("Status");
+         ImGui::TableSetupColumn("Health");
+         ImGui::TableSetupColumn("Travel / recovery");
+         ImGui::TableHeadersRow();
+@@ -208,8 +215,20 @@ void tab_multiplayer(float scale) {
+             ImGui::TableNextColumn(); ImGui::TextUnformatted(ps[i].name);
+             ImGui::TableNextColumn(); ImGui::TextUnformatted(ps[i].team[0] ? ps[i].team : "-");
+             ImGui::TableNextColumn();
+-            if (ps[i].scene.stage[0]) ImGui::Text("%s / room %u", ps[i].scene.stage, ps[i].scene.room);
+-            else ImGui::TextDisabled("not in game");
++            // Area name, distance and status come from the SCENE/POSE already received (sst_teammate.c).
++            SstTeammateView mate = sst_teammate_view(&ps[i], st == SST_ONLINE, local.valid ? &local.scene : NULL,
++                                                     local.valid ? local.pose.pos : NULL, roster_now);
++            char area_name[96];
++            if (sst_destination_area_name(area_name, sizeof area_name, ps[i].scene.stage, ps[i].scene.room)) {
++                ImGui::TextUnformatted(area_name);
++                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s / room %u / layer %u", ps[i].scene.stage, ps[i].scene.room, ps[i].scene.layer);
++                if (mate.has_distance) ImGui::TextDisabled("Here, %.0f m away", mate.distance_m);
++                else if (mate.same_area) ImGui::TextDisabled("Here");
++            } else ImGui::TextDisabled("not in game");
++            ImGui::TableNextColumn();
++            if (mate.status == SST_TEAMMATE_PLAYING || mate.status == SST_TEAMMATE_CARRYING)
++                ImGui::TextUnformatted(sst_teammate_status_text(mate.status));
++            else ImGui::TextDisabled("%s", sst_teammate_status_text(mate.status));
+             ImGui::TableNextColumn();
+             if (ps[i].has_pose && ps[i].pose.max_health) ImGui::Text("%u/%u", ps[i].pose.health, ps[i].pose.max_health);
+             else ImGui::TextDisabled("-");
+-- 
+2.43.0
+

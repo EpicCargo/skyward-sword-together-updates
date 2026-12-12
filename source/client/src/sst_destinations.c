@@ -6908,6 +6908,30 @@ const SstDestination *sst_destination_find(const char *stage,unsigned room,unsig
 bool sst_destination_valid(const char *stage,unsigned room,unsigned layer,unsigned entrance) {
     return sst_destination_find(stage,room,layer,entrance)!=NULL;
 }
+const SstDestinationZone *sst_destination_room_zone_find(const char *stage,unsigned room) {
+    if(!stage_valid(stage) || room>255)return NULL;
+    size_t lo=0,hi=SST_ZONE_COUNT;
+    while(lo<hi) {
+        size_t mid=lo+(hi-lo)/2;const SstDestinationZone *z=&destination_zones[mid];
+        int c=strcmp(stage,z->stage);
+        if(!c)c=room==z->room?0:(room<z->room?-1:1);
+        if(!c)return z;
+        if(c<0)hi=mid;else lo=mid+1;
+    }
+    return NULL;
+}
+size_t sst_destination_area_name(char *out,size_t cap,const char *stage,unsigned room) {
+    int n;
+    if(!stage || !*stage)n=snprintf(out,cap,"%s","");
+    else if(!stage_valid(stage))n=snprintf(out,cap,"Unknown area");
+    else {
+        const SstDestinationZone *z=sst_destination_room_zone_find(stage,room);
+        if(!z)n=snprintf(out,cap,"%s room %u",stage,room);
+        else if(strstr(z->zone,z->region))n=snprintf(out,cap,"%s",z->zone);
+        else n=snprintf(out,cap,"%s, %s",z->zone,z->region);
+    }
+    return n<0?0:(size_t)n;
+}
 static unsigned char lower(unsigned char c) { return c>='A' && c<='Z'?(unsigned char)(c+'a'-'A'):c; }
 static bool space(unsigned char c) { return c==' ' || c=='\t' || c=='\n' || c=='\r' || c=='\v' || c=='\f'; }
 static bool contains(const char *value,const char *term,size_t length) {
@@ -6957,6 +6981,9 @@ bool sst_destination_catalog_valid(void) {
     size_t cursor=0;
     for(size_t i=0;i<SST_ZONE_COUNT;i++) {
         const SstDestinationZone *z=&destination_zones[i];
+        // room_zone_find binary-searches: (stage, room) strictly ascending.
+        if(i && (strcmp(destination_zones[i-1].stage,z->stage)>0 ||
+                 (!strcmp(destination_zones[i-1].stage,z->stage) && destination_zones[i-1].room>=z->room)))return false;
         if(!stage_valid(z->stage) || !z->region || !*z->region || !z->zone || !*z->zone ||
            z->first!=cursor || z->first>SST_DEST_COUNT || z->count>SST_DEST_COUNT-z->first ||
            (!z->count)!=((z->flags&SST_DEST_NO_SPAWN)!=0))return false;
