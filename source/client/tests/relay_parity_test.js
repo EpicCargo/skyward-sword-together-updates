@@ -1173,7 +1173,27 @@ class MemorySocket extends require('events').EventEmitter {
     return frames;
   }
 }
-async function relayMidPass(tagged, inFlags) {
+// A requester that disconnects mid-pass: the paused replay is dropped, a late 'drain' writes nothing.
+async function relayMidPassClose() {
+  const { server, rooms } = createRelay({ log: () => {} });
+  const sock = new MemorySocket();
+  try {
+    server.emit('connection', sock);
+    const hello = Buffer.alloc(2); hello.writeUInt16LE(PROTO);
+    sock.emit('data', frame(HELLO, hello, strBuf('A'), strBuf(ROOM), strBuf(TEAM), Buffer.alloc(16, 1)));
+    sock.read();
+    const chests = new Map(); for (let i = 0; i < 5388; i++) chests.set(i, 2);
+    rooms.get(ROOM).chests.set(TEAM, chests);
+    sock.writableLength = TX_MAX / 2 - 1100;
+    sock.emit('data', frame(WORLD_REQUEST, Buffer.from([1, 0, 0, 0])));
+    const p = [...rooms.get(ROOM).players.values()].find(o => o.name === 'A');
+    assert.ok(p && p.replay && p.replay.chests.left, 'request did not stall');
+    sock.destroy(); sock.read();
+    sock.emit('drain');
+    assert.strictEqual(sock.chunks.length, 0, 'a closed requester was written to');
+  } finally { await new Promise(r => server.close(() => r())); }
+}
+async function relayMidPass(tagged, inFlags, learned = false) {
   const { server, rooms } = createRelay({ log: m => process.env.SST_PARITY_TRACE && console.log(m) });
   const sock = new MemorySocket();
   try {
@@ -1190,7 +1210,7 @@ async function relayMidPass(tagged, inFlags) {
       for (const f of frames) {
         if (f.type === CHEST) { const i = f.body.readUInt16LE(2); s.chests.set(i, (s.chests.get(i) || 0) + 1); }
         else if (f.type === FLAG) { const k = f.body[2] << 16 | f.body.readUInt16LE(3); s.flags.set(k, (s.flags.get(k) || 0) + 1); }
-        else if (f.type === WORLD_DONE) s.done.push(f.body.readUInt32LE(0));
+        else if (f.type === WORLD_DONE) { s.done.push(f.body.readUInt32LE(0)); s.flagsBeforeDone = s.flags.size; }
       }
     };
     const req = tag => { const b = Buffer.alloc(tag ? 4 : 0); if (tag) b.writeUInt32LE(tag); sock.emit('data', frame(WORLD_REQUEST, b)); };
@@ -1202,6 +1222,13 @@ async function relayMidPass(tagged, inFlags) {
     else assert.ok(s.chests.size > 1 && s.chests.size < CHESTS && !s.flags.size, 'request 1 did not stall in the chests');
     // The game discarded all of that and asks again while the pass is still running.
     s = seen();
+    if (learned) {
+      // Keys change under the pass: one learned below the cursor and one above, and a cached flag
+      // cleared (a quest chest claim), so the next request sees a new key array.
+      for (const k of [5, 16 * 65536 - 3]) flags.set(k, k % 255 + 1);
+      for (const k of [97 * 50, 97 * 51, 97 * 52]) flags.delete(k);
+      flags.sorted = null;
+    }
     req(tagged ? 2 : 0);
     for (let rounds = 0; rounds < 100000; rounds++) {
       const frames = sock.read(4096);
@@ -1215,6 +1242,8 @@ async function relayMidPass(tagged, inFlags) {
     assert.strictEqual(s.flags.size, flags.size, `${s.flags.size} of ${flags.size} flags after the request`);
     assert.ok([...s.flags.values()].every(n => n === 1), 'a flag replayed twice');
     assert.deepStrictEqual(s.done, [tagged ? 2 : 1]);
+    // The marker follows every flag of its own turn (all of them for a tagged request 2).
+    if (tagged) assert.strictEqual(s.flagsBeforeDone, flags.size, 'WORLD_DONE before the end of its flag turn');
   } finally {
     sock.destroy();
     await new Promise(r => server.close(() => r()));
@@ -1350,10 +1379,13 @@ async function versionGate(backend) {
   catch (e) { failures++; console.error(`RELAY UDP TEAMS FAIL: ${e.message}`); }
   try { await relayOnly(); console.log('relay-only ok: malformed 0x32/0x34 ignored without disconnect, team scoping, per-team four-player cap'); }
   catch (e) { failures++; console.error(`RELAY-ONLY FAIL: ${e.message}`); }
-  for (const [tagged, inFlags] of [[false, false], [true, false], [false, true], [true, true]]) {
-    try { await relayMidPass(tagged, inFlags); console.log(`relay mid-pass ok: ${tagged ? 'tagged' : 'untagged'} request in the ${inFlags ? 'flag' : 'chest'} pass replays every chest and flag once`); }
-    catch (e) { failures++; console.error(`RELAY MID-PASS FAIL (${tagged ? 'tagged' : 'untagged'}, ${inFlags ? 'flags' : 'chests'}): ${e.message}`); }
+  for (const learned of [false, true]) for (const [tagged, inFlags] of [[false, false], [true, false], [false, true], [true, true]]) {
+    const what = `${tagged ? 'tagged' : 'untagged'} request in the ${inFlags ? 'flag' : 'chest'} pass${learned ? ' after flags changed' : ''}`;
+    try { await relayMidPass(tagged, inFlags, learned); console.log(`relay mid-pass ok: ${what} replays every chest and flag once`); }
+    catch (e) { failures++; console.error(`RELAY MID-PASS FAIL (${what}): ${e.message}`); }
   }
+  try { await relayMidPassClose(); console.log('relay mid-pass close ok: a requester leaving mid-pass gets nothing more'); }
+  catch (e) { failures++; console.error(`RELAY MID-PASS CLOSE FAIL: ${e.message}`); }
   try { await relaySlowReader(); console.log('relay slow reader ok: released at 128 KiB, seat freed, large replay paced to WORLD_DONE'); }
   catch (e) { failures++; console.error(`RELAY SLOW READER FAIL: ${e.message}`); }
   if (failures) { console.error(`relay parity: ${failures} failure(s)`); process.exit(1); }

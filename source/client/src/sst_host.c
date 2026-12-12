@@ -634,6 +634,8 @@ static void receive_frame(Host *h, Peer *p, unsigned type, const uint8_t *b, siz
         // resumes, so the part of a pass already sent is not covered. A pass in progress is
         // extended to one full turn from its cursor (wrapping), not restarted, and a later untagged
         // request does not hold back an earlier token: done_left counts that token's own turn.
+        // Each request re-owes one chest turn (at most ~59 KB) before the flags move on, so a reader
+        // slower than that per refresh (the 1 s recovery refresh) holds its flags and marker back.
         if (!p->chest_left) p->chest_at = 0;
         p->chest_left = SST_CHESTS;
         if (!p->flag_left) p->flag_at = 0;

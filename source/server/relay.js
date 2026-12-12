@@ -856,8 +856,17 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true, idleTimeoutMs
     // The key order is cached per team until a new key arrives: a flood of requests must not sort a
     // large cache once per request (it blocked the relay for seconds). pump() skips deleted keys.
     w.chests = extendPass(w.chests, sortedKeys(chestCache(p)));
+    const before = w.flags;
     w.flags = extendPass(w.flags, sortedKeys(teamCache(p)));
-    if (body.length === 4) { w.cookie = Buffer.from(body); w.doneLeft = w.flags.left; }
+    const f = w.flags, n = f.keys.length;
+    if (body.length === 4) {
+      w.cookie = Buffer.from(body); w.doneLeft = f.left; w.doneKey = n ? f.keys[f.at % n] : 0; w.doneMoved = false;
+    } else if (w.cookie && before && f.keys !== before.keys) {
+      // Keys learned (or quest flags cleared) since the token's turn began: recount what is left of
+      // it in the new array, up to the key it started at, so the marker is neither early nor lost.
+      const end = n ? lowerBound(f.keys, w.doneKey) % n : 0, d = n ? (end - f.at % n + n) % n : 0;
+      w.doneLeft = d || w.doneMoved ? d : n;
+    }
     w.snapshot = true;
     pump(p);
   }
@@ -868,10 +877,14 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true, idleTimeoutMs
     let at = 0;
     if (pass && pass.left) {
       const next = pass.keys[pass.at % pass.keys.length];
-      if (keys === pass.keys) at = pass.at % keys.length;
-      else { let hi = keys.length; while (at < hi) { const mid = (at + hi) >> 1; if (keys[mid] < next) at = mid + 1; else hi = mid; } }
+      at = keys === pass.keys ? pass.at % keys.length : lowerBound(keys, next);
     }
     return { keys, at, left: keys.length };
+  }
+  function lowerBound(keys, key) {
+    let at = 0, hi = keys.length;
+    while (at < hi) { const mid = (at + hi) >> 1; if (keys[mid] < key) at = mid + 1; else hi = mid; }
+    return at;
   }
   function passNext(pass) {
     const key = pass.keys[pass.at++ % pass.keys.length];
@@ -904,8 +917,9 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true, idleTimeoutMs
     while (w.flags.left && room()) {
       const key = passNext(w.flags), value = cache.get(key);
       if (value) send(p, forwarded(T.FLAG, sys, Buffer.from([key >>> 16, key & 0xff, (key >>> 8) & 0xff, value])));
-      if (w.cookie) { w.doneLeft--; done(); }
+      if (w.cookie) { w.doneLeft--; w.doneMoved = true; done(); }
     }
+    if (!w.flags.left && w.cookie) { w.doneLeft = 0; done(); } // never strand a token at the end of a pass
     if (p.replay === w && !w.chests.left && !w.snapshot && !w.flags.left) p.replay = null;
   }
   function others(p) { return [...room(p.room).players.values()].filter(o => o !== p && o.sock); }

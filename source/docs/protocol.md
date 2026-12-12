@@ -743,7 +743,8 @@ a second request arriving mid-replay never overflows it. Everything sent after a
 complete cache, each chest and flag once (the game drops what it cannot apply while loading and asks
 again once progress resumes): a request in the middle of a pass extends the chest and flag passes to
 one full turn from their cursors, wrapping round, rather than restarting them. Only the latest
-token is acknowledged, after its own full flag turn; later untagged requests never hold it back.
+token is acknowledged, after its own full flag turn; later untagged requests never hold it back,
+though each re-owes one chest turn (at most about 59 KB) before the flags continue.
 The Node relay paces and extends its replay the same way. All messages use reliable TCP.
 
 The request sent after every handshake is tagged too (same form, no wire change), with its own
