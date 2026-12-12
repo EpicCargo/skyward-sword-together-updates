@@ -742,10 +742,13 @@ The embedded host emits it after its complete incremental flag-cache cursor, wit
 cached CHEST and fresh cached teammate poses already queued ahead of it. The whole replay (CHEST by
 index, teammate poses, the area's pickup receipts, FLAG by key, WORLD_DONE) is paced against the
 128 KiB per-peer send queue: each step runs only while it is under half full, so a maximal state or
-a second request arriving mid-replay never overflows it. A chest pass in progress is not restarted by
-a later request (the cache is write-once per index and new claims are forwarded live); a tagged
-request restarts the flag cursor and only its own token is acknowledged. The Node
-relay emits it after its synchronous team-cache replay. All messages use reliable TCP.
+a second request arriving mid-replay never overflows it. Everything sent after a request is the
+complete cache, each chest and flag once (the game drops what it cannot apply while loading and asks
+again once progress resumes): a request in the middle of a pass extends the chest and flag passes to
+one full turn from their cursors, wrapping round, rather than restarting them. Only the latest
+token is acknowledged, after its own full flag turn; later untagged requests never hold it back,
+though each re-owes one chest turn (at most about 59 KB) before the flags continue.
+The Node relay paces and extends its replay the same way. All messages use reliable TCP.
 
 The request sent after every handshake is tagged too (same form, no wire change), with its own
 token from the same serial as tracked requests, so the client can tell when the join catch-up ends.

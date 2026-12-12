@@ -109,7 +109,7 @@ static bool starve; // a starved UDP budget: POSE/MOTION spill to TCP (motion_sp
 static void prime_peer(Peer *p, uint16_t id) {
     if (p->fd == SST_INVALID_SOCKET) { p->fd = open("/dev/null", O_RDWR); if (p->fd < 0) FUZZ_FAIL("open"); }
     p->id = id; p->closing = false; p->scene = area; p->has_pose = true; p->last_pose = sst_now_ms();
-    p->last_rx = p->last_pose; p->last_request = 0; p->catchup = -1; p->world_cookie = 0;
+    p->last_rx = p->last_pose; p->last_request = 0; p->chest_left = p->flag_left = p->done_left = 0; p->world_cookie = 0;
     pose36(p->pose, 100); p->pose[34] = SST_MOTION_CAPABLE; // eligible enemy-motion owner
     snprintf(p->name, sizeof p->name, "peer%u", id); snprintf(p->team, sizeof p->team, "team");
     memset(p->session, id, 16);
@@ -158,7 +158,7 @@ static uint64_t fingerprint(const Peer *from) {
 #define MIX(x) do { const uint8_t *_p = (const uint8_t *)&(x); for (size_t _i = 0; _i < sizeof(x); _i++) f = (f ^ _p[_i]) * 1099511628211ull; } while (0)
     for (unsigned i = 0; i < CONNECTIONS; i++) MIX(h->peer[i].tx_n);
     MIX(from->id); MIX(from->pose); MIX(from->scene); MIX(from->udp_ready); MIX(from->udp_cookie);
-    MIX(from->udp_scene_ready); MIX(from->motion_accepted_at); MIX(from->world_cookie); MIX(from->catchup); MIX(from->last_request);
+    MIX(from->udp_scene_ready); MIX(from->motion_accepted_at); MIX(from->world_cookie); MIX(from->flag_at); MIX(from->flag_left); MIX(from->chest_left); MIX(from->last_request);
 #undef MIX
     return f;
 }
