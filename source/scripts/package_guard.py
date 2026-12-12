@@ -7,7 +7,9 @@ Scans folders and ZIP files (nested ZIPs included) for:
   * file headers (NSO0, NRO0, PFS0, HFS0, XCI HEAD, decrypted NCA, IVFC,
     NCZ, Yaz0/SARC/BFRES/BNTX/MSBT game formats, NPDM META);
   * the NX key file format (prod.keys / title.keys lines, whatever the name);
+  * game libraries renamed away from skygame*/lasgame*, by the DLL name in their PE export table;
   * symlinks, special files, unsafe ZIP names and unreadable archives;
+  * personal info in ZIP metadata too (archive and member comments, extra fields);
   * personal info: home folders such as /home/<name>/ or C:\\Users\\<name>\\ (also behind
     \\\\PC\\c$ admin shares, UNC hosts or URL-encoded), and
     email addresses in first-party text files.
@@ -21,6 +23,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import stat
+import struct
 import sys
 import tempfile
 import zipfile
@@ -129,6 +132,8 @@ EMAILS_OK = {b'git@github.com', b'git@gitlab.com', b'git@bitbucket.org', b'norep
 TEXT_SUFFIXES = {'.txt', '.md', '.json', '.py', '.c', '.h', '.inc', '.ini', '.cfg', '.toml', '.yml',
                  '.yaml', '.sh', '.bat', '.cmd', '.ps1', '.mjs', '.js', '.html', '.csv', '.tsv', '.xml', ''}
 CHUNK = 4 * 1024 * 1024
+# Bytes kept from the PE export directory onwards; the DLL name normally follows it closely.
+PE_EXPORT_WINDOW = 0x10000
 OVERLAP = 256
 MAX_NESTED_DEPTH = 4
 
@@ -177,6 +182,67 @@ def header_reason(head):
         if head[offset:offset + len(magic)] == magic:
             return description + ' (' + magic.decode() + ' at 0x%x)' % offset
     return None
+
+
+class PeExports:
+    """Find the DLL name a PE file records for itself (its export directory Name field).
+
+    The name is set by the linker and survives renaming the file, so a skygame.dll
+    shipped as runtime/helper.dll is still recognised. Bytes are collected while the
+    file streams past; only an export name outside that window costs one seek.
+    """
+
+    def __init__(self, head):
+        self.sections, self.start = [], None
+        try:
+            if head[:2] != b'MZ':
+                return
+            pe = struct.unpack_from('<I', head, 0x3c)[0]
+            if head[pe:pe + 4] != b'PE\0\0':
+                return
+            count, optional_size = struct.unpack_from('<H', head, pe + 6)[0], struct.unpack_from('<H', head, pe + 20)[0]
+            optional = pe + 24
+            directories = optional + {0x10b: 96, 0x20b: 112}[struct.unpack_from('<H', head, optional)[0]]
+            if struct.unpack_from('<I', head, optional + (92 if directories - optional == 96 else 108))[0] < 1:
+                return
+            export_rva = struct.unpack_from('<I', head, directories)[0]
+            table = optional + optional_size
+            for index in range(min(count, 96)):
+                size, address, raw_size, raw = struct.unpack_from('<IIII', head, table + index * 40 + 8)
+                self.sections.append((address, max(size, raw_size), raw))
+            self.start = self.offset(export_rva) if export_rva else None
+        except (struct.error, KeyError):
+            self.sections, self.start = [], None
+        self.window = bytearray()
+
+    def offset(self, rva):
+        for address, size, raw in self.sections:
+            if address <= rva < address + size:
+                return raw + rva - address
+        return None
+
+    def feed(self, position, block):
+        if self.start is None or len(self.window) >= PE_EXPORT_WINDOW:
+            return
+        begin = max(self.start + len(self.window), position)
+        if begin < position + len(block) and begin == self.start + len(self.window):
+            self.window += block[begin - position:begin - position + PE_EXPORT_WINDOW - len(self.window)]
+
+    def name(self, stream):
+        if self.start is None or len(self.window) < 16:
+            return None
+        at = self.offset(struct.unpack_from('<I', self.window, 12)[0])
+        if at is None:
+            return None
+        if self.start <= at < self.start + len(self.window):
+            raw = bytes(self.window[at - self.start:at - self.start + 260])
+        else:
+            try:
+                stream.seek(at)
+                raw = stream.read(260)
+            except (OSError, ValueError, AttributeError, zipfile.BadZipFile):
+                return None
+        return raw.split(b'\0', 1)[0].decode('ascii', 'replace') or None
 
 
 def key_reason(data):
@@ -240,9 +306,13 @@ class Scanner:
         check_email = self.pii != 'off' and text_like and not is_notice(relative)
         users, emails = set(), set()
         key_buffer = bytearray() if size <= KEY_SCAN_LIMIT else None
+        exports = PeExports(head)
         tail = b''
         block = head
+        position = 0
         while block:
+            exports.feed(position, block)
+            position += len(block)
             if key_buffer is not None:
                 key_buffer += block
             window = tail + block
@@ -263,6 +333,9 @@ class Scanner:
             reason = key_reason(bytes(key_buffer))
             if reason:
                 self.add(location, reason)
+        exported = exports.name(stream)
+        if exported and exported.lower().startswith(FORBIDDEN_PREFIXES):
+            self.add(location, 'game library by its PE export name "' + exported + '"')
         for user in sorted(users):
             note = UPSTREAM_USERS.get(user.casefold())
             if note:
@@ -273,6 +346,22 @@ class Scanner:
         for email in sorted(emails):
             self.personal(location, 'email address "' + email + '"')
 
+    def scan_metadata(self, location, data, emails=True):
+        """Home folders and email addresses in ZIP comments and extra fields; home folders in names."""
+        if self.pii == 'off' or not data.strip(b'\n'):
+            return
+        users = set()
+        for match in HOME_PATH.finditer(data):
+            if not URL_BEFORE.search(data, max(0, match.start() - 256), match.start()):
+                user = match.group(1).decode('utf-8', 'replace').strip()
+                if user.casefold() not in self.allowed and user.casefold() not in UPSTREAM_USERS:
+                    users.add(user)
+        for user in sorted(users):
+            self.personal(location, 'personal home folder path for user "' + user + '"')
+        for match in (EMAIL.finditer(data) if emails else ()):
+            if match.group(0).lower() not in EMAILS_OK and not EMAIL_DOMAINS_OK.search(match.group(2)):
+                self.personal(location, 'email address "' + match.group(0).decode('ascii', 'replace') + '"')
+
     # -- containers --------------------------------------------------------------
     def scan_zip_file(self, file, prefix, depth):
         try:
@@ -282,9 +371,12 @@ class Scanner:
             return
         with archive:
             seen = set()
+            self.scan_metadata(prefix.rstrip('!') + ' (ZIP comment)', archive.comment)
             for info in archive.infolist():
                 name = info.filename
                 location = prefix + name
+                self.scan_metadata(location + ' (ZIP member name)', ('/' + name).encode('utf-8', 'replace'), emails=False)
+                self.scan_metadata(location + ' (ZIP member comment)', info.comment + b'\n' + info.extra)
                 if (not name or '\0' in name or '\\' in name or name.startswith('/') or
                         re.match(r'^[A-Za-z]:', name) or any(part == '..' for part in name.split('/'))):
                     self.add(location, 'unsafe ZIP member name')

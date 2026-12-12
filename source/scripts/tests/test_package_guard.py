@@ -48,6 +48,29 @@ def at(offset, magic, size=0x4100):
     return bytes(data)
 
 
+def pe(export_name, name_distance=40, size=None):
+    """Synthetic PE32+ DLL whose export directory names it export_name (no code, no game data)."""
+    import struct
+    raw, rva = 0x400, 0x1000
+    span = name_distance + len(export_name) + 1
+    data = bytearray(max(size or 0, raw + span + 0x10))
+    data[:2] = b'MZ'
+    struct.pack_into('<I', data, 0x3c, 0x80)
+    data[0x80:0x84] = b'PE\0\0'
+    struct.pack_into('<HH', data, 0x84, 0x8664, 1)
+    struct.pack_into('<H', data, 0x94, 240)
+    optional = 0x98
+    struct.pack_into('<H', data, optional, 0x20b)
+    struct.pack_into('<I', data, optional + 108, 16)
+    struct.pack_into('<II', data, optional + 112, rva, 40)
+    section = optional + 240
+    data[section:section + 8] = b'.edata\0\0'
+    struct.pack_into('<IIII', data, section + 8, span, rva, span, raw)
+    struct.pack_into('<I', data, raw + 12, rva + name_distance)
+    data[raw + name_distance:raw + name_distance + len(export_name)] = export_name.encode()
+    return bytes(data)
+
+
 class Fixture(unittest.TestCase):
     def setUp(self):
         self._folder = tempfile.TemporaryDirectory(prefix='sst-guard-test-')
@@ -259,6 +282,69 @@ class PersonalInfoTests(Fixture):
         self.put('mail3/notes.txt', mail('git', 'github.com') + b':x and ' + mail('123+x', 'users.noreply.github.com'))
         self.put('mail3/blob.dll', b'MZ\0\0' + mail('someone.real', 'gmail.com'))
         self.assertClean(self.root / 'mail3')
+
+
+class RenamedLibraryTests(Fixture):
+    def test_renamed_game_library_is_blocked_by_its_export_name(self):
+        for export in ('skygame.dll', 'SkyGame.dll', 'lasgame.dll'):
+            with self.subTest(export=export):
+                folder = self.put('renamed-%s/runtime/helper.dll' % export, pe(export)).parents[1]
+                self.assertBlocked(folder, 'export name')
+
+    def test_export_name_far_from_the_directory_is_still_found(self):
+        # Past the streamed window: the guard seeks back for the name, in folders and in ZIPs.
+        data = pe('skygame.dll', name_distance=0x30000, size=0x40000)
+        self.assertBlocked(self.put('far/runtime/x.dll', data).parent, 'export name')
+        archive = self.root / 'far.zip'
+        with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as z:
+            z.writestr('SST/runtime/x.dll', data)
+        self.assertBlocked(archive, 'export name')
+
+    def test_renamed_game_library_in_a_nested_zip_is_blocked(self):
+        inner = io.BytesIO()
+        with zipfile.ZipFile(inner, 'w') as z:
+            z.writestr('lib/support.dll', pe('skygame.dll'))
+        archive = self.root / 'outer.zip'
+        with zipfile.ZipFile(archive, 'w') as z:
+            z.writestr('SST/runtime.zip', inner.getvalue())
+        self.assertBlocked(archive, 'export name')
+
+    def test_other_libraries_and_broken_headers_pass(self):
+        self.put('ok/avcodec-61.dll', pe('avcodec-61.dll'))
+        self.put('ok/skyrecomp.exe', pe('skyrecomp.exe'))
+        self.put('ok/short.dll', b'MZ' + b'\xff' * 100)
+        self.put('ok/truncated.dll', pe('skygame.dll')[:0x300])
+        self.assertClean(self.root / 'ok')
+
+
+class ZipMetadataTests(Fixture):
+    def zip_with(self, name, comment=b'', member_comment=b'', extra=b''):
+        archive = self.root / name
+        with zipfile.ZipFile(archive, 'w') as z:
+            info = zipfile.ZipInfo('SST/readme.txt')
+            info.comment, info.extra = member_comment, extra
+            z.writestr(info, b'public')
+            z.comment = comment
+        return archive
+
+    def test_home_paths_and_addresses_in_zip_metadata_are_blocked(self):
+        self.assertBlocked(self.zip_with('a.zip', comment=b'built in ' + home('realperson')), 'home folder')
+        self.assertBlocked(self.zip_with('b.zip', member_comment=home('realperson', 'win')), 'home folder')
+        self.assertBlocked(self.zip_with('c.zip', member_comment=b'by ' + mail('someone.real', 'gmail.com')), 'email')
+        self.assertBlocked(self.zip_with('d.zip', extra=b'\x99\x99\x20\x00' + home('realperson').ljust(32, b'/')), 'home folder')
+
+    def test_absolute_path_stored_without_its_leading_slash_is_blocked(self):
+        archive = self.root / 'e.zip'
+        with zipfile.ZipFile(archive, 'w') as z:
+            z.writestr(home('realperson').decode().lstrip('/') + '/SST/readme.txt', b'public')
+        self.assertBlocked(archive, 'home folder')
+
+    def test_plain_metadata_passes(self):
+        self.assertClean(self.zip_with('f.zip', comment=b'SST test build', member_comment=b'icon' + mail('2x', 'png')[2:]))
+        archive = self.root / 'g.zip'
+        with zipfile.ZipFile(archive, 'w') as z:
+            z.writestr('SST/icons/icon' + chr(64) + '2x.png', b'public')
+        self.assertClean(archive)
 
 
 class CommandLineTests(Fixture):
