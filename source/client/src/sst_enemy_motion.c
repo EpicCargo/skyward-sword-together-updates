@@ -65,6 +65,31 @@ uint16_t sst_motion_owner_sticky(uint16_t mine, bool eligible, const SstScene *s
     }
     return sst_motion_pick_owner_sticky(c, n, team, scene, now, incumbent);
 }
+bool sst_motion_join_listening(uint64_t *since, SstScene *since_area, uint16_t mine, bool eligible,
+                               const SstScene *area, uint64_t now, uint16_t incumbent) {
+    if (!since || !since_area) return false;
+    if (!eligible || !area) { *since = 0; return false; }
+    if (!*since || !sst_world_same_area(since_area, area)) { *since = now ? now : 1; *since_area = *area; }
+    return incumbent != mine && (now < *since || now - *since < SST_MOTION_JOIN_MS);
+}
+bool sst_motion_area_pending(uint16_t mine, const SstScene *area, const char *team,
+                             const SstPlayer *ps, int count) {
+    if (!area || !team || count <= 0 || !ps) return false;
+    for (int i = 0; i < count; i++) {
+        const SstPlayer *p = &ps[i];
+        if (p->active && p->id && p->id != mine && !p->has_pose && !strcmp(p->team, team) &&
+            sst_world_same_area(&p->scene, area)) return true;
+    }
+    return false;
+}
+uint16_t sst_motion_join_owner(uint16_t mine, bool eligible, bool listening, const SstScene *area,
+                               const char *team, const SstPlayer *ps, int count, uint64_t now,
+                               uint16_t incumbent) {
+    uint16_t owner = sst_motion_owner_sticky(mine, eligible && !listening, area, team, ps, count, now, incumbent);
+    if (eligible && listening && !owner && !sst_motion_area_pending(mine, area, team, ps, count))
+        owner = sst_motion_owner_sticky(mine, true, area, team, ps, count, now, incumbent); // alone: own now
+    return owner;
+}
 void sst_motion_begin_at(SstMotionState *s, const SstScene *scene, uint32_t load, uint16_t owner, uint64_t now) {
     if (!s) return;
     if (!scene) { memset(s, 0, sizeof *s); return; }
