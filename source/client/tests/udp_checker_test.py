@@ -20,7 +20,10 @@ def main():
     for name, command, rejects_room in [("host", host_command, True), ("relay", relay_command, False)]:
         check_backend(name, command, checker, rejects_room)
     refused(checker)
-    print("UDP checker PASS: UDP works / not offered / blocked (built-in host and Node relay), refused and wrong room reported specifically")
+    silent_host(checker)
+    connect_timeout(checker)
+    print("UDP checker PASS: UDP works / not offered / blocked (built-in host and Node relay), refused, "
+          "silent host, connect timeout and wrong room reported specifically")
 
 
 def check_backend(name, command, checker, rejects_room):
@@ -122,6 +125,57 @@ def refused(checker):
         result = subprocess.run(checker+[f"127.0.0.1:{port}"], capture_output=True,text=True,timeout=15)
     assert result.returncode == 1, result
     assert "Connection refused" in result.stderr and "Hint: The TCP connection was refused" in result.stderr, result
+
+
+def silent_host(checker):
+    """TCP accepts, then nothing: the checker reports a handshake timeout, not a refusal or a hang."""
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(4)
+        port = listener.getsockname()[1]
+        held = []
+        stop = threading.Event()
+        def hold():
+            while not stop.is_set():
+                try:
+                    held.append(listener.accept()[0])
+                except OSError:
+                    return
+        threading.Thread(target=hold, daemon=True).start()
+        try:
+            result = subprocess.run(checker+[f"127.0.0.1:{port}"], capture_output=True, text=True, timeout=30,
+                                    env=os.environ | {"SST_HANDSHAKE_TIMEOUT_MS": "2000"})
+        finally:
+            stop.set()
+            for client in held:
+                client.close()
+    assert result.returncode == 1, result
+    assert "sent no co-op welcome within 2000 ms" in result.stderr, result
+    assert "Hint: TCP connected, but no valid co-op welcome arrived" in result.stderr, result
+
+
+def connect_timeout(checker):
+    """SYNs to a listener whose accept queue is full are dropped, so connect itself times out."""
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(0)
+        port = listener.getsockname()[1]
+        fillers = []
+        try:
+            # Linux keeps backlog+1 completed connections; fill the queue (never accepted).
+            for _ in range(4):
+                filler = socket.socket()
+                filler.setblocking(False)
+                filler.connect_ex(("127.0.0.1", port))
+                fillers.append(filler)
+            result = subprocess.run(checker+[f"127.0.0.1:{port}"], capture_output=True, text=True, timeout=30,
+                                    env=os.environ | {"SST_CONNECT_TIMEOUT_MS": "1500"})
+        finally:
+            for filler in fillers:
+                filler.close()
+    assert result.returncode == 1, result
+    assert f"connect 127.0.0.1:{port}: timed out" in result.stderr, result
+    assert "Hint: No TCP reply arrived before any co-op handshake" in result.stderr, result
 
 
 if __name__ == "__main__":
