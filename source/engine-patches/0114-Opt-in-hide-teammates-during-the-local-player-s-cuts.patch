@@ -1,0 +1,85 @@
+From dd1c2a12cc130b2bd66707a4f972d80804b947df Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Sat, 12 Dec 2026 01:42:30 -0500
+Subject: [PATCH] Opt-in: hide teammates during the local player's cutscenes
+
+Reports event && !trial && opt-in to sst_remote_set_event_hide each world tick
+and false on offline/loading ticks. Multiplayer tab checkbox (default off).
+SST_TRACE logs raw event-manager words on change to find a cutscene/dialogue split.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/hle/sst_world.c       | 17 +++++++++++++++++
+ runtime/ui/multiplayer_tab.mm |  2 ++
+ 2 files changed, 19 insertions(+)
+
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index 15aa4d3..e2832d9 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -6,6 +6,7 @@
+ #include "../sst/sst_enemy_motion.h"
+ #include "../sst/sst_enemy_anim.h"
+ #include "../sst/sst_scene_history.h"
++#include "../sst/sst_remote.h"
+ #include <ctype.h>
+ #include <math.h>
+ #include <string.h>
+@@ -2100,6 +2101,17 @@ static bool event_active(void) {
+     uint64_t e = r64(0x700182ded8ull);
+     return !ptr(e, 0x24c) || r32(e + 0x248) != 0;
+ }
++// SST_TRACE only: raw event-manager words on every change, so a live run can tell a cutscene from
++// NPC dialogue (no verified field does yet; the opt-in teammate hide covers both).
++static void event_trace(void) {
++    static uint32_t last[8]; static bool have;
++    if (!ENV("SST_TRACE")) return;
++    uint64_t e = r64(0x700182ded8ull); uint32_t w[8] = {0};
++    if (ptr(e, 0x260)) for (unsigned i = 0; i < 8; i++) w[i] = r32(e + 0x240 + 4 * i);
++    if (have && !memcmp(w, last, sizeof w)) return;
++    memcpy(last, w, sizeof w); have = true;
++    LOG("[sst-event] e+0x240: %08x %08x %08x %08x %08x %08x %08x %08x\n", w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
++}
+ static bool valid_stage(const char *s) {
+     size_t n = strnlen(s, SST_STR);
+     if (n < 2 || n > 7 || (s[0] != 'F' && s[0] != 'D')) return false;
+@@ -2751,6 +2763,7 @@ void sst_world_game_tick(Cpu *c) {
+         sst_world_rewards_set((SstRewardStatus){.pause = SST_REWARDS_OFFLINE});
+         recovery = 0; memset(&enemy_inbox, 0, sizeof enemy_inbox);
+         recovery_load_action = SST_RECOVER_NONE;
++        sst_remote_set_event_hide(false);
+         offline_scenes(now, progress, file_hold); // keeps scene_primed only while observing
+         motion_clear(); sst_net_poll_motion(NULL, NULL); goto done;
+     }
+@@ -2761,11 +2774,15 @@ void sst_world_game_tick(Cpu *c) {
+         prop_tick((SstLocal){0}, 0, false, false);
+         pickup_tick(c,(SstLocal){0},0,false);
+         sst_world_rewards_set((SstRewardStatus){.pause = SST_REWARDS_LOADING});
++        sst_remote_set_event_hide(false);
+         scene_primed = false; memset(&enemy_inbox, 0, sizeof enemy_inbox); sst_net_poll_enemies(discard_enemy, NULL);
+         motion_clear(); sst_net_poll_motion(NULL, NULL); goto done;
+     }
+     bool event = event_active(), paused = native_paused(), trial = sst_world_trial_stage(l.scene.stage);
+     sst_world_set_event(event || paused || trial);
++    // Opt-in (default off): hide teammates during my own cutscene/dialogue, not the map or a trial.
++    sst_remote_set_event_hide(event && !trial && sst_game_hide_peers_in_events());
++    event_trace();
+     if (event || paused) area_request_at = now + 250;
+     bool raw_boss = false;
+     if (trial) {
+diff --git a/runtime/ui/multiplayer_tab.mm b/runtime/ui/multiplayer_tab.mm
+index 3289a7e..aee284a 100644
+--- a/runtime/ui/multiplayer_tab.mm
++++ b/runtime/ui/multiplayer_tab.mm
+@@ -134,6 +134,8 @@ void tab_multiplayer(float scale) {
+     }
+     if (ImGui::Checkbox("Show player names", &g_sst.show_names)) settings_save();
+     if (ImGui::Checkbox("Show remote characters", &g_sst.show_avatars)) settings_save();
++    if (ImGui::Checkbox("Hide teammates during my cutscenes", &g_sst.hide_peers_in_events)) settings_save();
++    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Off by default. Hides teammates on your screen while your own cutscene or NPC dialogue plays; they reappear when it ends. SST_HIDE_PEERS_IN_EVENTS=1 also turns it on.");
+     if (ImGui::Checkbox("Show connection notices", &g_sst.show_notices)) settings_save();
+     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Brief on-screen messages when the co-op link drops or returns and when teammates join or leave.");
+     if (ImGui::Checkbox("Share carried pots and barrels", &g_sst.sync_props)) settings_save();
+-- 
+2.43.0
+

@@ -432,6 +432,7 @@ static void test_settings(void) {
     g_sst.show_avatars = true;
     g_sst.sync_enemy_motion = true;
     g_sst.show_notices = true;
+    g_sst.hide_peers_in_events = true;
     sst_settings_save(f);
     rewind(f);
     memset(&g_sst, 0, sizeof g_sst);
@@ -450,7 +451,20 @@ static void test_settings(void) {
     CHECK(g_sst.sync_enemy_motion);
     CHECK(g_sst.show_notices);
     CHECK(g_sst.use_udp);
+    CHECK(g_sst.hide_peers_in_events);
     CHECK(!sst_settings_load("fullscreen", "1"));
+    // Hiding teammates during my events is an open user decision: off unless opted in.
+    SstSettings saved = g_sst;
+    unsetenv("SST_HIDE_PEERS_IN_EVENTS");
+    memset(&g_sst, 0, sizeof g_sst);
+    CHECK(!sst_game_hide_peers_in_events()); // absent key: off
+    CHECK(sst_settings_load("sst_hide_peers_in_events", "1") && sst_game_hide_peers_in_events());
+    CHECK(sst_settings_load("sst_hide_peers_in_events", "0") && !sst_game_hide_peers_in_events());
+    setenv("SST_HIDE_PEERS_IN_EVENTS", "0", 1); CHECK(!sst_game_hide_peers_in_events());
+    setenv("SST_HIDE_PEERS_IN_EVENTS", "", 1); CHECK(!sst_game_hide_peers_in_events());
+    setenv("SST_HIDE_PEERS_IN_EVENTS", "1", 1); CHECK(sst_game_hide_peers_in_events());
+    unsetenv("SST_HIDE_PEERS_IN_EVENTS");
+    g_sst = saved;
 }
 
 int main(void) {

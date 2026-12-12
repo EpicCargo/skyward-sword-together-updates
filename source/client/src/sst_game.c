@@ -542,6 +542,11 @@ void sst_frame(uint64_t frame) {
     }
 }
 
+bool sst_game_hide_peers_in_events(void) {
+    const char *on = getenv("SST_HIDE_PEERS_IN_EVENTS");
+    return g_sst.hide_peers_in_events || (on && on[0] && strcmp(on, "0"));
+}
+
 bool sst_settings_load(const char *key, const char *val) {
     if (strncmp(key, "sst_", 4)) return false;
     key += 4;
@@ -559,6 +564,7 @@ bool sst_settings_load(const char *key, const char *val) {
     else if (!strcmp(key, "sync_props")) g_sst.sync_props = atoi(val) != 0;
     else if (!strcmp(key, "sync_pickups")) g_sst.sync_pickups = atoi(val) != 0;
     else if (!strcmp(key, "show_notices")) g_sst.show_notices = atoi(val) != 0;
+    else if (!strcmp(key, "hide_peers_in_events")) g_sst.hide_peers_in_events = atoi(val) != 0;
     else if (!strcmp(key, "host_port")) {
         long port = strtol(val, NULL, 10);
         if (port > 0 && port <= 65535) g_sst.host_port = (uint16_t)port;
@@ -578,4 +584,5 @@ void sst_settings_save(FILE *f) {
     fprintf(f, "sst_sync_props = %d\n", g_sst.sync_props);
     fprintf(f, "sst_sync_pickups = %d\n", g_sst.sync_pickups);
     fprintf(f, "sst_show_notices = %d\n", g_sst.show_notices);
+    fprintf(f, "sst_hide_peers_in_events = %d\n", g_sst.hide_peers_in_events);
 }
