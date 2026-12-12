@@ -9,8 +9,8 @@ Set **Settings -> Video -> Frame rate -> 60 FPS** on all PCs before testing co-o
 The first real two-PC internet session reported better running/stamina timing and
 smoother remote movement after both players selected 60 FPS. Experimental 120 FPS
 is not validated for this session. Small pots replicate: peers see pickup, carry,
-put-down, throws and breaks. Big pots and normal barrels use the same path but have
-not been tested live yet. Quest barrels stay local on purpose.
+put-down, throws and breaks. A normal barrel's remote carry was seen live once; big pots use the same path but
+have not been tested live yet. Quest barrels stay local on purpose.
 
 1. Launch `scripts/play.sh` and open Multiplayer in the settings menu.
 2. Enter your name. In the built-in host, a blank Room and `public` select the same default room.
