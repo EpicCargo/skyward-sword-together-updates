@@ -14,15 +14,30 @@ def main():
         fallback(name, command)
 
 
+def start_blocked_host(host_command):
+    """Occupy a free UDP port and start the host on the same number. A free UDP port says nothing
+    about TCP (another check's connection may hold that number), so retry when the host cannot
+    start; a host that never starts still fails with its own error."""
+    for attempt in range(5):
+        blocker = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        blocker.bind(("0.0.0.0", 0))
+        port = blocker.getsockname()[1]
+        host = Process(host_command+[str(port)])
+        line = host.lines.get(timeout=10)
+        if line is not None:
+            assert int(line) == port, (line, port)
+            return blocker, host, port
+        host.p.wait()
+        host.error_reader.join(timeout=2)
+        blocker.close()
+    raise AssertionError(("host did not start", host.p.returncode, host.errors))
+
+
 def fallback(name, host_command):
-    blocker = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    blocker.bind(("0.0.0.0", 0))
-    port = blocker.getsockname()[1]
     client_command = json.loads(os.environ.get("SST_UDP_CLIENT_COMMAND", "null")) or [str(ROOT / "client/build/udp_fixture")]
-    host = Process(host_command+[str(port)])
+    blocker, host, port = start_blocked_host(host_command)
     peers = []
     try:
-        assert int(host.line()) == port
         for i in range(2):
             peer = Process(client_command+[str(port), "1", f"Fallback {i}"])
             peers.append(peer)

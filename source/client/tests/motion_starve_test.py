@@ -150,12 +150,21 @@ class Server:
     lands after the client has already penalised the probe as lost. Ordered by probe arrival,
     not by wall-clock delays, so CPU load cannot shift it."""
     def __init__(self, ack_every=1, peer=False, ack_late=False):
-        self.tcp = socket.socket()
-        self.tcp.bind(("127.0.0.1", 0))
-        self.port = self.tcp.getsockname()[1]
+        # A free TCP port's UDP twin may be held by another check: retry with a new port.
+        for attempt in range(20):
+            self.tcp = socket.socket()
+            self.tcp.bind(("127.0.0.1", 0))
+            self.port = self.tcp.getsockname()[1]
+            self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                self.udp.bind(("127.0.0.1", self.port))
+                break
+            except OSError:
+                self.udp.close()
+                self.tcp.close()
+                if attempt == 19:
+                    raise
         self.tcp.listen(1)
-        self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.udp.bind(("127.0.0.1", self.port))
         self.token = os.urandom(16)
         self.ack_every, self.peer, self.ack_late = ack_every, peer, ack_late
         self.held = None  # (probe body, address) whose ack waits for the next probe
