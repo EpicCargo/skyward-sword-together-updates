@@ -29,6 +29,30 @@ bool sst_world_scene_reprime(const SstScene *before, uint32_t before_load, const
 typedef struct { bool latched; } SstFileEpoch;
 typedef enum { SST_FILE_KEEP, SST_FILE_TITLE, SST_FILE_RELEASED } SstFileEvent;
 SstFileEvent sst_world_file_epoch(SstFileEpoch *e, bool title, bool gameplay_ready);
+// Opt-in save binding (SST_SAVE_BIND=1 or the sst_save_bind setting; default off). The session
+// binds to the save file in play when this player joined. Loading a different file while still
+// in that session pauses story/scene/item progress sharing for this player, both ways, until the
+// bound file is loaded again or the player joins again (a new sst_net_start; automatic
+// reconnects keep the binding). `file` is an opaque identity of the save in play, 0 = unknown.
+// An unknown file never binds (the guard stays open); once bound, an unknown file pauses.
+typedef enum { SST_BIND_OFF, SST_BIND_WAITING, SST_BIND_BOUND, SST_BIND_PAUSED } SstBindState;
+typedef struct { uint32_t join, file; bool bound, paused; } SstSaveBind;
+// file_known: `file` describes the save now in play (false on the title screen and while loading;
+// the previous answer is kept). join: sst_net_join_serial().
+SstBindState sst_save_bind_update(SstSaveBind *b, bool enabled, bool online, uint32_t join,
+                                  bool file_known, uint32_t file);
+// Identity of the save in play: where its in-memory image `mem` sits inside the on-disk save
+// image `disk` (all slots), found by comparing 32-byte chunks that are not one repeated byte.
+// Returns offset + 1 of the best-matching position, or 0 when fewer than min_percent of those
+// chunks match anywhere (a new game not saved yet, or an unreadable image). Equal best positions
+// (copied files) resolve to `prefer` (a previous result) when it is one of them, else the lowest.
+uint32_t sst_save_locate(const uint8_t *mem, size_t n, const uint8_t *disk, size_t m,
+                         unsigned min_percent, uint32_t prefer, unsigned *matched, unsigned *distinct);
+// Guest thread -> render/UI thread (Multiplayer tab line and the in-game notice).
+void sst_world_save_guard_set(SstBindState state);
+SstBindState sst_world_save_guard(void);
+#define SST_SAVE_BIND_PAUSED_TEXT "World sync paused: this is not the save file you joined with. " \
+    "Load that file again, or disconnect and join again to share with this one."
 typedef enum {
     SST_CATCHUP_READY, SST_CATCHUP_UNAVAILABLE, SST_CATCHUP_OTHER_TEAM,
     SST_CATCHUP_NO_AREA, SST_CATCHUP_BOSS, SST_CATCHUP_STALE,

@@ -432,6 +432,7 @@ static void test_settings(void) {
     g_sst.show_avatars = true;
     g_sst.sync_enemy_motion = true;
     g_sst.show_notices = true;
+    g_sst.save_bind = true;
     sst_settings_save(f);
     rewind(f);
     memset(&g_sst, 0, sizeof g_sst);
@@ -449,6 +450,7 @@ static void test_settings(void) {
     CHECK(g_sst.host_port == 9001 && g_sst.show_avatars);
     CHECK(g_sst.sync_enemy_motion);
     CHECK(g_sst.show_notices);
+    CHECK(g_sst.save_bind);
     CHECK(g_sst.use_udp);
     CHECK(!sst_settings_load("fullscreen", "1"));
 }

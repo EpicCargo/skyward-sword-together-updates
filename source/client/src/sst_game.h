@@ -111,6 +111,7 @@ typedef struct {
     bool sync_props;
     bool sync_pickups;
     bool show_notices; // on-screen co-op link/teammate notices (SST_NO_NOTICES=1 also hides them)
+    bool save_bind; // opt-in: pause progress sharing in a save file other than the one joined with (SST_SAVE_BIND=1 too)
 } SstSettings;
 
 extern SstSettings g_sst;

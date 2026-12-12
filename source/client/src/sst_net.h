@@ -95,6 +95,9 @@ void sst_net_stop(void);
 SstStatus sst_net_status(char *why, int why_size);  // why: last error text (may be empty)
 uint16_t sst_net_my_id(void);
 uint32_t sst_net_generation(void); // changes after every successful handshake, including reconnects
+// Counts sst_net_start calls (Join, Host, a launcher session): unlike the generation it does not
+// move on automatic reconnects. The opt-in save binding rebinds when it changes.
+uint32_t sst_net_join_serial(void);
 // Identity of the configured session (host, port, room, team): stable across reconnects to it.
 void sst_net_session_key(char *out, size_t cap);
 typedef struct {

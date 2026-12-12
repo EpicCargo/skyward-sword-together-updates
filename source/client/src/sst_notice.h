@@ -33,6 +33,8 @@ typedef enum {
     SST_NOTICE_UDP_BLOCKED,   // online, but the host never answered UDP: movement uses TCP
     SST_NOTICE_CATCHING_UP,   // a handshake catch-up has kept gameplay waiting SST_NOTICE_CATCHUP_SLOW_MS
     SST_NOTICE_CAUGHT_UP,     // that announced catch-up completed
+    SST_NOTICE_SAVE_PAUSED,   // opt-in save binding: progress sharing paused in a different save file
+    SST_NOTICE_SAVE_RESUMED,  // the bound file is back (or the player joined again) after an announced pause
 } SstNoticeKind;
 
 typedef struct { uint16_t id; char name[SST_STR]; } SstNoticePeer;
@@ -54,6 +56,7 @@ typedef struct {
     bool drawable;            // in_game, notices enabled and the menu is closed
     unsigned udp_state;       // optional: sst_net_diag().udp_state (SstUdpState); 0 = off/unknown
     SstNetCatchup catchup;    // optional: sst_net_diag().catchup; all zero = no catch-up notices
+    bool save_paused;         // optional: sst_world_save_guard() == SST_BIND_PAUSED
 } SstNoticeSample;
 
 typedef struct {
@@ -82,6 +85,7 @@ typedef struct {
     uint64_t catchup_last_ms;  // previous in-game sample while waiting (0: none)
     bool catchup_announced, catchup_closed;
     bool catchup_moving;       // last sample: the host is still sending, or the game is draining
+    bool save_paused;          // a save-binding pause was announced and is still on
     int count;
     SstNotice notices[SST_NOTICE_MAX]; // oldest first
 } SstNoticeState;

@@ -11,8 +11,10 @@ static bool link_kind(SstNoticeKind k) {
 }
 
 static bool catchup_kind(SstNoticeKind k) { return k == SST_NOTICE_CATCHING_UP || k == SST_NOTICE_CAUGHT_UP; }
-// Notices replace others of their category: link news, catch-up progress, or news about one peer.
-static int category(SstNoticeKind k) { return link_kind(k) ? 1 : catchup_kind(k) ? 2 : 0; }
+// Notices replace others of their category: link news, catch-up progress, save binding, or news
+// about one peer.
+static bool save_kind(SstNoticeKind k) { return k == SST_NOTICE_SAVE_PAUSED || k == SST_NOTICE_SAVE_RESUMED; }
+static int category(SstNoticeKind k) { return link_kind(k) ? 1 : catchup_kind(k) ? 2 : save_kind(k) ? 3 : 0; }
 
 // One short next step per first-join failure class; the full hint stays in the Multiplayer tab.
 static const char *join_hint(SstNetFailure f) {
@@ -160,6 +162,7 @@ void sst_notice_observe(SstNoticeState *s, const SstNoticeSample *in, uint64_t n
             // Ongoing problems are not stale like roster news: re-announce once gameplay can show them.
             if (!n->shown_ms && n->kind == SST_NOTICE_JOIN_FAILED) s->join_failure = SST_FAIL_NONE;
             if (!n->shown_ms && n->kind == SST_NOTICE_UDP_BLOCKED) s->udp_noticed = false;
+            if (!n->shown_ms && n->kind == SST_NOTICE_SAVE_PAUSED) s->save_paused = false;
             drop_at(s, i);
         }
     }
@@ -240,6 +243,21 @@ void sst_notice_observe(SstNoticeState *s, const SstNoticeSample *in, uint64_t n
         s->peer_count = 0;
     }
     if (s->started) follow_catchup(s, in, now);
+    // Save binding (opt-in): say why progress stopped and how to resume; the Multiplayer tab keeps
+    // the same line up for as long as the pause lasts. A pause that started and ended unseen is silent.
+    if (in->save_paused && !s->save_paused) {
+        s->save_paused = true;
+        snprintf(push(s, SST_NOTICE_SAVE_PAUSED, 0, now)->text, SST_NOTICE_TEXT,
+                 "Co-op progress paused: this is not the save file you joined with. "
+                 "Load that file again, or disconnect and join again to share with this one.");
+    } else if (!in->save_paused && s->save_paused) {
+        s->save_paused = false;
+        bool unseen = false;
+        for (int i = s->count - 1; i >= 0; i--)
+            if (s->notices[i].kind == SST_NOTICE_SAVE_PAUSED && !s->notices[i].shown_ms) { unseen = true; drop_at(s, i); }
+        if (!unseen) snprintf(push(s, SST_NOTICE_SAVE_RESUMED, 0, now)->text, SST_NOTICE_TEXT,
+                              "Co-op progress sharing resumed.");
+    }
     if (s->drawable)
         for (int i = 0; i < s->count; i++) if (!s->notices[i].shown_ms) s->notices[i].shown_ms = now ? now : 1;
 }

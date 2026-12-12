@@ -559,6 +559,7 @@ bool sst_settings_load(const char *key, const char *val) {
     else if (!strcmp(key, "sync_props")) g_sst.sync_props = atoi(val) != 0;
     else if (!strcmp(key, "sync_pickups")) g_sst.sync_pickups = atoi(val) != 0;
     else if (!strcmp(key, "show_notices")) g_sst.show_notices = atoi(val) != 0;
+    else if (!strcmp(key, "save_bind")) g_sst.save_bind = atoi(val) != 0;
     else if (!strcmp(key, "host_port")) {
         long port = strtol(val, NULL, 10);
         if (port > 0 && port <= 65535) g_sst.host_port = (uint16_t)port;
@@ -578,4 +579,5 @@ void sst_settings_save(FILE *f) {
     fprintf(f, "sst_sync_props = %d\n", g_sst.sync_props);
     fprintf(f, "sst_sync_pickups = %d\n", g_sst.sync_pickups);
     fprintf(f, "sst_show_notices = %d\n", g_sst.show_notices);
+    fprintf(f, "sst_save_bind = %d\n", g_sst.save_bind);
 }

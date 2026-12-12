@@ -171,6 +171,9 @@ $(B)/pose_cadence_test: tests/pose_cadence_test.c src/sst_pose_buffer.c $(HDR) |
 $(B)/world_test: tests/world_test.c $(LIB) $(HDR) src/sst_story_policy.inc | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/world_test.c $(LIB) $(LDLIBS)
 
+$(B)/save_bind_test: tests/save_bind_test.c $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ tests/save_bind_test.c $(LIB) $(LDLIBS)
+
 $(B)/motion_test: tests/motion_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/motion_test.c $(LIB) $(LDLIBS)
 
@@ -348,6 +351,7 @@ test: run/remote_test
 test: run/avatar_test
 test: run/animation_test
 test: run/world_test
+test: run/save_bind_test
 test: run/spawn_test
 test: run/stream_test
 test: run/defeat_test

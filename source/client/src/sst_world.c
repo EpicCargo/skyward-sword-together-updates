@@ -90,6 +90,60 @@ SstFileEvent sst_world_file_epoch(SstFileEpoch *e, bool title, bool gameplay_rea
     if (e->latched && gameplay_ready) { e->latched = false; return SST_FILE_RELEASED; }
     return SST_FILE_KEEP;
 }
+SstBindState sst_save_bind_update(SstSaveBind *b, bool enabled, bool online, uint32_t join,
+                                  bool file_known, uint32_t file) {
+    if (!enabled) { memset(b, 0, sizeof *b); return SST_BIND_OFF; }
+    if (join != b->join) { b->join = join; b->bound = b->paused = false; b->file = 0; }
+    if (file_known) {
+        if (!b->bound && online && file) { b->bound = true; b->file = file; }
+        b->paused = b->bound && file != b->file;
+    }
+    return b->paused ? SST_BIND_PAUSED : b->bound ? SST_BIND_BOUND : SST_BIND_WAITING;
+}
+enum { SAVE_CHUNK = 32, SAVE_PROBES = 16, SAVE_PER_PROBE = 8, SAVE_CANDIDATES = 1 + SAVE_PROBES * SAVE_PER_PROBE };
+static bool save_chunk_plain(const uint8_t *p) {
+    for (unsigned i = 1; i < SAVE_CHUNK; i++) if (p[i] != p[0]) return false;
+    return true;
+}
+uint32_t sst_save_locate(const uint8_t *mem, size_t n, const uint8_t *disk, size_t m,
+                         unsigned min_percent, uint32_t prefer, unsigned *matched, unsigned *distinct) {
+    if (matched) *matched = 0;
+    if (distinct) *distinct = 0;
+    if (!mem || !disk || n < SAVE_CHUNK || m < n || m - n >= UINT32_MAX - 1) return 0;
+    size_t chunks = n / SAVE_CHUNK, bases[SAVE_CANDIDATES]; unsigned d = 0, count = 0;
+    for (size_t c = 0; c < chunks; c++) d += !save_chunk_plain(mem + c * SAVE_CHUNK);
+    if (distinct) *distinct = d;
+    if (d < 8) return 0; // nothing that could tell two files apart
+    if (prefer && prefer - 1 <= m - n) bases[count++] = prefer - 1;
+    // Candidate positions: wherever a few evenly spread distinctive chunks occur on disk.
+    unsigned step = d > SAVE_PROBES ? d / SAVE_PROBES : 1, seen = 0, probes = 0;
+    for (size_t c = 0; c < chunks && probes < SAVE_PROBES; c++) {
+        const uint8_t *p = mem + c * SAVE_CHUNK; size_t off = c * SAVE_CHUNK; unsigned found = 0;
+        if (save_chunk_plain(p) || seen++ % step) continue;
+        probes++;
+        for (const uint8_t *q = disk; found < SAVE_PER_PROBE && (size_t)(disk + m - q) >= SAVE_CHUNK &&
+             (q = memchr(q, p[0], (size_t)(disk + m - q) - SAVE_CHUNK + 1)) != NULL; q++) {
+            size_t pos = (size_t)(q - disk);
+            if (memcmp(q, p, SAVE_CHUNK) || pos < off || pos - off > m - n) continue;
+            bool known = false;
+            for (unsigned i = 0; i < count; i++) known |= bases[i] == pos - off;
+            if (!known) { bases[count++] = pos - off; found++; }
+        }
+    }
+    unsigned best = 0, preferred = 0; size_t best_base = 0;
+    for (unsigned i = 0; i < count; i++) {
+        unsigned score = 0;
+        for (size_t c = 0; c < chunks; c++) {
+            const uint8_t *p = mem + c * SAVE_CHUNK;
+            score += !save_chunk_plain(p) && !memcmp(p, disk + bases[i] + c * SAVE_CHUNK, SAVE_CHUNK);
+        }
+        if (prefer && bases[i] == prefer - 1) preferred = score;
+        if (score > best || (score == best && bases[i] < best_base)) { best = score; best_base = bases[i]; }
+    }
+    if (matched) *matched = best;
+    if (!best || (uint64_t)best * 100 < (uint64_t)d * min_percent) return 0;
+    return prefer && preferred == best ? prefer : (uint32_t)best_base + 1;
+}
 bool sst_world_catchup_request_allowed(const SstPlayer *p, const char *team) {
     if (!p || !team || !p->active || !p->id || strcmp(p->team, team)) return false;
     size_t n = strnlen(p->scene.stage, SST_STR);
@@ -380,6 +434,9 @@ void sst_world_rewards_set(SstRewardStatus s) {
 SstRewardStatus sst_world_rewards(void) {
     pthread_mutex_lock(&mu); SstRewardStatus s = reward_status; pthread_mutex_unlock(&mu); return s;
 }
+static SstBindState save_guard;
+void sst_world_save_guard_set(SstBindState state) { pthread_mutex_lock(&mu); save_guard = state; pthread_mutex_unlock(&mu); }
+SstBindState sst_world_save_guard(void) { pthread_mutex_lock(&mu); SstBindState s = save_guard; pthread_mutex_unlock(&mu); return s; }
 void sst_world_configure(bool p, bool e) { pthread_mutex_lock(&mu); progress_enabled = p; enemies_enabled = e; pthread_mutex_unlock(&mu); }
 void sst_world_options(bool *p, bool *e) { pthread_mutex_lock(&mu); *p = progress_enabled; *e = enemies_enabled; pthread_mutex_unlock(&mu); }
 bool sst_world_merge_request(SstRecovery *pending, uint16_t *target, SstRecovery r, uint16_t peer) {
@@ -413,6 +470,7 @@ uint8_t sst_world_pose_flags(void) {
 }
 void sst_world_reset(void) {
     pthread_mutex_lock(&mu); request = SST_RECOVER_NONE; boss_active = event_active = false;
-    applied_count = enemy_count = 0; snprintf(message, sizeof message, "Waiting for gameplay"); pthread_mutex_unlock(&mu);
+    applied_count = enemy_count = 0; save_guard = SST_BIND_OFF;
+    snprintf(message, sizeof message, "Waiting for gameplay"); pthread_mutex_unlock(&mu);
     sst_world_rewards_set((SstRewardStatus){.pause = SST_REWARDS_OFFLINE});
 }

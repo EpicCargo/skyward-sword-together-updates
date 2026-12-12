@@ -405,6 +405,44 @@ static void test_udp_blocked_notice(void) {
     CHECK(has(&st, 10000, SST_NOTICE_UDP_BLOCKED, NULL)); // new handshake, still blocked: say it again
 }
 
+// Opt-in save binding: the pause is explained once, deferred until it can be drawn, and only an
+// announced pause gets a "resumed".
+static void test_save_bind_notice(void) {
+    SstNoticeState st; sst_notice_init(&st);
+    SstNoticeSample on = online(1, 0); sst_notice_observe(&st, &on, 0);
+    SstNotice v[SST_NOTICE_MAX];
+    sst_notice_observe(&st, &on, 100); CHECK(visible(&st, 100, v) == 0); // default: never mentioned
+    on.save_paused = true; sst_notice_observe(&st, &on, 200);
+    CHECK(has(&st, 200, SST_NOTICE_SAVE_PAUSED, "not the save file you joined with"));
+    CHECK(has(&st, 200, SST_NOTICE_SAVE_PAUSED, "Load that file again, or disconnect and join again"));
+    sst_notice_observe(&st, &on, 6000); CHECK(visible(&st, 6000, v) == 0); // once, not every frame
+    // The link notices keep their own slot.
+    SstNoticeSample lost = offline(SST_CONNECTING, 1, "timed out"); lost.save_paused = true;
+    sst_notice_observe(&st, &lost, 6100); CHECK(has(&st, 6100, SST_NOTICE_RECONNECTING, NULL));
+    SstNoticeSample back = online(2, 0); back.save_paused = true; sst_notice_observe(&st, &back, 6200);
+    CHECK(has(&st, 6200, SST_NOTICE_RECONNECTED, NULL) && !has(&st, 6200, SST_NOTICE_SAVE_PAUSED, NULL));
+    back.save_paused = false; sst_notice_observe(&st, &back, 12000);
+    CHECK(has(&st, 12000, SST_NOTICE_SAVE_RESUMED, "resumed"));
+    // Paused while the menu is open: shown when it closes.
+    sst_notice_init(&st); on = online(1, 0); sst_notice_observe(&st, &on, 0);
+    on.save_paused = true; on.drawable = false; sst_notice_observe(&st, &on, 100);
+    CHECK(visible(&st, 100, v) == 0);
+    on.drawable = true; sst_notice_observe(&st, &on, 3000);
+    CHECK(has(&st, 3000, SST_NOTICE_SAVE_PAUSED, NULL));
+    // A pause that ends before anyone saw it leaves nothing behind.
+    sst_notice_init(&st); on = online(1, 0); sst_notice_observe(&st, &on, 0);
+    on.save_paused = true; on.drawable = false; sst_notice_observe(&st, &on, 100);
+    on.save_paused = false; sst_notice_observe(&st, &on, 200);
+    on.drawable = true; sst_notice_observe(&st, &on, 300);
+    CHECK(visible(&st, 300, v) == 0 && !sst_notice_pending(&st));
+    // Never drawable for SST_NOTICE_UNSHOWN_MS: dropped, then said again while still paused.
+    sst_notice_init(&st); on = online(1, 0); sst_notice_observe(&st, &on, 0);
+    on.save_paused = true; on.drawable = false; sst_notice_observe(&st, &on, 100);
+    sst_notice_observe(&st, &on, 100 + SST_NOTICE_UNSHOWN_MS);
+    on.drawable = true; sst_notice_observe(&st, &on, 200 + SST_NOTICE_UNSHOWN_MS);
+    CHECK(has(&st, 200 + SST_NOTICE_UNSHOWN_MS, SST_NOTICE_SAVE_PAUSED, NULL));
+}
+
 // The verdict that feeds diagnostics, the checker and the notice.
 static void test_udp_state_verdict(void) {
     CHECK(sst_udp_state(false, true, 9000, true, false, 9, 0) == SST_UDP_STATE_OFF);
@@ -609,6 +647,7 @@ int main(void) {
     RUN(test_lost_then_rejected_no_join_notice);
     RUN(test_udp_blocked_notice);
     RUN(test_udp_state_verdict);
+    RUN(test_save_bind_notice);
     RUN(test_catchup_quick_is_silent);
     RUN(test_catchup_slow_progress_then_done);
     RUN(test_catchup_only_in_game);
