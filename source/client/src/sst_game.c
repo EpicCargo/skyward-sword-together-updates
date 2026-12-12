@@ -547,6 +547,20 @@ bool sst_game_hide_peers_in_events(void) {
     return g_sst.hide_peers_in_events || (on && on[0] && strcmp(on, "0"));
 }
 
+const char *sst_game_env_override(const char *name) {
+    const char *e = name ? getenv(name) : NULL;
+    return e && e[0] ? name : NULL;
+}
+
+bool sst_game_env_switch(const char *name, bool setting) {
+    const char *e = name ? getenv(name) : NULL;
+    if (!e || !e[0]) return setting;
+    return e[0] == '1' && !e[1];
+}
+
+bool sst_game_enemy_anim(void) { return sst_game_env_switch("SST_ENEMY_ANIM", g_sst.sync_enemy_anim); }
+bool sst_game_enemy_anim_rate(void) { return sst_game_env_switch("SST_ENEMY_RATE", g_sst.sync_enemy_anim_rate); }
+
 bool sst_settings_load(const char *key, const char *val) {
     if (strncmp(key, "sst_", 4)) return false;
     key += 4;
@@ -566,6 +580,8 @@ bool sst_settings_load(const char *key, const char *val) {
     else if (!strcmp(key, "show_notices")) g_sst.show_notices = atoi(val) != 0;
     else if (!strcmp(key, "hide_peers_in_events")) g_sst.hide_peers_in_events = atoi(val) != 0;
     else if (!strcmp(key, "save_bind")) g_sst.save_bind = atoi(val) != 0;
+    else if (!strcmp(key, "sync_enemy_anim")) g_sst.sync_enemy_anim = atoi(val) != 0;
+    else if (!strcmp(key, "sync_enemy_anim_rate")) g_sst.sync_enemy_anim_rate = atoi(val) != 0;
     else if (!strcmp(key, "host_port")) {
         long port = strtol(val, NULL, 10);
         if (port > 0 && port <= 65535) g_sst.host_port = (uint16_t)port;
@@ -587,4 +603,5 @@ void sst_settings_save(FILE *f) {
     fprintf(f, "sst_show_notices = %d\n", g_sst.show_notices);
     fprintf(f, "sst_hide_peers_in_events = %d\n", g_sst.hide_peers_in_events);
     fprintf(f, "sst_save_bind = %d\n", g_sst.save_bind);
+    fprintf(f, "sst_sync_enemy_anim = %d\nsst_sync_enemy_anim_rate = %d\n", g_sst.sync_enemy_anim, g_sst.sync_enemy_anim_rate);
 }

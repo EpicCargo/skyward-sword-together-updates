@@ -1,0 +1,154 @@
+From 37c61283414f4241a98317f92f926111b6ed74c2 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Sat, 12 Dec 2026 17:23:02 -0500
+Subject: [PATCH 119/119] Multiplayer tab: enemy animation sync and rate
+ settings (default off)
+
+Sync enemy animations (experimental) and Also match animation speed
+checkboxes, saved as sst_sync_enemy_anim / sst_sync_enemy_anim_rate.
+SST_ENEMY_ANIM / SST_ENEMY_RATE still override. enemy_anim reads both
+once per tick; turning rate off forgets its per-track bookkeeping.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/hle/sst_world.c       | 32 ++++++++++++++++++--------------
+ runtime/ui/multiplayer_tab.mm | 25 +++++++++++++++++++++++++
+ 2 files changed, 43 insertions(+), 14 deletions(-)
+
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index c852968..84b7b9f 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -2364,7 +2364,7 @@ static void follow_frame_body(uint64_t now) {
+     }
+ }
+ 
+-// ---- ENEMY_ANIM 0x35 engine bridge (SST_ENEMY_ANIM=1, docs/enemy-animation-sync.md) ----------
++// ---- ENEMY_ANIM 0x35 engine bridge (Multiplayer tab or SST_ENEMY_ANIM=1, docs/enemy-animation-sync.md) ----
+ // SSHD 1.0.0 native addresses, identified from the recompiled main image (see the doc):
+ //   d3d::AnmMdlWrapper vtables (and AnmMdlWrapper2, which only overrides setAnm). Slot +0x18 is
+ //   setFrame(f32) = mdlAnmChr::setFrame (mAnm.setFrameOnly: AnmObj::SetFrame + mCurrentFrame)
+@@ -2390,19 +2390,19 @@ static struct {
+     unsigned rate_writes, dry_rates, rate_skipped;
+ } anim_stats;
+ static bool anim_layout_logged;
++static bool anim_rate_was_on;
+ static void anim_clear(void) {
+     // Keep per-actor sequences (like motion_sequence): followers still hold the owner's last
+     // sample and would reject a restarted sequence until it caught up. An area/load change
+     // resets them in sst_anim_sender_begin, together with every follower's tracks.
+-    sst_anim_sender_pause(&anim_tx);
+-    SstAnimPolicy p = anim_rx.policy; memset(&anim_rx, 0, sizeof anim_rx); anim_rx.policy = p;
++    sst_anim_reset(&anim_tx, &anim_rx);
++    anim_rate_was_on = false;
+ }
+-// Default OFF: exactly SST_ENEMY_ANIM=1 enables the bridge. SST_ENEMY_ANIM_DRYRUN=1 logs frame
+-// writes instead of making them.
+-static bool anim_env_enabled(void) { const char *e = ENV("SST_ENEMY_ANIM"); return e && e[0] == '1' && !e[1]; }
++// Default OFF. On/off and rate mirroring come from the Multiplayer tab settings, overridden by a
++// set SST_ENEMY_ANIM / SST_ENEMY_RATE (exactly "1" = on, other non-empty = off):
++// sst_game_enemy_anim() / sst_game_enemy_anim_rate(). Both are read once per tick, so a toggle
++// takes effect on the next tick. SST_ENEMY_ANIM_DRYRUN=1 logs frame writes instead of making them.
+ static bool anim_env_dryrun(void) { const char *e = ENV("SST_ENEMY_ANIM_DRYRUN"); return e && e[0] == '1' && !e[1]; }
+-// Default OFF: exactly SST_ENEMY_RATE=1 also mirrors the owner's playback rate (follower only).
+-static bool anim_env_rate(void) { const char *e = ENV("SST_ENEMY_RATE"); return e && e[0] == '1' && !e[1]; }
+ static SstAnimPolicy anim_env_policy(void) {
+     SstAnimPolicy p = SST_ANIM_POLICY_FRAMES;
+     const char *e = ENV("SST_ENEMY_ANIM_POLICY");
+@@ -2503,7 +2503,7 @@ static bool anim_world_quiet(void) {
+     return !(sst_now_ms() < paused_until || boss_latch || event_active() || native_paused() || !reloader_idle() ||
+              r32(DELETE_REQUEST) != 0xf81e0ff3u || r32(TRIGGER_ENTRANCE) != 0xd10203ffu);
+ }
+-static void anim_follow_actor(Cpu *c, const Actor *a, const SstScene *scene, bool dry, uint64_t now) {
++static void anim_follow_actor(Cpu *c, const Actor *a, const SstScene *scene, bool dry, bool rate_on, uint64_t now) {
+     AnimRead r;
+     sst_anim_observe(&anim_rx, a->key, a->instance, a->profile);
+     if (!anim_read(a, &r)) { anim_stats.read_fail++; return; }
+@@ -2529,7 +2529,7 @@ static void anim_follow_actor(Cpu *c, const Actor *a, const SstScene *scene, boo
+                 (unsigned long long)a->key, r.n.clip, cmd.clip, cmd.mode, cmd.frame, cmd.blend);
+         return;
+     }
+-    if (anim_env_rate()) {
++    if (rate_on) {
+         float rate;
+         if (sst_anim_rate_to_write(&anim_rx, a->key, a->instance, &cmd, &r.n, r.rate, now, &rate)) {
+             AnimRead again;
+@@ -2574,7 +2574,11 @@ static void anim_follow_actor(Cpu *c, const Actor *a, const SstScene *scene, boo
+ // Runs on the ordinary 30 Hz world tick, right after movement(), under the same gates (enemy
+ // sync + motion on, not boss/trial/event/menu). The owner (MOTION owner) streams; followers steer.
+ static void enemy_anim(Cpu *c, const SstLocal *l, uint32_t load, uint64_t now) {
+-    if (!anim_env_enabled() || actor_overflow) { anim_clear(); sst_net_poll_anim(NULL, NULL); return; }
++    if (!sst_game_enemy_anim() || actor_overflow) { anim_clear(); sst_net_poll_anim(NULL, NULL); return; }
++    // Rate mirroring switched off at runtime: forget its bookkeeping so a re-enable starts fresh.
++    bool rate_on = sst_game_enemy_anim_rate();
++    if (anim_rate_was_on && !rate_on) sst_anim_rate_forget(&anim_rx);
++    anim_rate_was_on = rate_on;
+     anim_rx.policy = anim_env_policy();
+     uint16_t mine = sst_net_my_id(), owner = sst_net_motion_owner(&l->scene, l->pose.health > 0);
+     bool dry = anim_env_dryrun(), ambiguous[SST_ENEMIES], marked = false;
+@@ -2600,7 +2604,7 @@ static void enemy_anim(Cpu *c, const SstLocal *l, uint32_t load, uint64_t now) {
+             for (unsigned i = 0; i < actor_count; i++) {
+                 const Actor *a = &actors[i];
+                 if (!sst_anim_layout(a->profile) || !motion_actor_live(a, l->scene.room) || !anim_actor_unique(i, ambiguous, &marked)) continue;
+-                anim_follow_actor(c, a, &l->scene, dry, now);
++                anim_follow_actor(c, a, &l->scene, dry, rate_on, now);
+             }
+     } else { anim_clear(); sst_net_poll_anim(NULL, NULL); }
+     if (now - anim_stats.last_log >= 1000) {
+@@ -2611,7 +2615,7 @@ static void enemy_anim(Cpu *c, const SstLocal *l, uint32_t load, uint64_t now) {
+                 anim_rx.accepted, anim_rx.rejected, anim_stats.reads, anim_stats.read_fail, anim_stats.fail_wrapper,
+                 anim_stats.fail_record, anim_stats.fail_obj, anim_stats.fail_state, anim_stats.keep, anim_stats.writes,
+                 anim_stats.dry_frames, anim_stats.dry_clips, anim_stats.dry_states);
+-        if (anim_env_rate() && anim_stats.reads)
++        if (rate_on && anim_stats.reads)
+             LOG("[sst-enemy-rate] writes=%u dry=%u skipped=%u total_writes=%u overrides=%u\n", anim_stats.rate_writes,
+                 anim_stats.dry_rates, anim_stats.rate_skipped, anim_rx.rate_writes, anim_rx.rate_overrides);
+         uint64_t keep_last = now;
+@@ -3003,7 +3007,7 @@ void sst_world_game_tick(Cpu *c) {
+     }
+     if (enemy && sst_motion_enabled() && !boss && !trial && !event && !paused) {
+         double t1 = perf_us(); movement(&l, load, now); double t2 = perf_us();
+-        enemy_anim(c, &l, load, now); // SST_ENEMY_ANIM=1 only; default off
++        enemy_anim(c, &l, load, now); // Multiplayer tab or SST_ENEMY_ANIM=1; default off
+         perf.move += t2 - t1; perf.anim += perf_us() - t2;
+     } else {
+         motion_clear(); sst_net_poll_motion(NULL, NULL);
+diff --git a/runtime/ui/multiplayer_tab.mm b/runtime/ui/multiplayer_tab.mm
+index 0c3d468..511cbf6 100644
+--- a/runtime/ui/multiplayer_tab.mm
++++ b/runtime/ui/multiplayer_tab.mm
+@@ -156,6 +156,31 @@ void tab_multiplayer(float scale) {
+     ImGui::BeginDisabled(!g_sst.sync_enemies);
+     if (ImGui::Checkbox("Share regular enemy movement", &g_sst.sync_enemy_motion)) settings_save();
+     ImGui::EndDisabled();
++    {
++        // Experimental, default off. A set SST_ENEMY_ANIM / SST_ENEMY_RATE overrides the saved value:
++        // the box then shows the effective state, greyed out, and the saved value is left alone.
++        const char *anim_env = sst_game_env_override("SST_ENEMY_ANIM");
++        const char *rate_env = sst_game_env_override("SST_ENEMY_RATE");
++        bool anim_on = sst_game_enemy_anim(), rate_on = sst_game_enemy_anim_rate();
++        ImGui::Indent();
++        ImGui::BeginDisabled(!g_sst.sync_enemies || !g_sst.sync_enemy_motion || anim_env);
++        if (ImGui::Checkbox("Sync enemy animations (experimental)", anim_env ? &anim_on : &g_sst.sync_enemy_anim)) settings_save();
++        ImGui::EndDisabled();
++        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
++            if (anim_env) ImGui::SetTooltip("Set by SST_ENEMY_ANIM for this session; the saved choice is unchanged.");
++            else ImGui::SetTooltip("Off by default. Followers play the enemy owner's animation frame, so Bokoblins move in step on every screen. Bokoblins only for now. Needs enemy movement sharing.");
++        }
++        ImGui::Indent();
++        ImGui::BeginDisabled(!g_sst.sync_enemies || !g_sst.sync_enemy_motion || !anim_on || rate_env);
++        if (ImGui::Checkbox("Also match animation speed", rate_env ? &rate_on : &g_sst.sync_enemy_anim_rate)) settings_save();
++        ImGui::EndDisabled();
++        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
++            if (rate_env) ImGui::SetTooltip("Set by SST_ENEMY_RATE for this session; the saved choice is unchanged.");
++            else ImGui::SetTooltip("Off by default. Copies the owner's animation speed too, so far fewer frame corrections are needed. Only while animation sync is on.");
++        }
++        ImGui::Unindent();
++        ImGui::Unindent();
++    }
+     ImGui::TextWrapped("Supported chests and wardrobes share opened receipts and progression rewards: heart pieces, small keys, dungeon maps, boss keys, Bomb Bag, all Bows, Clawshots, Slingshot/Scattershot, all Beetles, both Nets, Gust Bellows, Whip, both Mitts, Water Dragon's Scale and Fireshield Earrings. New Bow/Slingshot variants include base ammunition; repeat rewards preserve spent shots. Dungeon items arrive when you enter their dungeon. Pouch expansion chests add capacity even when full and restore missing earned slots from completed receipts. The seven medals, all nine spare ammo pouch variants, Potion Lady's first empty bottle and supported bottle chests wait for an unlocked, free Adventure Pouch slot. Medals retain their native effects; spent spare ammo is not refilled by resync. Parrow preserves a prior quest bottle or supplies an empty bottle with his crystals. The five freestanding heart pieces, five Eldin key-piece digging spots and 15 single Gratitude Crystals and all thirteen vanilla NPC five-crystal rewards are shared. Cawlin's letter reward waits for your hand-over choice. Kina, Beedle, Owlan and Item Check rewards are included; an already completed Item Check ending preserves your choice and cannot award another pack. Batreaux's reviewed crystal-threshold rewards share wallets and one heart piece. Currency and ordinary treasures stay with the collector; stronger wallets are preserved. Boss heart containers stay personal.");
+     ImGui::TextWrapped("All four Silent Realm completions share their permanent rewards, including the Stone of Trials, after returning. Tears, timers and Guardians stay local. Sky Keep opening waits for your Hylia completion and Stone.");
+     ImGui::TextWrapped("First acquisition of each spare-ammo pouch type is shared once, including crafted tiers. Empty bags still count as owned; resync never refills or replaces them. Incoming pouches wait until you leave the Bazaar.");
+-- 
+2.43.0
+

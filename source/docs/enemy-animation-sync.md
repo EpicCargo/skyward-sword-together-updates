@@ -2,10 +2,11 @@
 
 Status: the client side is implemented and tested offline (wire codec, owner change detection,
 follower ownership/ordering, steering policy, client queue, embedded host, Node relay). The
-engine bridge is engine patch 0063 (`SST_ENEMY_ANIM=1`, default off). It covers the Bokoblin
+engine bridge is engine patch 0063 (default off; switch: **ESC -> Multiplayer -> Sync enemy
+animations (experimental)** or `SST_ENEMY_ANIM=1`, engine patch 0119). It covers the Bokoblin
 (0x17E) only. It has run live with two full Windows clients on one PC (Faron Woods,
 2026-12-09; see "Remaining work"). What it does live and what is still dry-run: see "Engine
-bridge (patch 0063)" below. Last reviewed 2026-12-11 (protocol 47).
+bridge (patch 0063)" below. Last reviewed 2026-12-12 (protocol 47).
 
 ## Problem
 
@@ -220,8 +221,25 @@ trial, event or native menu. It never runs on the intervening per-frame `follow_
 
 ### How to run
 
+The switch is the Multiplayer tab checkbox **Sync enemy animations (experimental)** (saved as
+`sst_sync_enemy_anim`, default off), with **Also match animation speed** under it for rate mirroring
+(`sst_sync_enemy_anim_rate`, default off; only acts while animation sync is on). Both are greyed out
+unless enemy damage and movement sharing are on. A set, non-empty `SST_ENEMY_ANIM` / `SST_ENEMY_RATE`
+overrides the saved value for that session in both directions (exactly `1` = on, anything else = off)
+and is never saved; the checkbox then shows the effective state, greyed out. Policy and dry run stay
+environment-only.
+
+Toggling at runtime is safe and takes effect on the next world tick. Off: the owner stops sending
+(its sequences are kept, so followers that stayed on accept its next packet), and the follower drops
+every track and owner sample, so nothing stale is steered when it comes back on
+(`sst_anim_reset`). Followers of an owner that turned it off stop steering after 600 ms. Turning only
+rate mirroring off forgets its per-actor bookkeeping (`sst_anim_rate_forget`), so a re-enable is not
+read as a native override. A rate already written stays on the enemy until native AI sets its own
+(state entry or a new clip), as when an owner leaves. Tests: `client/tests/enemy_anim_test.c`
+`test_runtime_toggle`, `client/tests/unit.c` `test_settings`.
+
 ```sh
-export SST_ENEMY_ANIM=1                 # required, exactly "1"; anything else = off (default)
+export SST_ENEMY_ANIM=1                 # optional override: "1" = on, other non-empty = off, unset = setting
 export SST_ENEMY_ANIM_POLICY=frames     # frames (default) | clips | states
 export SST_ENEMY_ANIM_DRYRUN=1          # optional: log frame writes instead of making them
 export SST_TRACE=1                      # optional: also log the first live setFrame lines per second
@@ -343,7 +361,7 @@ and clip choice are untouched by this patch.
   boss is still alive.
 - Bokoblins randomize their idle rate per actor, so a follower drifts against the owner and
   receives periodic `NUDGE`s. Patch 0081 mirrors the owner's rate through `AnmMdlWrapper::setRate`
-  (main+0x13d60, slot +0x30). It is off by default: run with `SST_ENEMY_ANIM=1 SST_ENEMY_RATE=1`,
+  (main+0x13d60, slot +0x30). It is off by default: tick both Multiplayer tab boxes or run with `SST_ENEMY_ANIM=1 SST_ENEMY_RATE=1`,
   first with `SST_ENEMY_ANIM_DRYRUN=1`, and grep `[sst-enemy-rate]`. It writes only for matching
   looping clips, when the rates differ by more than 0.02, at most every 500 ms per actor, and backs
   off for 2 s when native code changes the rate. Live (2026-12-10, Faron Woods): the native call is safe (19140 writes, none skipped or overridden), but the target was then the owner's `speed` / 30, which is wall-clock playback, so a 25 fps owner drove followers to 0.83x (slow motion). Fixed: the owner now sends its native `GetUpdateRate` value in the `rate` field and followers copy it directly; `speed` / 30 remains only as the fallback when `rate` is 0 (unknown). Needs a live re-run before turning it on by default.
@@ -402,8 +420,8 @@ Not changed here: the default stays off. Open items, none of them CPU-testable:
    `frames` should steer playing one-shots at all, or only loops.
 4. Coverage. Only the Bokoblin (0x17E) has a layout row. Other enemies stay local, so the result
    looks uneven until more profiles are confirmed with probe 0060.
-5. A switch. It is an environment variable only. A default-on feature needs a settings entry to
-   turn it off, and the launcher should show it.
+5. A switch. Done for the game: Multiplayer tab checkboxes with saved settings (engine 0119), env
+   vars still override. The launcher does not show it yet.
 6. Clip and state forcing stay dry-run. With `frames` the follower's AI still picks its own
    attacks, so the main complaint (different actions on each screen) is only partly addressed.
 

@@ -421,6 +421,7 @@ static void test_parse_server(void) {
 
 static void test_settings(void) {
     puts("settings round trip");
+    CHECK(!g_sst.sync_enemy_anim && !g_sst.sync_enemy_anim_rate); // shipped default: off
     char path[] = "/tmp/sst-settings-XXXXXX";
     int fd = mkstemp(path);
     FILE *f = fdopen(fd, "w+");
@@ -434,6 +435,8 @@ static void test_settings(void) {
     g_sst.show_notices = true;
     g_sst.hide_peers_in_events = true;
     g_sst.save_bind = true;
+    g_sst.sync_enemy_anim = true;
+    g_sst.sync_enemy_anim_rate = true;
     sst_settings_save(f);
     rewind(f);
     memset(&g_sst, 0, sizeof g_sst);
@@ -454,6 +457,7 @@ static void test_settings(void) {
     CHECK(g_sst.save_bind);
     CHECK(g_sst.use_udp);
     CHECK(g_sst.hide_peers_in_events);
+    CHECK(g_sst.sync_enemy_anim && g_sst.sync_enemy_anim_rate);
     CHECK(!sst_settings_load("fullscreen", "1"));
     // Hiding teammates during my events is an open user decision: off unless opted in.
     SstSettings saved = g_sst;
@@ -466,6 +470,32 @@ static void test_settings(void) {
     setenv("SST_HIDE_PEERS_IN_EVENTS", "", 1); CHECK(!sst_game_hide_peers_in_events());
     setenv("SST_HIDE_PEERS_IN_EVENTS", "1", 1); CHECK(sst_game_hide_peers_in_events());
     unsetenv("SST_HIDE_PEERS_IN_EVENTS");
+    // Enemy animation sync stays an experimental opt-in: off by default (shipped defaults and absent
+    // keys); a set, non-empty env var overrides the saved setting both ways and is never saved.
+    unsetenv("SST_ENEMY_ANIM"); unsetenv("SST_ENEMY_RATE");
+    CHECK(!sst_game_enemy_anim() && !sst_game_enemy_anim_rate()); // absent keys: off
+    CHECK(sst_settings_load("sst_sync_enemy_anim", "1") && sst_game_enemy_anim() && !sst_game_enemy_anim_rate());
+    CHECK(sst_settings_load("sst_sync_enemy_anim_rate", "1") && sst_game_enemy_anim_rate());
+    CHECK(!sst_game_env_override("SST_ENEMY_ANIM"));
+    setenv("SST_ENEMY_ANIM", "0", 1); setenv("SST_ENEMY_RATE", "0", 1);
+    CHECK(!sst_game_enemy_anim() && !sst_game_enemy_anim_rate());  // env forces off
+    CHECK(sst_game_env_override("SST_ENEMY_ANIM") && g_sst.sync_enemy_anim && g_sst.sync_enemy_anim_rate);
+    setenv("SST_ENEMY_ANIM", "yes", 1); CHECK(!sst_game_enemy_anim()); // only exactly "1" is on
+    setenv("SST_ENEMY_ANIM", "", 1); CHECK(sst_game_enemy_anim());     // empty: the setting
+    CHECK(!sst_game_env_override("SST_ENEMY_ANIM"));
+    sst_settings_load("sst_sync_enemy_anim", "0"); sst_settings_load("sst_sync_enemy_anim_rate", "0");
+    setenv("SST_ENEMY_ANIM", "1", 1); setenv("SST_ENEMY_RATE", "1", 1);
+    CHECK(sst_game_enemy_anim() && sst_game_enemy_anim_rate());    // env forces on
+    CHECK(!g_sst.sync_enemy_anim && !g_sst.sync_enemy_anim_rate);
+    {
+        char p2[] = "/tmp/sst-settings-XXXXXX";
+        FILE *g = fdopen(mkstemp(p2), "w+");
+        sst_settings_save(g); rewind(g);
+        char buf[4096]; size_t got = fread(buf, 1, sizeof buf - 1, g); buf[got] = 0;
+        fclose(g); unlink(p2);
+        CHECK(strstr(buf, "sst_sync_enemy_anim = 0\n") && strstr(buf, "sst_sync_enemy_anim_rate = 0\n")); // env not saved
+    }
+    unsetenv("SST_ENEMY_ANIM"); unsetenv("SST_ENEMY_RATE");
     g_sst = saved;
 }
 

@@ -731,6 +731,66 @@ static void test_stopped_one_shot(void) {
     CHECK(steer(&idle, 1500).action == SST_ANIM_SET_FRAME);
 }
 
+// Runtime toggles (Multiplayer tab or env): turning anim sync off wipes every follower track, so
+// nothing stale is steered when it comes back on, while the owner keeps its sequence so a follower
+// that stayed on accepts the next packet at once. Turning only rate mirroring off forgets the rate
+// bookkeeping, so a re-enable is not mistaken for a native override (no 2 s hold).
+static void test_runtime_toggle(void) {
+    // Follower side: steering, then off, then on again in the same area with the same owner.
+    fresh(2, 1000, SST_ANIM_POLICY_CLIPS);
+    SstAnimNative n = {.state = S_WAIT, .clip = IDLE, .mode = 0, .frame = 40, .length = 60};
+    SstEnemyAnim a = arriving(2, 7, 1000); a.speed = 0;
+    CHECK(sst_anim_receive(&follower, &a, 1000) && steer(&n, 1010).action == SST_ANIM_SET_FRAME);
+    sst_anim_reset(NULL, &follower);                               // switched off
+    CHECK(follower.policy == SST_ANIM_POLICY_CLIPS && !follower.owner && !follower.actors[0].used);
+    sst_anim_begin_at(&follower, &area, 1, 2, 1050);               // switched on again
+    sst_anim_observe(&follower, KEY, INSTANCE, PROFILE);
+    CHECK(steer(&n, 1050).action == SST_ANIM_NONE);                // old target is gone
+    float r;
+    SstAnimCommand k = {.action = SST_ANIM_KEEP, .clip = IDLE, .mode = 0};
+    CHECK(!sst_anim_rate_to_write(&follower, KEY, INSTANCE, &k, &n, 0.9f, 1050, &r));
+    a = arriving(2, 8, 1060); a.speed = 0;                         // fresh owner data steers again
+    CHECK(sst_anim_receive(&follower, &a, 1060) && steer(&n, 1060).action == SST_ANIM_SET_FRAME);
+
+    // Owner side: off then on keeps sequence and serials; a follower that stayed on accepts it.
+    SstAnimSender tx; sst_anim_sender_begin(&tx, &area, 1);
+    fresh(2, 0, SST_ANIM_POLICY_FRAMES);
+    SstAnimNative o = {.state = S_WAIT, .clip = IDLE, .mode = 0, .frame = 5, .length = 60};
+    SstEnemyAnim m; unsigned last = 0, accepted = 0;
+    for (uint64_t t = 0; t < 1000; t += 33) {
+        o.frame = fmodf((float)t * 0.03f, 60);
+        if (sst_anim_sender_observe(&tx, KEY, INSTANCE, PROFILE, &o, t, &m)) {
+            m.from = 2; m.presence_generation = 1; m.received_ms = t; last = m.sequence;
+            accepted += sst_anim_receive(&follower, &m, t);
+        }
+    }
+    CHECK(accepted > 2);
+    SstAnimState mine = {.policy = SST_ANIM_POLICY_STATES};
+    sst_anim_reset(&tx, &mine);                                    // owner switched off for 3 s
+    CHECK(mine.policy == SST_ANIM_POLICY_STATES);
+    sst_anim_sender_begin(&tx, &area, 1);
+    CHECK(sst_anim_sender_observe(&tx, KEY, INSTANCE, PROFILE, &o, 4000, &m) && m.sequence == last + 1 && m.speed == 0);
+    m.from = 2; m.presence_generation = 1; m.received_ms = 4000;
+    CHECK(sst_anim_receive(&follower, &m, 4000));
+
+    // Rate only: applied, switched off (native AI later changes the rate), switched on again.
+    fresh(2, 1000, SST_ANIM_POLICY_FRAMES); rate_seq = 0;
+    SstAnimNative rn = {.state = S_WAIT, .clip = IDLE, .mode = 0, .frame = 12.5f, .length = 60};
+    owner_speed(30, 1000);
+    CHECK(!sst_anim_rate_to_write(&follower, KEY, INSTANCE, &k, &rn, 0.92f, 1000, &r)); // settling
+    uint64_t t = 1000 + SST_ANIM_RATE_SETTLE_MS;
+    owner_speed(30, t);
+    CHECK(sst_anim_rate_to_write(&follower, KEY, INSTANCE, &k, &rn, 0.92f, t, &r) && fabsf(r - 1.0f) < 1e-5f);
+    sst_anim_rate_forget(&follower);                               // rate mirroring switched off
+    CHECK(!follower.actors[0].has_applied_rate && !follower.actors[0].rate_hold_until_ms);
+    t += 3000; owner_speed(30, t);                                 // native AI picked 0.8 meanwhile
+    CHECK(!sst_anim_rate_to_write(&follower, KEY, INSTANCE, &k, &rn, 0.8f, t, &r));     // fresh settle
+    CHECK(follower.rate_overrides == 0);                           // not counted as a native override
+    t += SST_ANIM_RATE_SETTLE_MS; owner_speed(30, t);
+    CHECK(sst_anim_rate_to_write(&follower, KEY, INSTANCE, &k, &rn, 0.8f, t, &r) && fabsf(r - 1.0f) < 1e-5f);
+    sst_anim_rate_forget(NULL); sst_anim_reset(NULL, NULL);
+}
+
 int main(void) {
     test_sender_pause();
     test_sender_gap();
@@ -750,6 +810,7 @@ int main(void) {
     test_steer();
     test_states();
     test_playout();
+    test_runtime_toggle();
     printf("enemy_anim_test: %u checks, %u failures\n", checks, failures);
     return failures != 0;
 }

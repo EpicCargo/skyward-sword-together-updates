@@ -251,6 +251,28 @@ engine/runtime/hle/sst_prop_bridge.h prop_display_pose caller for a
 future cutscene/dialogue split; engine/runtime/ui/multiplayer_tab.mm checkbox);
 client/tests/remote_frame_test.c event_hide, client/tests/unit.c test_settings. -->
 
+## Enemy animation sync (experimental)
+
+Off by default. With it off, every player's game animates enemies on its own, so a Bokoblin can
+swing on one screen and walk on another. To try matching them, tick **Sync enemy animations
+(experimental)** in **ESC -> Multiplayer** (under enemy movement sharing, which must be on). The
+**Also match animation speed** box under it also copies how fast each animation plays.
+
+- Every player should turn it on. A player with it off neither sends nor follows.
+- Only Bokoblins are covered so far. Enemies still choose their own attacks on each screen.
+- You can turn it on or off during play. It takes effect at once. An enemy may keep a copied
+  speed until its next move.
+- `SST_ENEMY_ANIM=1` / `SST_ENEMY_RATE=1` turn it on for one session, and `=0` turns it off,
+  whatever the box says. The saved choice is not changed.
+
+Not yet tried on two separate PCs.
+
+<!-- Sources: client/src/sst_game.c (sst_game_enemy_anim, sst_game_enemy_anim_rate, sst_game_env_switch;
+settings sst_sync_enemy_anim, sst_sync_enemy_anim_rate); client/src/sst_enemy_anim.c (sst_anim_reset,
+sst_anim_rate_forget); engine-patches/0119 (engine/runtime/hle/sst_world.c enemy_anim reads both per tick;
+engine/runtime/ui/multiplayer_tab.mm checkboxes); docs/enemy-animation-sync.md "How to run";
+client/tests/unit.c test_settings, client/tests/enemy_anim_test.c test_runtime_toggle. -->
+
 ## Save safety
 
 - **Automatic backup.** Before the first shared progress is written into your save in a game
