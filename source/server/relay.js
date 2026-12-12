@@ -1000,14 +1000,17 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true, idleTimeoutMs
     // SST_STR-1 bytes, cut on a code-point boundary. Keep the bytes, not a lossy decoded string.
     const nameBytes = Buffer.from(utf8Prefix(r.hstr(), 63)), name = nameBytes.toString('utf8');
     // The UI labels an empty Room as public: either spelling joins the same room (sst_host.c hello).
-    const roomName = r.hstr().toString('utf8') || 'public', team = r.hstr().toString('utf8');
+    const roomName = r.hstr().toString('utf8') || 'public', teamRaw = r.hstr(), team = teamRaw.toString('utf8');
+    // Teammates get the team's raw bytes like the name's (sst_host.c str()), not a re-encoded string:
+    // invalid UTF-8 would otherwise turn into U+FFFD bytes the host never sends.
+    const teamBytes = Buffer.from(utf8Prefix(teamRaw, 63));
     if (r.b.length - r.o !== 16) throw new Fatal(FATAL[T.HELLO]);
     const session = r.bytes(16).toString('hex');
     let p = sessions.get(session);
     if (p && p.room === roomName && p.team === team) {
       if (p.sock && p.sock !== sock) p.sock.destroy();  // reconnect replaces the old socket, keeps the id
       p.sock = sock;
-      p.name = name; p.nameBytes = nameBytes;
+      p.name = name; p.nameBytes = nameBytes; p.teamBytes = teamBytes;
       // The host starts the replacement from a zeroed connection (no scene, pose, rates or pickup
       // order) and prunes areas nobody occupies any more; the holder's object holds stay.
       resetConnection(p);
@@ -1028,7 +1031,7 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true, idleTimeoutMs
       // "Session full" like sst_host.c: clients keep auto-reconnecting until a slot frees.
       if (!id) { sock.end(frame(T.ERROR, strBuf('Session full (relay has no free player slots)'))); return null; }
       if (!kept) history[nextHistory++ % 32] = { session, id };
-      p = { id, name, nameBytes, room: roomName, team, session, sock };
+      p = { id, name, nameBytes, room: roomName, team, teamBytes, session, sock };
       restoreTeam(roomName, team);
       teamActive(roomName, team);
       resetConnection(p);
@@ -1062,12 +1065,12 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true, idleTimeoutMs
     // Like sst_host.c hello(): each peer's scene (and UDP epoch), then its pose if fresh (any area),
     // so the joiner has presence before the first streamed sample or WORLD_REQUEST snapshot.
     for (const o of list) {
-      send(p, frame(T.PLAYER_JOIN, u16(o.id), strBuf(o.nameBytes, 63), strBuf(o.team, 63)));
+      send(p, frame(T.PLAYER_JOIN, u16(o.id), strBuf(o.nameBytes, 63), strBuf(o.teamBytes, 63)));
       send(p, forwarded(T.SCENE, o, o.sceneBody));
       if (o.udpSceneReady) send(p, udpContext(o));
       if (o.team === p.team && o.pose && nowMs() - o.poseTime < 1000) send(p, forwarded(T.POSE, o, o.pose));
     }
-    for (const o of list) send(o, frame(T.PLAYER_JOIN, u16(p.id), strBuf(p.nameBytes, 63), strBuf(p.team, 63)));
+    for (const o of list) send(o, frame(T.PLAYER_JOIN, u16(p.id), strBuf(p.nameBytes, 63), strBuf(p.teamBytes, 63)));
     return p;
   }
 
