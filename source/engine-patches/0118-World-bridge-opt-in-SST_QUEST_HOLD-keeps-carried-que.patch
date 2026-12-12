@@ -1,0 +1,50 @@
+From 66bba3d841045d5aac97af0b46f9f27f573c01bf Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Sat, 12 Dec 2026 17:23:42 -0500
+Subject: [PATCH] World bridge: opt-in SST_QUEST_HOLD keeps carried quest-item
+ flags back until completion
+
+A carried quest item's "collected" story flag (324 windmill propeller, 476 Beedle's insect
+cage, 677 water basin) was shared at once, while only the collector held the item. With
+SST_QUEST_HOLD set (a list of those IDs, or "all"), the flag is neither sent nor written
+until one of its completion flags (325/661, 477, 187) is set locally. Off by default: it
+waits for the live checks in docs/world-sync.md.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ runtime/hle/sst_world.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index c852968..90a7405 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -293,6 +293,15 @@ static void logical_flags(Cpu *c, Flags f, unsigned k, bool apply, uint64_t fm)
+             Flags items = flags(ITEM_MGR, 510, 64);
+             if (!items.mgr || !tool_owned(items, 180) || !tool_owned(f, 209)) continue;
+         }
++        // Opt-in (SST_QUEST_HOLD): a carried quest item's "collected" flag is neither sent nor
++        // written until one of its completion flags is set here, so a holder who leaves mid-step
++        // does not leave teammates with the flag and no item.
++        if (k == SST_WORLD_STORY && sst_world_quest_release(id, 0)) {
++            bool done = false;
++            for (unsigned slot = 0, flag; slot < SST_QUEST_HOLD_DONE && (flag = sst_world_quest_release(id, slot)); slot++)
++                done |= tool_owned(f, flag);
++            if (!done) continue;
++        }
+         // Original gifts and upgrades have no permanent chest receipt. Publish only after
+         // acquisition finishes; receivers use checked ownership, wheel and first-ammo paths.
+         if (k == SST_WORLD_ITEM && sst_chest_sword_tier(id) && (!apply || !normal_inventory(fm))) continue;
+@@ -2864,6 +2873,9 @@ void sst_world_game_tick(Cpu *c) {
+         story_trial_read = true;
+         const char *list = ENV("LARECOMP_DEBUG_DATA") ? ENV("SST_STORY_TRIAL") : NULL;
+         if (list) LOG("[sst-world] SST_STORY_TRIAL=%s: %u extra story IDs shared (test only)\n", list, sst_world_story_trial(list));
++        // Opt-in, off by default: hold carried quest-item flags until completion (docs/world-sync.md).
++        const char *hold = ENV("SST_QUEST_HOLD");
++        if (hold) LOG("[sst-world] SST_QUEST_HOLD=%s: %u quest-item flags held until completion\n", hold, sst_world_quest_hold(hold));
+     }
+     if (sst_net_status(NULL, 0) != SST_ONLINE) {
+         prop_tick((SstLocal){0}, 0, false, false);
+-- 
+2.43.0
+

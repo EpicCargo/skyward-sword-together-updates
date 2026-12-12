@@ -233,25 +233,86 @@ gear by receipt, Triforces. The 120 and 22 gates hold. Open risks, most serious 
    and `storyflag 170 1`. Pass: the joiner logs `story application held: temporary inventory`,
    no `applied kind=0 id=19`, gets every item back, leaves, then logs `resumed` and the two
    applies. If `held` never prints in the base, the inventory test needs a new marker.
-3. **Carried quest items (b).** The "collected" flag is shared, but only the collector holds the
-   item: Sacred Water (64 then 65/85), water basin (677 then 187), windmill propeller (324 then
-   325/661), Life Tree seedling and fruit (750, 794, then 21/462), Beedle's cage (476). It
-   resolves for everyone when the holder finishes. If the holder leaves first, check that a
-   teammate can still pick the item up again. If not, the fix is a hold like 120: keep the
-   "collected" flag back until the completion flag arrives.
-4. **Tadtones (b).** 80/81 and 18 are shared; the count is personal. If the note groups are scene
-   switches, a teammate's groups vanish without their count rising. Check: host collects some
-   groups, then stops. Pass: the joiner can still reach the full count alone.
-5. **Skipped boss, later layer (a).** Post-boss world flags are shared (52/69, 64/65, 8, 140/141,
-   194, 369, 350, 484). A player who never beat that boss may find the dungeon on its later layer
-   and lose the personal heart container (item 93). Progress itself continues. Check: joiner who
-   has not beaten Ghirahim receives 64/65, then enters Skyview. Note which boss room loads.
+3. **Carried quest items (b). Opt-in hold in engine 0118 for three flags; the rest are recipes.**
+   See "Carried quest items: per case" below.
+4. **Tadtones (b). No code change; one live check.** 80/81 and 18 are shared; the count is
+   personal. One player reaching the full count sets 18 for everyone, so a lone collector is
+   safe. The lock is a split collection: if the note groups are shared scene switches, groups
+   taken by A vanish for B without B's count rising, and nobody can reach the full count. Until
+   checked, one player should collect all of them. See the recipe below.
+5. **Skipped boss, later layer (a). No code change.** Boss flags 5, 7, 11, 13, 15 have no TSV
+   row and are never shared; post-boss world flags are (52/69, 64/65, 8, 140/141, 194, 369, 350,
+   484). A player who never beat that boss may find the dungeon on its later layer and lose the
+   personal heart container (item 93, which has no reward transaction: `docs/protocol.md`).
+   Holding the post-boss flags behind the personal boss flag is refused: it would turn a lost
+   heart container into a progress block for that player. Progress itself continues. See the
+   recipe below.
 6. **Lanayru pillar (c, minor).** 46 and 47 are shared; the Lanayru pillar has no reviewed ID
    (48 by position, unconfirmed). Each player owns the Amber Tablet (item 179) and can place it,
    so this is a repeat step, not a lock. Check: `storyflag 48 1` on a save without the pillar.
 7. **Pumm chain order (b). Fixed by policy.** 293 (job 2 taken) is now local, so it can no
    longer arrive before the player's own 292. Each player walks jobs 1 to 3 in vanilla order.
    Not checked: a save that already received 293 without 292 from an older build.
+
+### Carried quest items: per case
+
+Evidence: TSV names, `sst_chest.c` (477 is a personal crystal pack) and the bridge loop. The
+item IDs of the seedling, fruit, cage, basin and propeller are not in the tree, and neither are
+the pickups' scene flags, so no item is granted on a receiver. Two groups:
+
+| Flags | What the shared flag really is | Verdict | Change |
+| --- | --- | --- | --- |
+| 476, then 477 | 476 = cage collected. 477 = handed to Beedle, a reserved personal pack (5 crystals) that reaches teammates only when the holder finishes. | Possible lost reward: holder leaves for good, teammates have 476, no cage and no pack. | Hold, opt-in. |
+| 324, then 325/661 | 324 = Scrapper picked the propeller up. Scrapper carries it, not the player. | Probably the same state as a vanilla save after the pickup. Unproven. | Hold, opt-in. |
+| 677, then 187 | 677 = basin collected; Scrapper carries it (escort flags 743/744 are shared). | Probably the same state as a vanilla reload mid-escort. Unproven. | Hold, opt-in. |
+| 64, then 65/85 | 64 = the Water Dragon asks. It is the quest start; no flag marks the scoop, and the water is personal bottle content. | No lock from flags: a teammate is in the vanilla "asked" state. A hold would hide the quest. | None. |
+| 750, 794, then 21/462 | 750 = robot text after the dig, 794 = tree-grown cutscene. Seedling and fruit are personal items. | Open, the most serious: if the dig spot is consumed for teammates, only the holder can plant. Needs the item IDs and the dig scene flag. | None. |
+
+**The hold (`SST_QUEST_HOLD`, engine 0118, off by default).** `SST_QUEST_HOLD=476`, a list such
+as `324,677`, or `all`. A held "collected" flag is neither sent nor written until one of its
+completion flags is set on that client (`sst_world_quest_release`; the gate sits where the 120
+gate sits). The collector announces only after finishing, so a holder who leaves mid-step leaves
+teammates on the uncollected state, and a late joiner never gets the flag without the result.
+A receiver with the hold keeps a flag from a sender without it pending, not lost. It does not
+hold scene flags: if the pickup itself is a shared scene switch, the item may still be gone for
+teammates, which is no worse than today. A room that already cached the flag still delivers it
+to clients without the hold. Start-up logs `SST_QUEST_HOLD=...: N quest-item flags held`.
+
+Live checks (two clients, `SST_TRACE=1`, copies of saves). Run each twice: hold off, then on.
+
+1. **Beedle's cage.** Host collects the cage, then quits without saving over the copy. Hold
+   off: joiner logs `applied kind=0 id=476`. Joiner goes to the cage's island, then to Beedle at
+   night. Pass (no fix needed): the joiner can collect a cage or Beedle accepts and pays (log
+   `[sst-quest]` or native crystals). Fail: no cage and Beedle does nothing. Then repeat with
+   `SST_QUEST_HOLD=476` on both: pass means no `applied ... id=476` on the joiner, the cage is
+   still there, and after the hand-over the other client logs `[sst-quest] granted flag=477`
+   and then `applied kind=0 id=476`. If the cage is gone even with the hold, its scene flag is
+   shared too and must be excluded next (note the stage and the cage's position).
+2. **Propeller.** Host has Scrapper pick it up, then quits. Joiner (has 324) goes to Skyloft and
+   talks to Jakamar. Pass: 325/661 play and the windmill turns. Fail: Scrapper or the propeller
+   is missing; then repeat with `SST_QUEST_HOLD=324` and check the joiner can do the pickup.
+3. **Water basin.** Host collects the basin, starts the escort, quits half way. Joiner enters
+   Eldin Volcano. Pass: Scrapper waits at the escort start with the basin and the escort can be
+   finished (187). Fail: no Scrapper, or the summit frog cannot be watered; then repeat with
+   `SST_QUEST_HOLD=677` and check the joiner can collect the basin.
+4. **Sacred Water.** Host scoops the water, quits. Joiner with an empty bottle enters Skyview
+   Spring. Pass: the water can be scooped and the dragon healed (65/85). Fail: no water.
+5. **Life Tree.** Host digs up the seedling in Lanayru Gorge, quits. Joiner (has 750) goes to
+   the dig spot. Pass: the seedling can be dug up again. Fail: the spot is empty; the holder
+   must come back and finish, and the fix needs the seedling's item ID (read the item flag that
+   changes on the host) and the dig spot's scene flag. Repeat for the fruit after 794.
+
+**Tadtones recipe.** In flooded Faron Woods, host collects one group, joiner a different one.
+Each checks the score sheet. Pass: both groups count for both players, or each player can still
+collect the other's group. Fail: a group is gone for a player whose count did not rise. Then
+note the scene flag (compare the two clients' logs around the pickup) so it can be excluded
+from scene sharing, and keep the "one collector" rule until that lands.
+
+**Skipped boss recipe.** One client, copy of a save from before Ghirahim in Skyview. Run
+`storyflag 52 1`, `storyflag 69 1`, `storyflag 64 1`, `storyflag 65 1`, then walk to the boss
+door. Note: which layer loads, whether the boss fight starts, and whether the heart container
+appears after a win. If the fight is gone, the heart container is lost for that player; the fix
+is then a heart-container transaction, not a flag hold.
 
 ### Gate of Time: what is known
 

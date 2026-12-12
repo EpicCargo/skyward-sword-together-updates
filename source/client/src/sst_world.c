@@ -30,6 +30,38 @@ unsigned sst_world_story_trial(const char *list) {
     memcpy(story_trial, next, sizeof story_trial);
     return count;
 }
+// "Collected" flags of carried quest items and the completion flags that release them. The
+// completion flags reach every player (shared, or set by the 477 crystal-pack transaction).
+static const struct { uint16_t collected, done[SST_QUEST_HOLD_DONE]; } quest_holds[] = {
+    {324, {325, 661}}, // windmill propeller -> windmill repaired
+    {476, {477, 0}},   // Beedle's insect cage -> cage handed over (personal crystal pack)
+    {677, {187, 0}},   // water basin -> big frog watered
+};
+static uint8_t quest_hold_on; // bit per quest_holds row; zero (off) by default
+unsigned sst_world_quest_hold(const char *list) {
+    enum { ROWS = sizeof quest_holds / sizeof *quest_holds };
+    uint8_t next = 0; unsigned count = 0;
+    quest_hold_on = 0;
+    if (!list || !*list) return 0;
+    if (!strcmp(list, "all")) { quest_hold_on = (1u << ROWS) - 1; return ROWS; }
+    for (const char *p = list;;) {
+        unsigned id = 0, digits = 0, row = 0;
+        for (; *p >= '0' && *p <= '9' && digits < 5; p++, digits++) id = id * 10 + (unsigned)(*p - '0');
+        while (row < ROWS && quest_holds[row].collected != id) row++;
+        if (!digits || row == ROWS || (next & (1u << row))) return 0;
+        next |= (uint8_t)(1u << row); count++;
+        if (!*p) break;
+        if (*p++ != ',') return 0;
+    }
+    quest_hold_on = next;
+    return count;
+}
+unsigned sst_world_quest_release(unsigned id, unsigned slot) {
+    if (slot >= SST_QUEST_HOLD_DONE) return 0;
+    for (unsigned row = 0; row < sizeof quest_holds / sizeof *quest_holds; row++)
+        if (quest_holds[row].collected == id) return quest_hold_on & (1u << row) ? quest_holds[row].done[slot] : 0;
+    return 0;
+}
 bool sst_world_apply_held(unsigned k, bool normal_inventory) {
     return k == SST_WORLD_STORY && !normal_inventory;
 }
