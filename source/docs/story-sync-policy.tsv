@@ -263,7 +263,7 @@ id	description	policy	reason
 578	Set after pipit taks to link after scolding his mom	shared	
 579	Talk to Pipit after telling him you saw him scolding his mom	shared	
 580	Talk to Marrella after you saw her getting scold by pipit	shared	
-581	Set after collecting 20 rupees from Pipit's Mom?	local	local: Mallara's 20-rupee step; the rupees travel in Mallara's 575 pack, so a bare flag could skip the receiver's own payout
+581	Set after collecting 20 rupees from Pipit's Mom?	local	local: Mallara's 20-rupee step; the rupees stay with the collector (engine 0005), so a bare flag could skip the receiver's own payout
 583	obtaining the Goddess White Sword (Unlocks 4 new dowsing slots)	shared	
 633	Start Peater's Quest to protect Peatrice	shared	
 636	5 crystals from Peatrice collected	reserved-reward	sst_chest_quest_reserved: gratitude crystal quest reward pack; completion travels with the personal reward transaction
