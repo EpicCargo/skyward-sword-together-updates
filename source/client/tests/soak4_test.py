@@ -27,6 +27,10 @@ bounded settle time:
     (WELCOMEs seen by the proxy, including ones a fault kept from the client).
 
   soak4_test.py [--backend host|relay|both] [--seconds N] [--seed N] [--quiet]
+               [--relay-restart off|memory|state]
+--relay-restart adds a chaos event to relay sessions: the relay is killed (SIGKILL) and restarted
+on the same port, memory only or with --state-dir (a fresh directory per session); every player
+must reconnect and the same invariants hold after the round.
 --seconds is the total chaos time, split across backends. Exit status 0 only if every check held.
 """
 import argparse
@@ -38,10 +42,12 @@ import queue
 import random
 import select
 import re
+import shutil
 import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -407,8 +413,11 @@ def rss_bytes(pid):
 
 
 class Soak:
-    def __init__(self, backend, seed, seconds):
+    def __init__(self, backend, seed, seconds, relay_restart="off"):
         self.backend, self.seed, self.seconds = backend, seed, seconds
+        self.relay_restart = relay_restart if backend == "relay" else "off"
+        self.state_dir = tempfile.mkdtemp(prefix="sst-soak4-state-") if self.relay_restart == "state" else None
+        self.backend_port = 0
         self.rng = random.Random(seed * 7919 + (0 if backend == "host" else 1))
         self.violations = []
         self.agents = [None] * SLOTS
@@ -434,10 +443,28 @@ class Soak:
             self.backend_proc = Child([str(AGENT), "--host", "coop"], "host", env)
             port = int(self.backend_proc.line())
         else:
+            if self.state_dir:
+                env["SST_SOAK_RELAY_STATE_DIR"] = self.state_dir
             self.backend_proc = Child(["node", str(RELAY_WRAPPER)], "relay", env)
             port = int(self.backend_proc.line())
+        self.backend_port = port
         self.udp, self.tcp = start_proxy(("127.0.0.1", port), True)
         log(f"{self.backend} on {port}, proxy on {self.tcp.port}")
+
+    def restart_relay(self):
+        """SIGKILL the relay and start a new one on the same port (the proxy keeps forwarding there)."""
+        old = self.backend_proc
+        old.kill()
+        self.check_sanitizer(old)
+        env = dict(os.environ, SST_SOAK_RELAY_PORT=str(self.backend_port))
+        if self.state_dir:
+            env["SST_SOAK_RELAY_STATE_DIR"] = self.state_dir
+        self.backend_proc = Child(["node", str(RELAY_WRAPPER)], "relay", env)
+        port = int(self.backend_proc.line())
+        if port != self.backend_port:
+            raise RuntimeError(f"restarted relay listens on {port}, not {self.backend_port}")
+        self.count("relay_restart")
+        log(f"relay restarted ({self.relay_restart})")
 
     def name(self, slot):
         return f"Soak {slot + 1}"
@@ -510,8 +537,12 @@ class Soak:
         empty = [i for i in range(SLOTS) if not self.agents[i]]
         kind = r.choices(
             ["join", "leave", "cut", "stall", "slow", "area", "dead", "cutscene", "flags", "bigflags", "chest",
-             "pickup_race", "pickup_flood", "props", "udp", "deaf"],
-            [6 if len(live) < 4 else 2, 3, 4, 3, 2, 10, 3, 3, 6, 1, 4, 5, 0.6, 6, 2, 1])[0]
+             "pickup_race", "pickup_flood", "props", "udp", "deaf", "restart"],
+            [6 if len(live) < 4 else 2, 3, 4, 3, 2, 10, 3, 3, 6, 1, 4, 5, 0.6, 6, 2, 1,
+             0.4 if self.relay_restart != "off" else 0])[0]
+        if kind == "restart":
+            self.restart_relay()
+            return
         if kind == "join" and empty:
             self.join(r.choice(empty))
             return
@@ -873,6 +904,8 @@ class Soak:
             if self.backend == "host" and proc.p.returncode != 0:
                 self.violation(f"host exited {proc.p.returncode}: {proc.errors[-10:]}")
             self.check_sanitizer(proc)
+        if self.state_dir:
+            shutil.rmtree(self.state_dir, ignore_errors=True)
 
 
 def main():
@@ -882,6 +915,7 @@ def main():
     ap.add_argument("--seconds", type=float, default=30)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--relay-restart", choices=["off", "memory", "state"], default="off")
     args = ap.parse_args()
     quiet = args.quiet
     backends = ["host", "relay"] if args.backend == "both" else [args.backend]
@@ -893,7 +927,7 @@ def main():
         sessions = max(1, round(total / SESSION_S))
         for session in range(sessions):
             seed = args.seed if session == 0 else args.seed * 1000 + session
-            soak = Soak(backend, seed, total / sessions)
+            soak = Soak(backend, seed, total / sessions, args.relay_restart)
             try:
                 soak.run()
             except RuntimeError as e:

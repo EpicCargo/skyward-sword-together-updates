@@ -652,6 +652,7 @@ $(B)/fuzz_file_test: tests/fuzz_file_test.c tests/fuzz_util.h $(LIB) $(HDR) | $(
 # processes (sst_net is a process singleton) through a TCP/UDP fault proxy, against the built-in
 # host and server/relay.js. Every process runs under ASan/UBSan; `--seconds 30` per backend in CI,
 # `python3 tests/soak4_test.py --backend both --seconds 600 --seed N` to explore.
+# Add `--backend relay --relay-restart state` (or `memory`) to SIGKILL and restart the relay mid-chaos.
 test: $(B)/soak4_agent
 
 $(B)/soak4_agent: tests/soak4_agent.c src/sst_notice.c $(LIB) $(HDR) | $(B)
