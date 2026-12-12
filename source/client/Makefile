@@ -166,7 +166,7 @@ $(B)/hand_offset_test: tests/hand_offset_test.c src/sst_hand.c src/sst_avatar.c 
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/hand_offset_test.c src/sst_hand.c src/sst_avatar.c $(LDLIBS)
 
 $(B)/pose_cadence_test: tests/pose_cadence_test.c src/sst_pose_buffer.c $(HDR) | $(B)
-	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/pose_cadence_test.c src/sst_pose_buffer.c -lm
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/pose_cadence_test.c -lm
 
 $(B)/world_test: tests/world_test.c $(LIB) $(HDR) src/sst_story_policy.inc | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/world_test.c $(LIB) $(LDLIBS)

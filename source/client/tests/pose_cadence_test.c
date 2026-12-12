@@ -1,5 +1,6 @@
 // Mocked-time regression for source cadence versus packet cadence. No game/network required.
-#include "../src/sst_pose_buffer.h"
+// Includes the source (not linked separately) to check its static median against a full sort.
+#include "../src/sst_pose_buffer.c"
 #include <float.h>
 #include <math.h>
 #include <stdio.h>
@@ -438,7 +439,32 @@ static void short_stall_recovers_its_original_cadence(void) {
             CHECK((double)b.timeline[b.head]-b.clock_tick>.25);
         }
 }
+// The cadence median (quickselect) is bit-identical to the qsort median it replaced, including
+// duplicates and every size the pair window can produce.
+static int compare_double(const void *l,const void *r) {
+    double a=*(const double *)l,c=*(const double *)r;
+    return (a>c)-(a<c);
+}
+static void median_matches_sort(void) {
+    static double v[SST_CADENCE_RING*(SST_CADENCE_RING-1)/2],sorted[sizeof v/sizeof *v];
+    uint32_t seed=0x2545f491u;unsigned same=0,runs=0;
+    for(unsigned n=1;n<=sizeof v/sizeof *v;n++)
+        for(unsigned rep=0;rep<12;rep++) {
+            for(unsigned i=0;i<n;i++) {
+                seed^=seed<<13;seed^=seed>>17;seed^=seed<<5;
+                // rep%4: spread, few distinct values, ascending, descending
+                v[i]=rep%4==0 ? PERIOD_MIN_MS+(seed%100000)*1e-3 : rep%4==1 ? SST_TICK_MS*(1+seed%3)
+                    : rep%4==2 ? 30.+i*.25 : 90.-i*.125;
+            }
+            memcpy(sorted,v,n*sizeof *v);
+            qsort(sorted,n,sizeof *sorted,compare_double);
+            double want=n%2?sorted[n/2]:(sorted[n/2-1]+sorted[n/2])*.5,got=median_period(v,n);
+            runs++;same+=!memcmp(&want,&got,sizeof want);
+        }
+    CHECK(same==runs);
+}
 int main(void) {
+    median_matches_sort();
     steady_and_transport_cases();
     cadence_transitions();
     late_ring_and_restart();
