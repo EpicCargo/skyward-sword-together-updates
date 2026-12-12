@@ -133,6 +133,7 @@ typedef struct {
     unsigned chests;      // distinct replayed chest/receipt indices
     unsigned receipts;    // area pickup receipt snapshots
     unsigned pending;     // received flags/chests the game has not consumed yet
+    uint64_t drain_age_ms; // since the game last polled flags (UINT64_MAX: never); a stalled consumer holds completion
 } SstNetCatchup;
 
 typedef struct {

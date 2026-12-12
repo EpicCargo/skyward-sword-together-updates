@@ -112,7 +112,7 @@ static uint32_t refresh_serial, refresh_active, refresh_done;
 // token. Distinct keys make the restarted pass count once. Guarded by mu.
 static SstNetCatchup catchup;
 static uint32_t catchup_token;
-static uint64_t catchup_at;
+static uint64_t catchup_at, flags_polled_at; // flags_polled_at: the game consumer's last sst_net_poll_flags
 static uint64_t catchup_flag_seen[FLAG_KEYS / 64];
 static uint64_t catchup_chest_seen[(SST_CHESTS + 63) / 64];
 static bool ping_pending, have_rtt;
@@ -543,6 +543,7 @@ static void catchup_chest(unsigned index) {
 // Completion: the marker arrived and the game drained everything queued before it.
 static void catchup_settle(uint64_t now) {
     catchup.pending = (unsigned)in_n + in_spill_n + (unsigned)chest_n;
+    catchup.drain_age_ms = !flags_polled_at ? UINT64_MAX : now >= flags_polled_at ? now - flags_polled_at : 0;
     if (catchup.active) catchup.elapsed_ms = now >= catchup_at ? now - catchup_at : 0;
     if (!catchup.active || !catchup.marker || catchup.pending) return;
     catchup.active = false; catchup.complete = true;
@@ -1507,7 +1508,8 @@ void sst_net_poll_flags(SstFlagFn fn, void *user) {
     memcpy(local, in_flags, n * sizeof *local);
     in_n = 0;
     n += take_spill(local + n, FLAG_QUEUE - n); // a replay's excess, one queue's worth per frame
-    memset(in_flag_slots, 0, sizeof in_flag_slots); recover_after_drain(); catchup_settle(sst_now_ms());
+    memset(in_flag_slots, 0, sizeof in_flag_slots); recover_after_drain();
+    flags_polled_at = sst_now_ms(); catchup_settle(flags_polled_at);
     pthread_mutex_unlock(&mu);
     for (int i = 0; i < n; i++) fn(local[i].kind, local[i].index, local[i].value, local[i].from, user);
 }

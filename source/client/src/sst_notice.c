@@ -90,10 +90,15 @@ static void follow_catchup(SstNoticeState *s, const SstNoticeSample *in, uint64_
         s->catchup_announced = false;
         s->catchup_closed = !c->serial;
     }
+    s->catchup_moving = false;
     if (s->catchup_closed) return;
     bool live = in->status == SST_ONLINE && in->failure == SST_FAIL_NONE;
     if (c->active && live) {
-        if (!in->in_game) { s->catchup_last_ms = 0; return; } // title/loading time does not count
+        // Once the host has finished, the rest is the game draining its queues. While the game
+        // holds that (an event, a pause, a file hold) gameplay is not waiting on the catch-up:
+        // the wait clock stops and an announced notice is no longer held up.
+        s->catchup_moving = in->in_game && (!c->marker || c->drain_age_ms < SST_NOTICE_CATCHUP_STALL_MS);
+        if (!s->catchup_moving) { s->catchup_last_ms = 0; return; } // title/loading/held time does not count
         if (s->catchup_last_ms && now > s->catchup_last_ms) s->catchup_wait_ms += now - s->catchup_last_ms;
         s->catchup_last_ms = now;
         if (!s->catchup_announced && s->catchup_wait_ms >= SST_NOTICE_CATCHUP_SLOW_MS) {
@@ -147,8 +152,8 @@ static void diff_roster(SstNoticeState *s, const SstNoticeSample *in, uint64_t n
 void sst_notice_observe(SstNoticeState *s, const SstNoticeSample *in, uint64_t now) {
     for (int i = s->count - 1; i >= 0; i--) {
         const SstNotice *n = &s->notices[i];
-        // Progress stays fully visible while its catch-up runs; it is removed once replaced or ended.
-        if (n->kind == SST_NOTICE_CATCHING_UP && !s->catchup_closed && n->shown_ms &&
+        // Progress stays fully visible while its catch-up moves; it is removed once replaced or ended.
+        if (n->kind == SST_NOTICE_CATCHING_UP && s->catchup_moving && n->shown_ms &&
             now - n->shown_ms > SST_NOTICE_SHOW_MS / 2)
             s->notices[i].shown_ms = now - SST_NOTICE_SHOW_MS / 2;
         if (n->shown_ms ? now - n->shown_ms >= SST_NOTICE_SHOW_MS : now - n->born_ms >= SST_NOTICE_UNSHOWN_MS) {

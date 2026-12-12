@@ -18,6 +18,7 @@ extern "C" {
 #define SST_NOTICE_ROSTER_SETTLE_MS 250 // peers listed right after a handshake (host JOIN replay) are not news
 #define SST_NOTICE_UNSHOWN_MS 15000  // drop a notice that never became drawable (title, long loads)
 #define SST_NOTICE_CATCHUP_SLOW_MS 1500 // in-game wait before a catch-up is announced
+#define SST_NOTICE_CATCHUP_STALL_MS 250 // the game has not drained for this long: not waiting on the catch-up
 #define SST_NOTICE_MAX 4
 #define SST_NOTICE_TEXT 200
 
@@ -80,6 +81,7 @@ typedef struct {
     uint64_t catchup_wait_ms;  // in-game time spent waiting so far
     uint64_t catchup_last_ms;  // previous in-game sample while waiting (0: none)
     bool catchup_announced, catchup_closed;
+    bool catchup_moving;       // last sample: the host is still sending, or the game is draining
     int count;
     SstNotice notices[SST_NOTICE_MAX]; // oldest first
 } SstNoticeState;

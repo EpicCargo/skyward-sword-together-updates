@@ -556,6 +556,27 @@ static void test_catchup_own_slot(void) {
     CHECK(count_kind(&st, SST_NOTICE_CATCHING_UP) == 0);
 }
 
+// The host has finished but the game holds its queues (event, pause, file hold, unsupported
+// executable): gameplay is not waiting on the catch-up, so nothing is announced, and an announced
+// notice is not held up forever. Draining again resumes the clock; completion still reports.
+static void test_catchup_stalled_consumer(void) {
+    SstNoticeState st; sst_notice_init(&st);
+    SstNoticeSample s = online(1, 0); sst_notice_observe(&st, &s, 0);
+    s.catchup = cu(1, true); s.catchup.marker = true; s.catchup.pending = 9000;
+    s.catchup.drain_age_ms = UINT64_MAX; frames(&st, &s, 16, 6000); // never polled
+    CHECK(st.count == 0);
+    s.catchup.drain_age_ms = SST_NOTICE_CATCHUP_STALL_MS; frames(&st, &s, 6000, 9000); // held
+    CHECK(st.count == 0);
+    s.catchup.drain_age_ms = 20; frames(&st, &s, 9000, 10600); // draining: 1.5 s of waiting
+    CHECK(has(&st, 10600, SST_NOTICE_CATCHING_UP, NULL));
+    s.catchup.drain_age_ms = 5000; frames(&st, &s, 10600, 10600 + SST_NOTICE_SHOW_MS + 100);
+    CHECK(count_kind(&st, SST_NOTICE_CATCHING_UP) == 0); // expired normally, not stuck on screen
+    s.catchup.drain_age_ms = 0; frames(&st, &s, 15000, 20000); // announced once per catch-up
+    CHECK(count_kind(&st, SST_NOTICE_CATCHING_UP) == 0);
+    s.catchup = cu_done(1, 5, 6); sst_notice_observe(&st, &s, 20000);
+    CHECK(has(&st, 20000, SST_NOTICE_CAUGHT_UP, "Caught up (5 story flags, 6 chests)."));
+}
+
 // No catch-up input (an engine without the wiring): all zero, never anything.
 static void test_catchup_absent(void) {
     SstNoticeState st; sst_notice_init(&st);
@@ -594,6 +615,7 @@ int main(void) {
     RUN(test_catchup_menu_defers);
     RUN(test_catchup_reconnect);
     RUN(test_catchup_own_slot);
+    RUN(test_catchup_stalled_consumer);
     RUN(test_catchup_absent);
     fprintf(stderr, "%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

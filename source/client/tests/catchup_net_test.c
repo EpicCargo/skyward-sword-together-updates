@@ -1,6 +1,6 @@
 // Late-joiner catch-up progress end to end: the real embedded host holding a maximal team world
 // (every flag key a teammate can cache, every chest identity), the real sst_net thread, and the
-// game side simulated at 60 fps: one sst_net_poll_flags/sst_net_poll_chests per frame and one
+// game side simulated at the bridge's 30 Hz: one sst_net_poll_flags/sst_net_poll_chests per frame and one
 // notice sample built like the engine glue (multiplayer_tab.mm sst_notice_frame, plus the proposed
 // `in.catchup = diag.catchup` line). Checks the SstNetDiag progress counters against what the game
 // actually consumed, the "Catching up" / "Caught up (...)" notices, a link lost mid catch-up and a
@@ -88,12 +88,13 @@ static void take_chest(const SstChestReward *r, void *user) { (void)user; if (!r
 static void consumed_reset(void) {
     memset(story_seen, 0, 65536); memset(flag_seen, 0, KEYS); story_consumed = flags_consumed = chests_consumed = 0;
 }
-// One 60 fps game frame: drain one queue's worth like the bridge, then sample the notices.
+// One world tick: the engine bridge (runtime/hle/sst_world.c) drains one queue's worth every 33 ms;
+// the notices are sampled on the same beat here.
 static void game_frame(void) {
     sst_net_poll_flags(take_flag, NULL);
     sst_net_poll_chests(take_chest, NULL);
     sample();
-    usleep(16000);
+    usleep(33000);
 }
 static bool frames_until(uint64_t ms, bool (*cond)(void)) {
     uint64_t end = sst_now_ms() + ms;
