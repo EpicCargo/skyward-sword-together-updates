@@ -13,14 +13,24 @@ their own save"); COOP-REMAINING.md priority 1 ("A real two-PC internet session 
 
 1. Extract the whole `SST-Launcher-Windows.zip` once and open **SST Update and Play.exe**.
    On Linux, extract `SST-Launcher-Linux.zip` and open `Start SST.sh` (needs Python 3).
-2. Under **Game folder & settings**, choose your prepared game folder and a **Save and settings
-   folder**. Game files are never downloaded or included. To keep older SST saves, choose the
-   existing SST folder that holds `skyrecomp.ini` and `save/`.
-3. Press **Update & Play**. The first run builds the game in the SST window, which takes a while.
-   Fewer compiler jobs use less memory.
+2. Under **Game folder & settings**, choose your **Prepared game folder** (see
+   [The game folder](#the-game-folder)) and a **Save and settings folder**. Game files are never
+   downloaded or included. To keep older SST saves, choose the existing SST folder that holds
+   `skyrecomp.ini` and `save/`. If the folder is wrong, the launcher says what is wrong right under it.
+3. Press **Update & Play**. The first run builds the game code in the SST window, which can take
+   tens of minutes. Fewer compiler jobs (**First-time setup speed**) use less memory. Later starts
+   reuse it.
 4. Later, **Update & Play** fetches the newest build. **Play without updating** works when the
    update server is offline. **Go back to previous version** (under **Game folder & settings**)
    returns to the previous build; it never restores or deletes saves.
+
+### The game folder
+
+SST needs your own copy of Skyward Sword HD version 1.0.0 as a prepared folder: an `exefs` folder
+with the `main` file inside, and a packed `romfs.bin` file next to it. Choose that folder itself,
+not the `exefs` folder and not the folder above it. SST cannot unpack an `.nsp` or `.xci` dump or
+use an extracted `romfs` folder. First setup writes the game code library (`skygame.dll`) into this
+folder.
 
 ### If the first start fails
 
@@ -37,6 +47,9 @@ The launcher says what went wrong in one sentence. The usual causes:
   press **Update & Play** to repair.
 - **Game folder:** the message names the fix, for example "one folder deeper" or "you chose the
   exefs folder". The folder must hold `exefs/main` and `romfs.bin`.
+- **The update server could not be reached:** no internet, or a firewall, proxy or antivirus web
+  filter blocks GitHub. **Update & Play** still starts the build you already have; updating waits
+  until the connection works.
 - **Closed right away / Windows component missing:** install the Microsoft Visual C++ 2015-2022
   Redistributable (x64), pending Windows updates and a current graphics driver.
 
@@ -60,9 +73,12 @@ client/src/sst_host.c:399 (protocol mismatch text); docs/hosting.md (60 FPS, 120
 Close the game before starting a session from the launcher.
 
 **Room code (easiest).** The host clicks **Host & Play** and shares the six-character code (for
-example `K7QM3X`). Friends type it and click **Join & Play**. No router setup is needed. Keep the
+example `K7QM3X`). Friends type it into **Room code from a friend** and click **Join & Play**.
+If the room server cannot be reached, the launcher says so and nothing starts; check the internet
+connection or play by address instead. No router setup is needed. Keep the
 launcher running while you play. A room ends when the host leaves or after 6 hours; then the host
 makes a new one. **Leave room** ends the online connection; the game can continue offline.
+**Close launcher** also closes the room (it asks first while a room is open).
 
 **Recent sessions** (a fold-out section). The launcher lists the last 8 room codes you joined and direct hosts that
 passed **Test connection**, with how long ago. **Join again** rejoins a room code (codes older than
@@ -73,7 +89,7 @@ Team or passwords.
 **Direct host or join (in game).** Open **ESC -> Multiplayer**. Everyone enters a name; Room and
 Team must match the host exactly (case-sensitive; a blank Room is the same as `public`).
 The host presses **Host game** (default port 7623). Friends type the host's address, such as
-`192.168.1.50:7623`, and press **Join game**. On a LAN use the host's LAN address; over the
+`192.168.1.50:7623`, into **Host address** and press **Join game**. On a LAN use the host's LAN address; over the
 internet the host must forward ports or use a VPN such as Tailscale. Before joining, a friend can
 enter the host's address, room name and team name under **Connect by address** in the launcher and click **Test
 connection**: it runs the bundled network checker (with the UDP check) and shows its PASS/FAIL lines
@@ -300,7 +316,7 @@ To restore a backup, use the launcher:
 
 1. Close the game. The launcher refuses to restore while SST is running.
 2. Open **Restore a save backup** and click **Show backups**. Each backup shows its time, size and save
-   files. The one the game never prunes (normally the oldest) is marked **pre-co-op baseline**.
+   files. The one the game never prunes (normally the oldest) is marked **before co-op**.
 3. Click **Restore** on the backup you want. The launcher lists every save file it will replace or
    add, then asks you to confirm.
 4. The launcher first copies your current `save/save_0/` into a new backup in the same folder, so

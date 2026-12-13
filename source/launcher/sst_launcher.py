@@ -35,8 +35,28 @@ def file_locked(exc) -> bool:
     """Another program (antivirus scan, OneDrive sync, an open Explorer preview) holds the file."""
     return isinstance(exc,OSError) and (_winerror(exc) in (32,33) or exc.errno in (errno.EBUSY,getattr(errno,'ETXTBSY',-1)))
 
+NETWORK_HINT = 'Check your internet connection; a firewall, proxy or antivirus web filter may also block it.'
+
+def explain_network_error(exc):
+    """A sentence for a failed download (urllib/socket error), or '' when exc is not one."""
+    if isinstance(exc,urllib.error.HTTPError):
+        return f'The update server answered with an error (HTTP {exc.code}). Try again later; if it keeps happening, check the Update address under Game folder & settings.'
+    if isinstance(exc,urllib.error.URLError):
+        reason=exc.reason
+        if isinstance(reason,ssl.SSLError):
+            return 'The secure connection to the update server could not be verified. Check that the date and time of this PC are right; antivirus that scans HTTPS can also cause this.'
+        if isinstance(reason,(TimeoutError,socket.timeout)):return 'The update server did not answer in time. '+NETWORK_HINT
+        if isinstance(reason,FileNotFoundError):return explain_os_error(reason)
+        return 'The update server could not be reached. '+NETWORK_HINT
+    if isinstance(exc,ssl.SSLError):return 'The secure connection to the update server failed. '+NETWORK_HINT
+    if isinstance(exc,(TimeoutError,socket.timeout)):return 'The update server did not answer in time. '+NETWORK_HINT
+    if isinstance(exc,ConnectionError):return 'The connection to the update server was lost. '+NETWORK_HINT
+    return ''
+
 def explain_os_error(exc: OSError) -> str:
     """One actionable sentence or two for an OSError; never a traceback or bare errno."""
+    network=explain_network_error(exc)
+    if network:return network
     where=exc.filename if isinstance(exc.filename,(str,bytes,os.PathLike)) else ''
     where=os.fsdecode(where) if where else ''
     at=f' ({where})' if where else ''
@@ -58,6 +78,19 @@ def explain_os_error(exc: OSError) -> str:
 
 def user_message(exc) -> str:
     return explain_os_error(exc) if isinstance(exc,OSError) else str(exc)
+
+# Texts of installed online runtimes that name no cause or next step: the room server was not reached.
+ROOM_SERVER_UNREACHABLE = frozenset({'Could not create a secure relay room','Could not connect to the relay',
+                                     'Secure relay connection failed','Invalid relay handshake'})
+
+def online_error_text(action, exc) -> str:
+    """Host & Play / Join & Play failure as a sentence with what to do next."""
+    text=(user_message(exc) or type(exc).__name__).strip()
+    if text.rstrip('.') in ROOM_SERVER_UNREACHABLE:
+        button='Host & Play' if action=='host' else 'Join & Play'
+        return (f'The SST room server could not be reached. {NETWORK_HINT} Then click {button} again. '
+                'Without the room server you can still play by address: see Connect by address.')
+    return text if text.endswith(('.','!','?',')')) else text+'.'
 
 def retry_locked(fn, *args, attempts=6, delay=0.25):
     """Run a rename/replace again while a scanner briefly holds the file (Windows only reports it this way)."""
@@ -82,8 +115,8 @@ def windows_path_limit(target_platform):
 
 # Windows NTSTATUS exit codes of a program that could not start at all.
 GAME_START_FAILURES = {
-    0xC0000135:'SST closed right away because a Windows component is missing. Install the Microsoft Visual C++ 2015-2022 Redistributable (x64) from https://aka.ms/vs/17/release/vc_redist.x64.exe, install pending Windows updates and update your graphics driver, then click Play again.',
-    0xC0000139:'SST closed right away because Windows is missing an update. Install pending Windows updates (Windows 10 or 11 is required), then click Play again.',
+    0xC0000135:'SST closed right away because a Windows component is missing. Install the Microsoft Visual C++ 2015-2022 Redistributable (x64) from https://aka.ms/vs/17/release/vc_redist.x64.exe, install pending Windows updates and update your graphics driver, then click Update & Play again.',
+    0xC0000139:'SST closed right away because Windows is missing an update. Install pending Windows updates (Windows 10 or 11 is required), then click Update & Play again.',
     0xC000007B:'SST closed right away because a system file has the wrong type (32-bit instead of 64-bit). Reinstall the Microsoft Visual C++ 2015-2022 Redistributable (x64) and click Update & Play to repair SST.',
     0xC0000142:'SST closed right away because a Windows component failed to start. Restart the PC; if it happens again, reinstall the Microsoft Visual C++ 2015-2022 Redistributable (x64).',
 }
@@ -103,9 +136,9 @@ def game_folder_problem(folder: Path) -> str:
         for child in children:
             if ready(child):return f'The game files are one folder deeper. Choose {child} as the game folder.'
         if (folder/'romfs').is_dir() and not (folder/'romfs.bin').is_file():
-            return 'This folder has an extracted romfs folder, but SST needs the packed romfs.bin file next to exefs. Prepare the game folder as described in the SST guide, then choose it again.'
+            return 'This folder has an extracted romfs folder, but SST needs the packed romfs.bin file next to exefs. Choose a folder that has exefs/main and romfs.bin (see "The game folder" in READ-ME-FIRST.txt).'
         if any(p.suffix.casefold() in {'.nsp','.xci'} for p in folder.iterdir()):
-            return 'This folder holds a game dump (.nsp or .xci), not a prepared game folder. Prepare it first (exefs/main and romfs.bin) as described in the SST guide.'
+            return 'This folder holds a game dump (.nsp or .xci), not a prepared game folder. SST cannot unpack it: choose a folder that has exefs/main and romfs.bin (see "The game folder" in READ-ME-FIRST.txt).'
         missing=[n for n,ok in (('exefs/main',(folder/'exefs'/'main').is_file()),('romfs.bin',(folder/'romfs.bin').is_file())) if not ok]
         return f'The game folder {folder} is missing {" and ".join(missing)}. Choose your prepared Skyward Sword HD 1.0.0 folder containing exefs and romfs.bin.'
     except OSError as exc:return 'The game folder could not be read. '+explain_os_error(exc)
@@ -670,7 +703,7 @@ class Launcher:
         if self.platform.startswith('windows') and in_onedrive(self.root):
             self.status['message']+=' SST is inside a OneDrive folder; if an update or the game reports locked or missing files, move the SST folder outside OneDrive (for example C:\\Games\\SST).'
         self.mutex=threading.Lock();self.operation=threading.Lock();self.game=None;self.feed=None;self._game_exit_noted=True
-        self.online=None
+        self.online=None;self._game_dir_checked=None
         self._online_lock=threading.RLock();self._online_epoch=0;self._closing=False
         self.config['recent']=clean_recent(self.config.get('recent'));self.config['ui_open']=clean_ui_open(self.config.get('ui_open'))
         self._config_lock=threading.RLock();self._check_lock=threading.Lock()
@@ -724,7 +757,16 @@ class Launcher:
                        'latest':self.feed.get('release') if self.feed else None})
         online=self.online
         result['online']=online.snapshot() if online else {'state':'offline','code':'','role':''}
+        result['game_dir_problem']=self.game_dir_problem()
         return result
+
+    def game_dir_problem(self):
+        """What is wrong with the chosen game folder, for the page to show beside it ('' when fine or unset).
+        Re-checked when the setting changes or after 3 s, so a folder fixed in Explorer clears it."""
+        value=self.config.get('game_dir') or '';now=time.monotonic();cached=self._game_dir_checked
+        if cached and cached[0]==value and now-cached[1]<3:return cached[2]
+        problem=game_folder_problem(Path(value)) if value else ''
+        self._game_dir_checked=(value,now,problem);return problem
 
     @contextlib.contextmanager
     def install_lock(self):
@@ -872,27 +914,27 @@ class Launcher:
         active=self.state.get('active') or {};previous=self.state.get('previous') or {}
         if not active:return ''
         if release['id']==active.get('id'):return ''
-        if release['sequence']<active.get('sequence',0):return 'The channel offers an older build. Use Roll back explicitly to downgrade.'
-        if release['sequence']==active.get('sequence'):return 'The channel offers a different build with the same version number. Your installed build was kept.'
+        if release['sequence']<active.get('sequence',0):return 'The update server offers an older SST build than the one you have, so yours was kept. To go back on purpose, use Go back to previous version under Game folder & settings.'
+        if release['sequence']==active.get('sequence'):return 'The update server offers a different SST build with the same version number. Your installed build was kept.'
         # After an explicit rollback, the newer build stays the floor for the channel.
         if previous.get('sequence',0)>active.get('sequence',0) and release['id']!=previous.get('id') and release['sequence']<=previous['sequence']:
-            return 'The channel offers a build older than one you already installed. Your installed build was kept.'
+            return 'The update server offers a build older than one you already installed. Your installed build was kept.'
         return ''
 
     def check(self, allow_fallback=False):
         source=location(self.config['feed'],str(self.root/'launcher-config.json'));using_fallback=False
         try:data=self._channel(source)
         except (OSError,ValueError,urllib.error.URLError,UpdateError) as exc:
-            if not allow_fallback:raise UpdateError(f'Could not check the online channel. Your installed build is unchanged. {exc}') from exc
+            if not allow_fallback:raise UpdateError(f'Could not check for updates. {user_message(exc)} Your installed build is unchanged.') from exc
             try:
                 fallback=location(self.config.get('fallback_feed','updates/sst-updates.json'),str(self.root/'launcher-config.json'))
                 data=self._channel(fallback);source=fallback;using_fallback=True
             except (OSError,ValueError,UpdateError):
                 active=self.state.get('active')
-                if not active:raise UpdateError(f'No update channel is reachable and no SST build is installed yet. Connect to the internet and try again. {exc}') from exc
+                if not active:raise UpdateError(f'SST could not be downloaded and no SST build is installed yet. {user_message(exc)} Then click Update & Play again.') from exc
                 # Offline play: the installed, verified runtime stays usable.
                 data={'schema':1,'app':APP_ID,'release':dict(active)};source=str(self.root/'launcher-state.json');using_fallback=True
-            self.report('Online channel unavailable; using the included verified release.')
+            self.report('The update server could not be reached; using the verified SST build on this PC.')
         release=data['release'];why=self.downgrade_reason(release)
         if why:
             if using_fallback:data['release']=dict(self.state['active'])
@@ -1126,10 +1168,10 @@ class Launcher:
 
     def verify_entrypoint(self):
         folder=self.active_dir();manifest=read_json(folder/'installed-manifest.json',None)
-        if not manifest:raise UpdateError('Installed manifest is missing. Reinstall this release.')
+        if not manifest:raise UpdateError('The installed SST build is incomplete (its file list is missing). Click Update & Play while connected to the internet to repair it.')
         validate_manifest(manifest);entry=manifest['entrypoint'];target=folder/entry
         if not target.exists():raise UpdateError(f'The SST program ({entry}) is missing from the installed build; antivirus software may have quarantined it. Restore it or add the SST folder as an antivirus exclusion, then click Update & Play to repair SST.')
-        if not target.is_file() or digest(target)!=manifest['files'][entry]['sha256']:raise UpdateError('The installed executable changed. Reinstall before playing.')
+        if not target.is_file() or digest(target)!=manifest['files'][entry]['sha256']:raise UpdateError('The installed SST program was changed or damaged. Click Update & Play while connected to the internet to repair it.')
         return target
 
     def rollback(self):
@@ -1139,7 +1181,7 @@ class Launcher:
         old=self.state;self.state={'active':previous,'previous':old.get('active')}
         try:self.verify_entrypoint();atomic_json(self.root/'launcher-state.json',self.state)
         except Exception:self.state=old;raise
-        self.report('Previous runtime restored. Saves and settings were not changed.',100)
+        self.report('The previous SST version is back. Saves and settings were not changed.',100)
 
     def play(self, setup=False):
         with self._online_lock:
@@ -1170,7 +1212,11 @@ class Launcher:
                 if _winerror(exc)==193 or exc.errno==errno.ENOEXEC:raise UpdateError('The installed SST program is damaged or not a 64-bit Windows program. Click Update & Play to repair it.') from exc
                 raise UpdateError(f'SST could not be started. {explain_os_error(exc)}') from exc
             self._game_exit_noted=False
-        self.report(f'SST started. First-time setup uses {env["SST_BUILD_JOBS"]} compiler(s); completed game libraries are reused.',100)
+        if '--play' in args:started='SST started.'
+        elif game:started=(f'SST started. First-time setup builds the game code in the SST window with {env["SST_BUILD_JOBS"]} compiler(s); '
+                           'this can take tens of minutes. Later starts reuse it.')
+        else:started='SST started. Choose your prepared game folder in the SST window, or under Game folder & settings here.'
+        self.report(started,100)
 
     def begin_shutdown(self):
         with self._online_lock:
@@ -1211,8 +1257,11 @@ class Launcher:
             if action not in {'host','join'}:raise UpdateError('Unknown online action.')
             if self.running_processes():raise UpdateError('Close SST before starting a new online room, then use Host & Play or Join & Play.')
             if self.online:raise UpdateError('Leave the current online room first.')
+            # A wrong game folder would stop the game right after the room opened; say so first.
+            problem=game_folder_problem(Path(self.config['game_dir'])) if self.config.get('game_dir') else ''
+            if problem:raise UpdateError(problem)
             service=self.config.get('room_service','')
-            if not service:raise UpdateError('The SST online service has not been configured yet.')
+            if not service:raise UpdateError('Online rooms are not set up yet. Add a room server address under Game folder & settings.')
             self.verify_entrypoint()
             helper=self.active_dir()/('sst-session-host.exe' if self.platform.startswith('windows') else 'sst-session-host')
             if action=='host':
@@ -1244,8 +1293,10 @@ class Launcher:
                     if isinstance(joined,str) and ROOM_CODE.fullmatch(joined):self.remember_session('room',joined)
             self.log_event('Online '+action+' ok')
         except Exception as exc:
-            with self.mutex:self.status.update(error=str(exc),message=str(exc))
-            self.log_event('Online '+str(action)+' failed: '+str(exc))
+            text=online_error_text(action,exc)
+            with self.mutex:self.status.update(error=text,message=text)
+            self.log_event('Online '+str(action)+' failed: '+text)
+            if isinstance(exc,OSError):raise UpdateError(text) from exc
             raise
         finally:
             with self.mutex:self.status['busy']=False
@@ -1771,7 +1822,7 @@ pre.check{white-space:pre-wrap;overflow-wrap:anywhere;background:#101b22;border:
 <p class="muted">Host a room and send the room code to your friends, or type a friend's room code and join. No router setup or VPN. Host or join before the game starts.</p>
 <div class="row"><button class="primary" data-online="host" aria-describedby="online-reason">Host &amp; Play</button></div>
 <label for="room-code">Room code from a friend</label>
-<div class="row"><input id="room-code" maxlength="9" placeholder="For example K7QM3X" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="online-error online-reason"><button class="primary" data-online="join" aria-describedby="online-reason">Join &amp; Play</button><button data-online="leave">Leave room</button></div>
+<div class="row"><input id="room-code" maxlength="40" placeholder="For example K7QM3X" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="online-error online-reason"><button class="primary" data-online="join" aria-describedby="online-reason">Join &amp; Play</button><button data-online="leave">Leave room</button></div>
 <p id="online-reason" class="reason" hidden></p><p id="online-error" class="error" role="alert" hidden></p>
 <p id="online-status" class="muted" aria-live="polite">Online rooms are not set up yet.</p>
 <p class="muted">Closing the launcher closes its room. You can close this browser tab and keep the launcher running.</p></section>
@@ -1783,7 +1834,7 @@ pre.check{white-space:pre-wrap;overflow-wrap:anywhere;background:#101b22;border:
 <div class="row"><button id="recent-clear" hidden>Clear list</button></div><p id="recent-error" class="error" role="alert" hidden></p></details>
 
 <details class="card" id="direct-box" data-remember><summary>Connect by address (advanced)</summary>
-<p class="muted">For a friend who hosts from the game with <b>Host game</b> under ESC → Multiplayer, or through a relay. Test the address here, then type the same address, room name and team name into the game under ESC → Multiplayer (fields Host, Room and Team). The test also works while the game is running.</p>
+<p class="muted">For a friend who hosts from the game with <b>Host game</b> under ESC → Multiplayer, or through a relay. Test the address here, then type the same address, room name and team name into the game under ESC → Multiplayer (fields Host address, Room and Team). The test also works while the game is running.</p>
 <div class="row"><div class="field" style="flex:2 1 240px"><label for="direct-address">Address (host:port)</label><input id="direct-address" placeholder="For example 203.0.113.5:7623" maxlength="300" autocomplete="off" spellcheck="false"></div>
 <div class="field"><label for="direct-room">Room name (optional)</label><input id="direct-room" placeholder="Blank means public" maxlength="63" autocomplete="off"></div>
 <div class="field"><label for="direct-team">Team name (optional)</label><input id="direct-team" placeholder="Blank means none" maxlength="63" autocomplete="off"></div></div>
@@ -1800,7 +1851,7 @@ pre.check{white-space:pre-wrap;overflow-wrap:anywhere;background:#101b22;border:
 
 <details class="card" id="settings" data-remember data-errors="settings-error"><summary>Game folder &amp; settings</summary>
 <p class="muted">Choose these once. To keep an older SST save, choose its existing folder (the one with skyrecomp.ini and save/ inside) as the save and settings folder.</p>
-<label for="game_dir">Prepared game folder</label><div class="row"><input id="game_dir" placeholder="Folder with exefs/ and romfs.bin inside"><button id="browse-game" aria-label="Browse for the prepared game folder">Browse…</button></div>
+<label for="game_dir">Prepared game folder</label><div class="row"><input id="game_dir" placeholder="Folder with exefs/ and romfs.bin inside" aria-describedby="game-dir-problem"><button id="browse-game" aria-label="Browse for the prepared game folder">Browse…</button></div><p id="game-dir-problem" class="reason" role="alert" hidden></p>
 <label for="data_dir">Save and settings folder</label><div class="row"><input id="data_dir"><button id="browse-data" aria-label="Browse for the save and settings folder">Browse…</button></div>
 <label for="setup_jobs">First-time setup speed</label><select id="setup_jobs" aria-describedby="jobs-help"><option value="1">Low memory: 1 compiler (default)</option><option value="2">Faster: 2 compilers</option><option value="4">Faster: 4 compilers</option><option value="8">8 compilers (advanced)</option></select><p class="muted" id="jobs-help">More compilers use more processor power and memory. Good starting points: 8 GB memory → 1, 16 GB → 2, 32 GB or more → 4. With 32 GB or more, at least 8 processor threads and plenty of free memory, you can try 8. Lower it if your PC runs out of memory. Save before opening game setup. Changes apply the next time SST starts; finished parts are reused on normal launches.</p>
 <label for="feed">Update address</label><input id="feed" spellcheck="false" aria-describedby="feed-help"><p class="muted" id="feed-help">Where the launcher looks for SST updates. Leave it as it is unless the SST team tells you otherwise.</p>
@@ -1829,7 +1880,7 @@ function setFold(d,v){known[d.id]=v;d.open=v}
 for(const d of folds){let v=null;try{v=localStorage.getItem('sst.open.'+d.id)}catch(e){}if(v!==null)setFold(d,v==='1');d.addEventListener('toggle',()=>{if(known[d.id]===d.open)return;known[d.id]=d.open;try{localStorage.setItem('sst.open.'+d.id,d.open?'1':'0')}catch(e){}api('ui',{section:d.id,open:d.open}).catch(()=>{})})}
 // Update, play and room actions finish in the background; their failure arrives as the status error
 // and is also shown beside the button that started it.
-let lastBox='',mirrored=false;function started(b){if(lastBox)say(lastBox,'');lastBox=errorBox(b);mirrored=false}
+let lastBox='',mirrored=false,roomOpen=false;function started(b){if(lastBox)say(lastBox,'');lastBox=errorBox(b);mirrored=false}
 async function refresh(){try{const d=await api('status');
 $('version').textContent=d.active?'SST '+d.active.id:'SST not installed yet';$('protocol').textContent=d.active?'Co-op protocol '+d.active.protocol:'Testing build';$('launcher').textContent='Launcher '+d.launcher_version;
 $('message').textContent=d.message;$('message').className=d.error?'error':'';$('progress').value=d.progress;
@@ -1838,9 +1889,9 @@ document.querySelectorAll('[data-action]').forEach(b=>setOff(b,why));say('play-r
 const online=d.online||{},onlineWhy=d.busy?BUSY:d.running?'Game is running. Close the game, then host or join a room before starting it.':d.config.room_service?'':'Online rooms are not set up yet. Add a room server address under Game folder & settings.';
 document.querySelectorAll('[data-online]').forEach(b=>setOff(b,b.dataset.online==='leave'?(d.busy?BUSY:''):onlineWhy));say('online-reason',onlineWhy);
 $('online-status').textContent=online.state==='error'?online.message:online.code?('Room code '+online.code+' · '+(online.message||online.state)):(d.config.room_service?'Ready to host or join a room.':'Online rooms are not set up yet.');
-renderRecent(d,onlineWhy);
+roomOpen=!!online.code;renderRecent(d,onlineWhy);say('game-dir-problem',d.game_dir_problem||'');$('game_dir').setAttribute('aria-invalid',d.game_dir_problem?'true':'false');
 if(lastBox&&!d.busy){if(d.error){say(lastBox,d.error);mirrored=true}else if(mirrored){say(lastBox,'');mirrored=false}}
-if(!populated){for(const k of FIELDS)$(k).value=d.config[k]||'';populated=true;const saved=d.ui_open||{};for(const f of folds)if(typeof saved[f.id]==='boolean')setFold(f,saved[f.id]);if(!d.config.game_dir)setFold($('settings'),true)}}catch(e){error(e)}}
+if(!populated){for(const k of FIELDS)$(k).value=d.config[k]||'';populated=true;const saved=d.ui_open||{};for(const f of folds)if(typeof saved[f.id]==='boolean')setFold(f,saved[f.id]);if(!d.config.game_dir||d.game_dir_problem)setFold($('settings'),true)}}catch(e){error(e)}}
 document.querySelectorAll('[data-action]').forEach(b=>b.addEventListener('click',async()=>{started(b);try{await api('config',fields());await api('action',{action:b.dataset.action});setTimeout(refresh,100)}catch(e){fail(b,e)}}));
 $('save').addEventListener('click',async()=>{const b=$('save');clearFor(b);try{await api('config',fields());$('message').textContent='Settings saved.';$('message').className=''}catch(e){fail(b,e)}});
 for(const [id,key]of[['browse-game','game_dir'],['browse-data','data_dir']])$(id).addEventListener('click',async()=>{const b=$(id);clearFor(b);try{const d=await api('browse',{});if(d.path){$(key).value=d.path;await api('config',{[key]:d.path})}}catch(e){fail(b,e)}});
@@ -1869,7 +1920,7 @@ async function restore(name){try{const p=await api('restore-preview',{backup:nam
 const text='Restore the backup from '+p.time+' into\n'+p.save_folder+'?\n\n'+lines.join('\n')+(p.kept.length?'\n\nKept as they are (not in the backup): '+p.kept.join(', '):'')+(p.skipped.length?'\nNot copied (not a save): '+p.skipped.join(', '):'')+'\n\nYour current save is backed up first. Joining a co-op session again shares the team progress into the restored save.';if(!confirm(text))return;restoreOut.className='muted';restoreOut.textContent='Restoring…';
 const r=await api('restore',{backup:name,confirm:true});const done=r.files.filter(f=>f.action!=='unchanged').map(f=>f.name+(f.action==='replace'?' replaced ('+bytes(f.old_size)+', sha256 '+f.old_sha256.slice(0,12)+'… -> '+bytes(f.new_size)+', sha256 '+f.new_sha256.slice(0,12)+'…)':' added ('+bytes(f.new_size)+')'));restoreOut.className='';restoreOut.textContent='Restored the backup from '+r.time+'. '+done.join('; ')+'.'+(r.kept.length?' Kept: '+r.kept.join(', ')+'.':'')+(r.safety_backup?' Your previous save is in '+r.safety_backup+'.':'');loadBackups()}catch(e){restoreOut.className='error';restoreOut.textContent=e.message}}
 $('backups-load').addEventListener('click',()=>{restoreOut.textContent='';loadBackups()});
-$('quit').addEventListener('click',async()=>{try{await api('quit',{})}catch(e){error(e);return}const h=document.createElement('h1'),p=document.createElement('p');h.textContent='Launcher closed.';p.textContent='You can close this tab.';document.body.replaceChildren(h,p)});
+$('quit').addEventListener('click',async()=>{if(roomOpen&&!confirm('Closing the launcher closes your online room, and teammates lose the connection. Close it anyway?'))return;try{await api('quit',{})}catch(e){error(e);return}const h=document.createElement('h1'),p=document.createElement('p');h.textContent='Launcher closed.';p.textContent='You can close this tab.';document.body.replaceChildren(h,p)});
 refresh();setInterval(refresh,1200);
 </script></html>'''
 
