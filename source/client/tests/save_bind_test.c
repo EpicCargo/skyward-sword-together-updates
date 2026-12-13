@@ -4,6 +4,7 @@
 #include "../src/sst_world.h"
 #include "../src/sst_game.h"
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -146,10 +147,111 @@ static void test_guard_status_and_join_serial(void) {
     sst_net_start(&bad); CHECK(sst_net_join_serial() == before + 2);
 }
 
+// The original sst_save_locate (first-byte memchr over the whole image, plain chunks rechecked per
+// candidate). The faster lookup must give the same identity, match and distinct counts.
+enum { R_CHUNK = 32, R_PROBES = 16, R_PER_PROBE = 8, R_CANDIDATES = 1 + R_PROBES * R_PER_PROBE };
+static bool r_plain(const uint8_t *p) {
+    for (unsigned i = 1; i < R_CHUNK; i++) if (p[i] != p[0]) return false;
+    return true;
+}
+static uint32_t reference_locate(const uint8_t *mem, size_t n, const uint8_t *disk, size_t m,
+                                 unsigned min_percent, uint32_t prefer, unsigned *matched, unsigned *distinct) {
+    if (matched) *matched = 0;
+    if (distinct) *distinct = 0;
+    if (!mem || !disk || n < R_CHUNK || m < n || m - n >= UINT32_MAX - 1) return 0;
+    size_t chunks = n / R_CHUNK, bases[R_CANDIDATES]; unsigned d = 0, count = 0;
+    for (size_t c = 0; c < chunks; c++) d += !r_plain(mem + c * R_CHUNK);
+    if (distinct) *distinct = d;
+    if (d < 8) return 0;
+    if (prefer && prefer - 1 <= m - n) bases[count++] = prefer - 1;
+    unsigned step = d > R_PROBES ? d / R_PROBES : 1, seen = 0, probes = 0;
+    for (size_t c = 0; c < chunks && probes < R_PROBES; c++) {
+        const uint8_t *p = mem + c * R_CHUNK; size_t off = c * R_CHUNK; unsigned found = 0;
+        if (r_plain(p) || seen++ % step) continue;
+        probes++;
+        for (const uint8_t *q = disk; found < R_PER_PROBE && (size_t)(disk + m - q) >= R_CHUNK &&
+             (q = memchr(q, p[0], (size_t)(disk + m - q) - R_CHUNK + 1)) != NULL; q++) {
+            size_t pos = (size_t)(q - disk);
+            if (memcmp(q, p, R_CHUNK) || pos < off || pos - off > m - n) continue;
+            bool known = false;
+            for (unsigned i = 0; i < count; i++) known |= bases[i] == pos - off;
+            if (!known) { bases[count++] = pos - off; found++; }
+        }
+    }
+    unsigned best = 0, preferred = 0; size_t best_base = 0;
+    for (unsigned i = 0; i < count; i++) {
+        unsigned score = 0;
+        for (size_t c = 0; c < chunks; c++) {
+            const uint8_t *p = mem + c * R_CHUNK;
+            score += !r_plain(p) && !memcmp(p, disk + bases[i] + c * R_CHUNK, R_CHUNK);
+        }
+        if (prefer && bases[i] == prefer - 1) preferred = score;
+        if (score > best || (score == best && bases[i] < best_base)) { best = score; best_base = bases[i]; }
+    }
+    if (matched) *matched = best;
+    if (!best || (uint64_t)best * 100 < (uint64_t)d * min_percent) return 0;
+    return prefer && preferred == best ? prefer : (uint32_t)best_base + 1;
+}
+// Random images: sparse and dense slots, copies, shifted copies, tiny alphabets (many equal
+// chunks, so the per-probe candidate cap and its order matter), short and odd-sized files, long
+// images (more than 2048 chunks), preferred positions inside and outside the image.
+static uint8_t big_disk[3 * DISK], big_play[4 * SLOT];
+static void test_locate_matches_reference(void) {
+    unsigned same = 0, cases = 0, identified = 0, capped = 0;
+    uint32_t seed = 12345;
+    for (unsigned t = 0; t < 1500; t++) {
+        rng = seed = seed * 2654435761u + t;
+        unsigned kind = next() % 6;
+        size_t n = kind == 5 ? 4 * SLOT - 7 : (size_t)(32 + (next() << 8 | next()) % SLOT);
+        if (next() % 3 == 0) n &= ~(size_t)31;
+        size_t m = n + (size_t)((next() << 8 | next()) % (2 * SLOT));
+        if (m > sizeof big_disk) m = sizeof big_disk;
+        unsigned alphabet = kind == 2 ? 2 + next() % 3 : 256, density = 1 + next() % 100;
+        for (size_t i = 0; i < m; i++) big_disk[i] = next() % 100 < density ? (uint8_t)(next() % alphabet) : 0;
+        if (kind == 3) memset(big_disk, 0xff, m / 2);
+        if (kind == 4) for (size_t i = 64; i < m; i++) big_disk[i] = big_disk[i % 64]; // one repeated pattern
+        size_t at = m > n ? (size_t)((next() << 16 | next() << 8 | next()) % (m - n + 1)) : 0;
+        if (next() % 4) memcpy(big_play, big_disk + at, n);
+        else for (size_t i = 0; i < n; i++) big_play[i] = next() % 100 < density ? (uint8_t)(next() % alphabet) : 0;
+        unsigned edits = next() % 4 ? next() % 40 : (unsigned)(n / 8);
+        for (unsigned e = 0; e < edits; e++) big_play[(next() << 8 | next()) % n] ^= (uint8_t)(1 + next() % 255);
+        if (next() % 5 == 0 && m >= 2 * n) memcpy(big_disk + m - n, big_play, n); // a copied file at the end
+        uint32_t prefer = next() % 3 ? 0 : next() % 2 ? (uint32_t)at + 1 : (uint32_t)((next() << 8 | next()) % (m + 50));
+        unsigned percent = next() % 2 ? 85 : next() % 101;
+        unsigned ma = 9, da = 9, mb = 7, db = 7;
+        uint32_t a = sst_save_locate(big_play, n, big_disk, m, percent, prefer, &ma, &da);
+        uint32_t b = reference_locate(big_play, n, big_disk, m, percent, prefer, &mb, &db);
+        cases++; same += a == b && ma == mb && da == db; identified += a != 0; capped += kind == 2 || kind == 4;
+    }
+    // Per-probe candidate cap: every chunk of a small file also sits alone at `decoys` earlier
+    // admissible bases. With 7 decoys the 8th match per chunk is the real file (found); with 8 it
+    // is never a candidate (not found). Both lookups must agree, and on that boundary.
+    enum { SMALL = 8 * 32 };
+    for (unsigned decoys = 6; decoys <= 9; decoys++) {
+        rng = 4242 + decoys;
+        for (unsigned i = 0; i < SMALL; i++) big_play[i] = next();
+        size_t m = (size_t)(decoys * 8 + 1) * SMALL;
+        memset(big_disk, 0, m);
+        for (unsigned k = 0; k < decoys; k++)
+            for (unsigned c = 0; c < 8; c++) memcpy(big_disk + (size_t)(k * 8 + c) * SMALL + c * 32, big_play + c * 32, 32);
+        memcpy(big_disk + m - SMALL, big_play, SMALL);
+        unsigned ma = 9, da = 9, mb = 7, db = 7;
+        uint32_t a = sst_save_locate(big_play, SMALL, big_disk, m, 85, 0, &ma, &da);
+        uint32_t b = reference_locate(big_play, SMALL, big_disk, m, 85, 0, &mb, &db);
+        CHECK(a == b && ma == mb && da == db);
+        CHECK(decoys < 8 ? a == m - SMALL + 1 : a == 0);
+    }
+    CHECK(same == cases);
+    CHECK(identified > 300 && identified < cases);
+    fprintf(stderr, "  locate equals the original lookup: %u/%u random images (%u identified, %u with repeated chunks)\n",
+            same, cases, identified, capped);
+}
+
 int main(void) {
     RUN(test_locate_slots);
     RUN(test_locate_unknown);
     RUN(test_locate_copied_file);
+    RUN(test_locate_matches_reference);
     RUN(test_same_file_reload_keeps_sync);
     RUN(test_different_file_pauses);
     RUN(test_reconnect_rebinds);

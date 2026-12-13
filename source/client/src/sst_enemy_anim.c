@@ -100,6 +100,34 @@ float sst_anim_predict(const SstEnemyAnim *a, uint64_t age_ms) {
     return wrap_or_clamp(f, a->length, a->mode);
 }
 
+// ---- Lookup hints ---------------------------------------------------------------------------
+// A used entry's key is unique in actors[]: source() and sst_anim_observe() create an entry only
+// when no used entry has the key, and nothing else creates or re-keys entries (begin/reset wipe
+// them all). So the entry a verified hint points at is the one the first-match scans below would
+// find; a miss (absent, stale or evicted hint) scans as before. Same scheme as sst_enemy_motion.c.
+#define HINT_PROBES 4u
+static unsigned hint_bucket(uint64_t key) { return (unsigned)((key * 0x9e3779b97f4a7c15ull) >> 54) & (SST_ANIM_HINTS - 1); }
+#define ANIM_HINTS(prefix, State)                                                                   \
+    static int prefix##_hinted(const State *s, uint64_t key) {                                      \
+        unsigned b = hint_bucket(key);                                                              \
+        for (unsigned p = 0; p < HINT_PROBES; p++) {                                                \
+            unsigned h = s->hint[(b + p) & (SST_ANIM_HINTS - 1)];                                   \
+            if (h && h <= SST_ENEMIES && s->actors[h - 1].used && s->actors[h - 1].key == key) return (int)h - 1; \
+        }                                                                                           \
+        return -1;                                                                                  \
+    }                                                                                               \
+    static void prefix##_remember(State *s, uint64_t key, unsigned index) {                         \
+        unsigned b = hint_bucket(key), victim = b;                                                  \
+        for (unsigned p = 0; p < HINT_PROBES; p++) {                                                \
+            unsigned at = (b + p) & (SST_ANIM_HINTS - 1), h = s->hint[at];                          \
+            if (h == index + 1) return;                                                             \
+            if (!h || h > SST_ENEMIES || !s->actors[h - 1].used) { victim = at; break; }            \
+        }                                                                                           \
+        s->hint[victim] = (uint16_t)(index + 1);                                                    \
+    }
+ANIM_HINTS(tx, SstAnimSender)
+ANIM_HINTS(rx, SstAnimState)
+
 // ---- Owner side ----------------------------------------------------------------------------
 void sst_anim_sender_begin(SstAnimSender *s, const SstScene *scene, uint32_t load) {
     if (!s) return;
@@ -118,11 +146,15 @@ void sst_anim_sender_pause(SstAnimSender *s) {
 }
 static SstAnimSource *source(SstAnimSender *s, uint64_t key, uint32_t instance, uint16_t profile) {
     SstAnimSource *slot = NULL;
-    for (unsigned i = 0; i < SST_ENEMIES; i++) {
-        SstAnimSource *a = &s->actors[i];
-        if (a->used && a->key == key) { slot = a; break; }
-        if (!a->used && !slot) slot = a;
-    }
+    int known = tx_hinted(s, key);
+    if (known >= 0) slot = &s->actors[known];
+    else
+        for (unsigned i = 0; i < SST_ENEMIES; i++) {
+            SstAnimSource *a = &s->actors[i];
+            if (a->used && a->key == key) { slot = a; break; }
+            if (!a->used && !slot) slot = a;
+        }
+    if (slot) tx_remember(s, key, (unsigned)(slot - s->actors));
     if (slot && (!slot->used || slot->instance != instance || slot->profile != profile))
         *slot = (SstAnimSource){.used = true, .key = key, .instance = instance, .profile = profile};
     return slot;
@@ -199,11 +231,15 @@ void sst_anim_begin_at(SstAnimState *s, const SstScene *scene, uint32_t load, ui
 void sst_anim_observe(SstAnimState *s, uint64_t key, uint32_t instance, uint16_t profile) {
     if (!s || !sst_world_enemy_profile(profile)) return;
     SstAnimTrack *slot = NULL;
-    for (unsigned i = 0; i < SST_ENEMIES; i++) {
-        SstAnimTrack *a = &s->actors[i];
-        if (a->used && a->key == key) { slot = a; break; }
-        if (!a->used && !slot) slot = a;
-    }
+    int known = rx_hinted(s, key);
+    if (known >= 0) slot = &s->actors[known];
+    else
+        for (unsigned i = 0; i < SST_ENEMIES; i++) {
+            SstAnimTrack *a = &s->actors[i];
+            if (a->used && a->key == key) { slot = a; break; }
+            if (!a->used && !slot) slot = a;
+        }
+    if (slot) rx_remember(s, key, (unsigned)(slot - s->actors));
     if (slot && (!slot->used || slot->instance != instance || slot->profile != profile))
         *slot = (SstAnimTrack){.used = true, .key = key, .instance = instance, .profile = profile};
 }
@@ -215,9 +251,13 @@ bool sst_anim_receive(SstAnimState *s, const SstEnemyAnim *m, uint64_t now) {
     bool handoff = m->from != s->owner;
     if (handoff && (m->from != s->previous_owner || age(s->owner_since_ms, now) > SST_ANIM_HANDOFF_MS))
         return reject(s);
-    for (unsigned i = 0; i < SST_ENEMIES; i++) {
+    int known = rx_hinted(s, m->key);
+    for (unsigned i = known >= 0 ? (unsigned)known : 0; i < SST_ENEMIES; i++) {
         SstAnimTrack *a = &s->actors[i];
-        if (!a->used || a->key != m->key || a->profile != m->profile) continue;
+        if (!a->used || a->key != m->key || a->profile != m->profile) {
+            if (known >= 0) break; // the only track with this key
+            continue;
+        }
         if (handoff && (!a->has_target || a->target.from != m->from)) return reject(s);
         bool same = a->has_target && a->target.from == m->from;
         if (same && a->presence_generation != m->presence_generation) {
@@ -313,10 +353,14 @@ SstAnimCommand sst_anim_steer(SstAnimState *s, uint64_t key, uint32_t instance,
                               const SstAnimNative *native, uint64_t now) {
     SstAnimCommand c = {.action = SST_ANIM_NONE};
     if (!s || !s->owner || !sst_anim_native_valid(native)) return c;
-    for (unsigned i = 0; i < SST_ENEMIES; i++) {
+    int known = rx_hinted(s, key);
+    for (unsigned i = known >= 0 ? (unsigned)known : 0; i < SST_ENEMIES; i++) {
         SstAnimTrack *a = &s->actors[i];
         if (!a->used || a->key != key || a->instance != instance || !a->has_target ||
-            !live(a->target.received_ms, now) || !source_current(s, a->target.from, now)) continue;
+            !live(a->target.received_ms, now) || !source_current(s, a->target.from, now)) {
+            if (known >= 0) break; // the only track with this key
+            continue;
+        }
         const SstEnemyAnim *t = &a->target;
         c.state = t->state; c.clip = t->clip; c.mode = t->mode; c.speed = t->speed; c.frame = native->frame;
         if (s->policy == SST_ANIM_POLICY_STATES && t->state && native->state && native->state != t->state) {
@@ -379,11 +423,21 @@ unsigned sst_anim_layout_problems(void) {
     for (unsigned i = 0; i < LAYOUTS; i++) bad += !sst_anim_layout_valid(&layouts[i]) || duplicate(i);
     return bad;
 }
+// The bridge asks once per actor per tick; the rows are const, so each row's verdict is computed
+// once (0 = not yet, 1 = valid, 2 = invalid). Racing first calls store the same value.
+static _Atomic unsigned char layout_verdict[LAYOUTS + 1];
 const SstAnimLayout *sst_anim_layout(uint16_t profile) {
     // The first row for a profile decides; an invalid row disables the profile instead of falling
     // through to a later duplicate.
     for (unsigned i = 0; i < LAYOUTS; i++)
-        if (layouts[i].profile == profile) return sst_anim_layout_valid(&layouts[i]) ? &layouts[i] : NULL;
+        if (layouts[i].profile == profile) {
+            unsigned char v = atomic_load_explicit(&layout_verdict[i], memory_order_relaxed);
+            if (!v) {
+                v = sst_anim_layout_valid(&layouts[i]) ? 1 : 2;
+                atomic_store_explicit(&layout_verdict[i], v, memory_order_relaxed);
+            }
+            return v == 1 ? &layouts[i] : NULL;
+        }
     return NULL;
 }
 bool sst_anim_state_name_ok(const char *name, const char *cls) {
@@ -426,10 +480,14 @@ bool sst_anim_rate_to_write(SstAnimState *s, uint64_t key, uint32_t instance, co
         (c->action != SST_ANIM_KEEP && c->action != SST_ANIM_NUDGE && c->action != SST_ANIM_SET_FRAME) ||
         c->clip != n->clip || c->mode != n->mode || !looping(n->mode) || !isfinite(native_rate) ||
         !(native_rate > 0)) return false;
-    for (unsigned i = 0; i < SST_ENEMIES; i++) {
+    int known = rx_hinted(s, key);
+    for (unsigned i = known >= 0 ? (unsigned)known : 0; i < SST_ENEMIES; i++) {
         SstAnimTrack *a = &s->actors[i];
         if (!a->used || a->key != key || a->instance != instance || !a->has_target ||
-            !live(a->target.received_ms, now) || a->target.clip != n->clip) continue;
+            !live(a->target.received_ms, now) || a->target.clip != n->clip) {
+            if (known >= 0) break; // the only track with this key
+            continue;
+        }
         const SstEnemyAnim *t = &a->target;
         if (a->rate_clip != t->clip || a->rate_clip_serial != t->clip_serial) { // new owner clip instance
             a->rate_clip = t->clip; a->rate_clip_serial = t->clip_serial;
@@ -456,9 +514,13 @@ bool sst_anim_rate_to_write(SstAnimState *s, uint64_t key, uint32_t instance, co
 }
 void sst_anim_rate_unapply(SstAnimState *s, uint64_t key, uint32_t instance, uint64_t now) {
     if (!s) return;
-    for (unsigned i = 0; i < SST_ENEMIES; i++) {
+    int known = rx_hinted(s, key);
+    for (unsigned i = known >= 0 ? (unsigned)known : 0; i < SST_ENEMIES; i++) {
         SstAnimTrack *a = &s->actors[i];
-        if (!a->used || a->key != key || a->instance != instance || !a->has_applied_rate) continue;
+        if (!a->used || a->key != key || a->instance != instance || !a->has_applied_rate) {
+            if (known >= 0) break; // the only track with this key
+            continue;
+        }
         a->has_applied_rate = false; a->rate_hold_until_ms = now + SST_ANIM_RATE_HOLD_MS;
         if (s->rate_writes) s->rate_writes--;
         return;

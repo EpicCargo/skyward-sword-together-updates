@@ -57,7 +57,7 @@ unsigned sst_world_quest_hold(const char *list) {
     return count;
 }
 unsigned sst_world_quest_release(unsigned id, unsigned slot) {
-    if (slot >= SST_QUEST_HOLD_DONE) return 0;
+    if (slot >= SST_QUEST_HOLD_DONE || !quest_hold_on) return 0; // off by default: the per-flag walk asks for every ID
     for (unsigned row = 0; row < sizeof quest_holds / sizeof *quest_holds; row++)
         if (quest_holds[row].collected == id) return quest_hold_on & (1u << row) ? quest_holds[row].done[slot] : 0;
     return 0;
@@ -66,8 +66,9 @@ bool sst_world_apply_held(unsigned k, bool normal_inventory) {
     return k == SST_WORLD_STORY && !normal_inventory;
 }
 bool sst_world_flag_allowed(unsigned k, unsigned b) {
-    if (k == SST_WORLD_STORY) return b < 1202 && !sst_chest_quest_reserved(b) && !sst_chest_trial_reserved(b) &&
-        ((story_policy[b / 8] | story_trial[b / 8]) & (1u << (b % 8)));
+    // Pure terms: the bitmap first, so the reserved-ID switches run only for policy-shared IDs.
+    if (k == SST_WORLD_STORY) return b < 1202 && ((story_policy[b / 8] | story_trial[b / 8]) & (1u << (b % 8))) &&
+        !sst_chest_quest_reserved(b) && !sst_chest_trial_reserved(b);
     if (k == SST_WORLD_ITEM) {
         if (b >= 510) return false;
         if (sst_world_song(b)) return true;
@@ -170,27 +171,47 @@ uint32_t sst_save_locate(const uint8_t *mem, size_t n, const uint8_t *disk, size
     if (distinct) *distinct = d;
     if (d < 8) return 0; // nothing that could tell two files apart
     if (prefer && prefer - 1 <= m - n) bases[count++] = prefer - 1;
-    // Candidate positions: wherever a few evenly spread distinctive chunks occur on disk.
+    // Candidate positions: wherever a few evenly spread distinctive chunks occur on disk, in
+    // ascending order, at most SAVE_PER_PROBE new ones per chunk. Only bases 0..m-n can hold the
+    // whole file, so only that window is searched. A sparse save is mostly zero bytes: memchr
+    // anchors on the chunk byte that is rarest on disk (any byte of a full match must match), not
+    // on its first byte, which visits the same matches in the same order with far fewer memcmps.
+    size_t histogram[256] = {0};
+    for (size_t i = 0; i < m; i++) histogram[disk[i]]++;
     unsigned step = d > SAVE_PROBES ? d / SAVE_PROBES : 1, seen = 0, probes = 0;
     for (size_t c = 0; c < chunks && probes < SAVE_PROBES; c++) {
         const uint8_t *p = mem + c * SAVE_CHUNK; size_t off = c * SAVE_CHUNK; unsigned found = 0;
         if (save_chunk_plain(p) || seen++ % step) continue;
         probes++;
-        for (const uint8_t *q = disk; found < SAVE_PER_PROBE && (size_t)(disk + m - q) >= SAVE_CHUNK &&
-             (q = memchr(q, p[0], (size_t)(disk + m - q) - SAVE_CHUNK + 1)) != NULL; q++) {
+        unsigned j = 0;
+        for (unsigned k = 1; k < SAVE_CHUNK; k++) if (histogram[p[k]] < histogram[p[j]]) j = k;
+        // Bases off .. off + (m - n): the anchor byte of such a match lies in [first, last].
+        const uint8_t *first = disk + off + j, *last = disk + off + (m - n) + j;
+        for (const uint8_t *a = first; found < SAVE_PER_PROBE && a <= last &&
+             (a = memchr(a, p[j], (size_t)(last - a) + 1)) != NULL; a++) {
+            const uint8_t *q = a - j;
+            if (memcmp(q, p, SAVE_CHUNK)) continue;
             size_t pos = (size_t)(q - disk);
-            if (memcmp(q, p, SAVE_CHUNK) || pos < off || pos - off > m - n) continue;
             bool known = false;
             for (unsigned i = 0; i < count; i++) known |= bases[i] == pos - off;
             if (!known) { bases[count++] = pos - off; found++; }
         }
+    }
+    // Which chunks score: distinctive ones (a bitmap for files up to 64 KiB, else checked inline).
+    enum { PLAIN_CAP = 2048 };
+    uint8_t plain[PLAIN_CAP / 8];
+    bool cached = chunks <= PLAIN_CAP;
+    if (cached) {
+        memset(plain, 0, sizeof plain);
+        for (size_t c = 0; c < chunks; c++) if (save_chunk_plain(mem + c * SAVE_CHUNK)) plain[c / 8] |= (uint8_t)(1u << (c % 8));
     }
     unsigned best = 0, preferred = 0; size_t best_base = 0;
     for (unsigned i = 0; i < count; i++) {
         unsigned score = 0;
         for (size_t c = 0; c < chunks; c++) {
             const uint8_t *p = mem + c * SAVE_CHUNK;
-            score += !save_chunk_plain(p) && !memcmp(p, disk + bases[i] + c * SAVE_CHUNK, SAVE_CHUNK);
+            bool is_plain = cached ? (plain[c / 8] >> (c % 8)) & 1 : save_chunk_plain(p);
+            score += !is_plain && !memcmp(p, disk + bases[i] + c * SAVE_CHUNK, SAVE_CHUNK);
         }
         if (prefer && bases[i] == prefer - 1) preferred = score;
         if (score > best || (score == best && bases[i] < best_base)) { best = score; best_base = bases[i]; }
