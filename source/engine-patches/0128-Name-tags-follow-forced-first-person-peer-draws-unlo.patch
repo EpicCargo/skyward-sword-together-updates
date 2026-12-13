@@ -1,0 +1,109 @@
+From 2fffae43c61f854c4cdeae237f9974754dcbcaaf Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Sun, 13 Dec 2026 18:13:08 -0500
+Subject: [PATCH] Name tags follow forced first-person peer draws; unloaded
+ props keep BREAK
+
+A forced (source74) peer draw while the local player is in first person draws a body but sent
+no name-tag receipt, so the teammate's tag was hidden. The draw site now asks
+sst_remote_body_receipt: the first-person world replay, a forced draw and a visible pass that is
+not the viewer's own first-person Link all send it.
+
+A released object that vanished while Link was suddenly over 3000 units away (void-out or respawn
+inside the 4 s window) was treated as unloaded and got a resting PLACE, leaving a ghost for peers.
+The object must now also be out of reach of Link's position at the release (the last CARRY
+sample). A refused resting PLACE falls back to BREAK instead of sending nothing.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/hle/sst_prop_bridge.h | 20 +++++++++++++++-----
+ runtime/nvn/vulkan/exec.c     |  6 ++++--
+ 2 files changed, 19 insertions(+), 7 deletions(-)
+
+diff --git a/runtime/hle/sst_prop_bridge.h b/runtime/hle/sst_prop_bridge.h
+index 4199ab6..779504e 100644
+--- a/runtime/hle/sst_prop_bridge.h
++++ b/runtime/hle/sst_prop_bridge.h
+@@ -18,6 +18,8 @@
+ // unloaded (rolled out of range), not broken: it gets a resting PLACE at that pose instead of a
+ // BREAK. Same bound as the THROW reach (sst_prop_adapter); breaks seen live (thrown pots, wall
+ // impacts) happen well inside it. A cull nearer than this in the same area still reads as BREAK.
++// The object must be out of reach of both Link now and Link at the release: a pot that breaks near
++// where it was thrown while Link voided out or respawned far away still reads as BREAK.
+ // Pending live acceptance for barrels.
+ #define SST_PROP_UNLOAD_REACH 3000.0f
+ typedef struct {
+@@ -25,6 +27,7 @@ typedef struct {
+     uint64_t moved_at; // last own tick the released object still moved (rolling barrel): the BREAK window
+     SstProp last_sent; bool has_last; // last own sample: the pose a BREAK reports when a thrown object shatters
+     SstPropNativePose observed; bool has_observed; // last native pose seen after the release (any tick)
++    float release_origin[3]; bool has_release_origin; // Link's position at the release (last CARRY sample)
+     uint32_t instance, applied_sequence, applied_generation;
+     uint16_t applied_owner;
+     uint8_t applied_phase;
+@@ -198,7 +201,8 @@ static bool prop_send_unloaded(PropBinding *b, const SstLocal *l) {
+     memcpy(p.origin, l->pose.pos, sizeof p.origin);
+     if (!sst_prop_valid(&p) || !sst_prop_defeat_allows(&props_bridge.defeat, p.phase)) return false;
+     SstPropLocal *ledger = prop_ledger(), approved = *ledger;
+-    if (!sst_prop_local_outgoing(ledger, &p)) return false;
++    // A refusal (revoked acquisition) must still refuse the fallback BREAK: keep the ledger as it was.
++    if (!sst_prop_local_outgoing(ledger, &p)) { *ledger = approved; return false; }
+     if (!sst_props_update(&props_bridge.state, sst_net_my_id(), props_bridge.generation, &p, sst_now_ms())) {
+         *ledger = approved; return false;
+     }
+@@ -210,9 +214,12 @@ static bool prop_send_unloaded(PropBinding *b, const SstLocal *l) {
+ static bool prop_unloaded(const PropBinding *b, const SstLocal *l) {
+     if (b->local_held) return false; // gone from Link's hands: it broke
+     const float *at = b->has_observed ? b->observed.pos : b->last_sent.pos;
+-    float d = 0;
++    float d = 0, r = 0;
+     for (unsigned i = 0; i < 3; i++) { float v = at[i] - l->pose.pos[i]; d += v * v; }
+-    return !(d <= SST_PROP_UNLOAD_REACH * SST_PROP_UNLOAD_REACH);
++    if (!b->has_release_origin) return false; // no release position: cannot tell an unload from a break
++    for (unsigned i = 0; i < 3; i++) { float v = at[i] - b->release_origin[i]; r += v * v; }
++    const float reach = SST_PROP_UNLOAD_REACH * SST_PROP_UNLOAD_REACH;
++    return !(d <= reach) && !(r <= reach);
+ }
+ 
+ static bool prop_discover(const SstLocal *l) {
+@@ -243,8 +250,9 @@ static bool prop_discover(const SstLocal *l) {
+             // Our held or just-released object vanished (a throw into a wall can shatter it before any
+             // release sample): it broke. Tell
+             // peers (BREAK, last own pose) so their copy is removed instead of left behind. A released
+-            // object last seen out of range was unloaded instead: it rests there for peers.
+-            if (prop_unloaded(b, l)) { prop_send_unloaded(b, l); goto retire; }
++            // object last seen out of range was unloaded instead: it rests there for peers. A refused
++            // resting PLACE falls back to BREAK, so peers never keep an unannounced copy.
++            if (prop_unloaded(b, l) && prop_send_unloaded(b, l)) goto retire;
+             SstProp brk = b->last_sent; brk.phase = SST_PROP_BREAK; brk.sequence = ++props_bridge.sequence;
+             memset(brk.velocity, 0, sizeof brk.velocity);
+             SstPropLocal *ledger = prop_ledger(), approved = *ledger;
+@@ -520,6 +528,8 @@ static void prop_send(PropBinding *b, bool held, uint64_t now) {
+     else if (b->local_held) {
+         b->local_held = false; b->local_placed = true; b->throw_until = now + SST_PROP_ROLL_MS;
+         b->released_at = b->moved_at = now;
++        b->has_release_origin = b->has_last;
++        if (b->has_last) memcpy(b->release_origin, b->last_sent.origin, sizeof b->release_origin);
+     }
+     if (!held && b->local_placed) { // every tick: the pose an unloaded object rests at (prop_send_unloaded)
+         SstPropNativePose seen;
+diff --git a/runtime/nvn/vulkan/exec.c b/runtime/nvn/vulkan/exec.c
+index eb3b84a..0afdcd2 100644
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -3568,8 +3568,10 @@ static void draw_(CmdRec *r, bool indexed,SstOriginMarker origin) {
+                         if (fp) sst_fp_stats.puppet_draws++;
+                         if(positions.size && (use_index?icount:count)) {
+                             sst_remote_carry_drawn(&local.scene,&remote[peer],placement);
+-                            // The name tag follows this body; depth-only/first-person Link passes are no visible body.
+-                            if(fp || visible_source)sst_remote_body_drawn(&local.scene,&remote[peer]);
++                            // The name tag follows this body; natural depth-only/first-person Link passes are no
++                            // visible body, a forced (source74) draw in first person is.
++                            if(sst_remote_body_receipt(fp,forced,st.ds[0] && st.ds[1] && (st.channel_mask & 0xF),own_fp))
++                                sst_remote_body_drawn(&local.scene,&remote[peer]);
+                         }
+                         if(depth77_index!=UINT32_MAX)vkCmdEndQuery(cb,depth77_queries[cur_sub].pool,depth77_index);
+                         if(depth77_override){vkCmdSetDepthTestEnable(cb,dt);vkCmdSetDepthWriteEnable(cb,dw);sst_depth77_stats.restores++;}
+-- 
+2.43.0
+

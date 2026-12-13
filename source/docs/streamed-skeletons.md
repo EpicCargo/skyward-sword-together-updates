@@ -122,7 +122,7 @@ history and streamed skeletons. A streamed skeleton is used only while it is fre
 `SST_RIG_FRESH_MS` (600 ms) **and** no more than `SST_RIG_FRESH_TICKS` (18 ticks) behind the displayed pose
 tick. Otherwise the renderer falls back to the older replay of the viewer's own cached draws, which shows
 only the meshes it has a matching clip for. The name tag follows the body actually drawn: every skinned
-peer body draw in a visible Link pass (`exec.c`, engine patch 0121; not depth-only or the viewer's own first-person passes) calls `sst_remote_body_drawn`, and `sst_overlay_draw` skips a
+peer body draw in a visible Link pass, the first-person world replay or a forced (source74) draw while the viewer is in first person (`exec.c`, engine patches 0121 and 0128, `sst_remote_body_receipt`; not natural depth-only or the viewer's own first-person passes) calls `sst_remote_body_drawn`, and `sst_overlay_draw` skips a
 peer whose last receipt for its presence is older than `SST_REMOTE_TAG_GRACE_MS` (250 ms), so a frame
 without a body does not flicker the tag. With avatars hidden (`show_avatars` off) tags follow the
 sampled pose as before. Rigid pieces alone (hands, sword) are not a body.

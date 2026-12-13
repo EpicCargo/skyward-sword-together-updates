@@ -132,6 +132,18 @@ GENERIC_USERS = {
     'bob', 'alice', 'galahad', 'jdoe', 'johndoe', 'janedoe', 'jsmith', 'someuser', 'myuser',
     'yourusername', 'your_user', 'your-user',
 }
+# Documentation placeholders are no user name: a home folder written as an ellipsis (U+2026) or as a
+# bracketed placeholder (<name> never matches HOME_PATH; U+2039 name U+203A or U+00AB user U+00BB do).
+_PLACEHOLDER_BRACKETS = {'\u2039': '\u203a', '\u00ab': '\u00bb', '\u3008': '\u3009', '\u27e8': '\u27e9', '\uff1c': '\uff1e'}
+
+
+def placeholder_user(user):
+    # Only ellipses: a legacy code-page name decodes to U+FFFD and must still count as a name.
+    if all(c in '\u2026\u22ef' for c in user):
+        return True
+    return len(user) > 2 and _PLACEHOLDER_BRACKETS.get(user[0]) == user[-1]
+
+
 # "/home/" inside a URL (https://host/home/page) is a web page, not a home folder.
 URL_BEFORE = re.compile(rb'(?:[A-Za-z][A-Za-z0-9+.-]*://|www\.)[^\s/"\'<>]+$')
 # Public upstream build accounts already embedded in pinned official binaries. These
@@ -153,7 +165,12 @@ EMAIL_DOMAINS_OK = re.compile(rb'(^|\.)(example\.(com|org|net)|example|invalid|l
                               rb'users\.noreply\.github\.com|noreply\.github\.com|anthropic\.com)$', re.I)
 EMAILS_OK = {b'git@github.com', b'git@gitlab.com', b'git@bitbucket.org', b'noreply@github.com'}
 TEXT_SUFFIXES = {'.txt', '.md', '.json', '.py', '.c', '.h', '.inc', '.ini', '.cfg', '.toml', '.yml',
-                 '.yaml', '.sh', '.bat', '.cmd', '.ps1', '.mjs', '.js', '.html', '.csv', '.tsv', '.xml', ''}
+                 '.yaml', '.sh', '.bat', '.cmd', '.ps1', '.mjs', '.js', '.html', '.csv', '.tsv', '.xml', '',
+                 # Logs, configs and other plain text a package or CI artifact can carry.
+                 '.log', '.out', '.err', '.conf', '.env', '.jsonl', '.ndjson', '.rst', '.htm', '.css', '.svg',
+                 '.patch', '.diff', '.def', '.cpp', '.cc', '.cxx', '.hpp', '.hh', '.m', '.mm', '.ts', '.cmake',
+                 '.mk', '.in', '.pyi', '.psm1', '.psd1', '.reg', '.vbs', '.lua', '.glsl', '.desktop', '.plist',
+                 '.manifest', '.rc', '.iss', '.nsi', '.sql'}
 CHUNK = 4 * 1024 * 1024
 # Bytes kept from the PE export directory onwards; the DLL name normally follows it closely.
 PE_EXPORT_WINDOW = 0x10000
@@ -406,7 +423,7 @@ class Scanner:
                     if URL_BEFORE.search(view, max(0, match.start() - 256), match.start()):
                         continue
                     user = match.group(1).decode('utf-8', 'replace').strip()
-                    if user.casefold() not in self.allowed:
+                    if user.casefold() not in self.allowed and not placeholder_user(user):
                         users.add(user)
                 if check_email:
                     for match in EMAIL.finditer(view):
@@ -445,7 +462,7 @@ class Scanner:
                 continue
             if not URL_BEFORE.search(data, max(0, match.start() - 256), match.start()):
                 user = match.group(1).decode('utf-8', 'replace').strip()
-                if user.casefold() not in self.allowed and user.casefold() not in UPSTREAM_USERS:
+                if user.casefold() not in self.allowed and user.casefold() not in UPSTREAM_USERS and not placeholder_user(user):
                     users.add(user)
         for user in sorted(users):
             self.personal(location, 'personal home folder path for user "' + user + '"')

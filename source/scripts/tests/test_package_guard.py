@@ -316,6 +316,23 @@ class PersonalInfoTests(Fixture):
         self.assertClean(self.put('pii/ci.exe', b'MZ ' + home('runner') + b'/work/x ' + home('runneradmin', 'win') + b' ' + home('Public', 'win') + b'\\x'
                                        + b' https://www.example.net' + home('lock-free') + b' ' + home('bob', 'mac')))
 
+    def test_emails_in_plain_text_logs_and_sources_are_blocked(self):
+        for name in ('launcher.log', 'sst.conf', 'native.cpp', 'fix.patch', 'exports.def', 'style.css', 'notes.rst'):
+            with self.subTest(name=name):
+                self.assertBlocked(self.put('maillog/' + name, b'reported by ' + mail('someone.real', 'gmail.com')), 'email')
+
+    def test_documentation_placeholder_users_pass(self):
+        ellipsis, angle, guillemet = chr(0x2026), chr(0x2039) + 'name' + chr(0x203a), chr(0xab) + 'user' + chr(0xbb)
+        for text in (home(ellipsis, 'win') + b'\\AppData\\Roaming', home(ellipsis) + b'/Projects/x',
+                     home('<name>', 'win') + b'\\AppData', home('<name>') + b'/x', home('<you>', 'mac') + b'/Library',
+                     home(angle, 'win') + b'\\AppData', home(guillemet) + b'/x'):
+            with self.subTest(text=text):
+                self.assertClean(self.put('placeholder/doc.md', b'logs live in ' + text + b'\n'))
+        # A name in a legacy single-byte code page decodes to replacement characters only: still caught.
+        self.assertBlocked(self.put('placeholder/cp1251.txt', home('') + chr(0x416).encode('cp1251') * 5 + b'/x'), 'home folder')
+        # A real name next to the placeholder form is still caught.
+        self.assertBlocked(self.put('placeholder/real.md', home('quinn' + ellipsis, 'win') + b'\\x'), 'quinn')
+
     def test_known_upstream_builder_is_only_a_warning(self):
         path = self.put('pii/avutil-61.dll', b'MZ prefix=' + home('derek' + 'harne', 'winfwd') + b'/Developer/LARecomp\0')
         findings, _ = guard.scan(path)

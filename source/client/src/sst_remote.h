@@ -51,6 +51,13 @@ bool sst_remote_carry_displayed(const SstScene *scene, uint16_t id, uint32_t pre
 // the tag follows the drawn body and frame-to-frame gaps do not flicker it. Render thread.
 #define SST_REMOTE_TAG_GRACE_MS 250
 void sst_remote_body_drawn(const SstScene *scene, const SstRemote *source);
+// exec.c draw site: which emitted peer body draws carry that receipt. fp_replay is the first-person
+// world replay; forced is a source74 forced Link draw (drawn while the local player is in first
+// person); visible_pass is a colour/depth-writing pass; own_fp is the local first-person action.
+// A natural depth-only or first-person own-Link pass is no visible body; every other draw is.
+static inline bool sst_remote_body_receipt(bool fp_replay, bool forced, bool visible_pass, bool own_fp) {
+    return fp_replay || forced || (visible_pass && !own_fp);
+}
 bool sst_remote_body_shown(const SstScene *scene, uint16_t id, uint32_t presence);
 // Opt-in "hide teammates during my cutscenes" (SST_HIDE_PEERS_IN_EVENTS / Multiplayer tab).
 // The game tick reports hide = opt-in && local scripted event (cutscene or NPC dialogue; not the

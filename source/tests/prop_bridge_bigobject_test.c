@@ -128,10 +128,39 @@ static void far_unload_places(const SstPropNativeDescriptor *d) {
     printf("profile%u: released object unloaded far from Link sends PLACE, not BREAK PASS\n", d->profile);
 }
 
+// 7: a pot thrown near Link genuinely shatters while Link is suddenly far away (void-out or respawn
+// inside the 4 s window). Distance is measured from where Link released it too, so it is a BREAK,
+// not a resting PLACE that would leave a ghost for teammates.
+static void break_after_link_jump(const SstPropNativeDescriptor *d) {
+    local_carry(d);
+    release_moving(30,1.5f,20,10); now_ms = 1050; execute(); assert(event_sends == 1);
+    local.pose.pos[0] = SST_PROP_UNLOAD_REACH + 2000; // Link respawned far from the throw
+    unsigned places = sends;
+    unlink_actor(); now_ms = 1200; tick();
+    assert(sends == places && event_sends == 2 && captured_event.phase == SST_PROP_BREAK);
+    assert(sst_prop_lifecycle_stats.breaks_sent == 1);
+    printf("profile%u: break while Link jumped far away is still a BREAK PASS\n", d->profile);
+}
+
+// 8: an out-of-range release whose resting PLACE is refused (its last native pose is outside the
+// wire bounds) still sends the BREAK, so teammates never keep a copy nobody announces.
+static void refused_unload_breaks(const SstPropNativeDescriptor *d) {
+    local_carry(d);
+    float x = 30; release_moving(x,1.5f,20,10); now_ms = 1050; execute();
+    for (now_ms = 1084; x < SST_PROP_UNLOAD_REACH + 600; now_ms += 34) { x += 40; actual_pose(x,1.5f,20); execute(); }
+    actual_pose(x,-2000000.0f,20); now_ms += 34; execute(); // fell out of the world: no valid PLACE
+    unsigned places = sends, events = event_sends;
+    unlink_actor(); now_ms += 100; tick();
+    assert(sends == places && event_sends == events + 1 && captured_event.phase == SST_PROP_BREAK);
+    assert(sst_prop_lifecycle_stats.breaks_sent == 1);
+    printf("profile%u: refused unload PLACE falls back to BREAK PASS\n", d->profile);
+}
+
 int main(int argc, char **argv) {
     unsigned mode = argc > 1 ? (unsigned)atoi(argv[1]) : 0;
     void (*cases[])(const SstPropNativeDescriptor *) = {quest_barrel_excluded, throw_stream_then_place,
-        thrown_object_breaks, long_roll, invalid_throw_places, far_unload_places};
+        thrown_object_breaks, long_roll, invalid_throw_places, far_unload_places,
+        break_after_link_jump, refused_unload_breaks};
     const unsigned count = sizeof cases / sizeof cases[0];
     for (unsigned c = 1; c <= count; c++) {
         if (mode && mode != c) continue;

@@ -77,6 +77,9 @@ static void sender_tick(float x) {
 typedef enum { HIDDEN, STREAMED, LEGACY } View;
 typedef struct { View view; bool body, tag; float pos, skel; SstRigFrame rig; } Shown;
 static bool replay_clip; // the viewer's replay cache has a clip for the peer's animation
+// The exec.c draw site of the peer body: first-person world replay, source74 forced draw, visible
+// (colour/depth-writing) pass, local player in first person (action 104).
+static bool draw_fp_replay, draw_forced, draw_visible_pass = true, draw_own_fp;
 static Shown look(void) {
     static Shown s;
     memset(&s, 0, sizeof s);
@@ -91,7 +94,8 @@ static Shown look(void) {
     } else s.view = LEGACY;
     // exec.c emits a skinned body draw (and its receipt) for a streamed rig or a replay with a clip.
     s.body = s.view == STREAMED || replay_clip;
-    if (s.body) sst_remote_body_drawn(&scene, &peers[0]);
+    if (s.body && sst_remote_body_receipt(draw_fp_replay, draw_forced, draw_visible_pass, draw_own_fp))
+        sst_remote_body_drawn(&scene, &peers[0]);
     s.tag = sst_remote_body_shown(&scene, peers[0].id, peers[0].presence_generation);
     return s;
 }
@@ -112,6 +116,7 @@ static void start(void) {
                          .pose = {.health = 24, .max_health = 24, .anim_id = 1}};
     strcpy(player.name, "Mate");
     send_pose = send_skel = send_aux_hands = skeleton_gate = true; replay_clip = false;
+    draw_fp_replay = draw_forced = draw_own_fp = false; draw_visible_pass = true;
     tick = 1000; rig_floor = 0;
 }
 // SCENE from the sender (sst_net.c T_SCENE): new presence, old pose withdrawn.
@@ -177,6 +182,28 @@ static void tag_follows_drawn_body(void) {
     // Intermittent bodies (the replay finds a clip on some frames only) keep a steady tag.
     for (unsigned i = 0; i < 40; i++) { replay_clip = (i % 5) == 0; s = run(16, 200, 0); CHECK(s.tag); }
     replay_clip = false;
+}
+
+// The local player in first person: the teammate's body is drawn by a source74 forced draw (or the
+// first-person world replay), and its tag must follow it. A natural depth-only/first-person own-Link
+// pass is no visible body and sends no receipt.
+static void tag_in_own_first_person(void) {
+    start();
+    run(500, 0, 2);
+    CHECK(look().tag);
+    draw_own_fp = true;
+    for (unsigned pass = 0; pass < 2; pass++) { // the forced draw inherits the game's first-person pass state
+        draw_forced = true; draw_visible_pass = pass == 0;
+        Shown s = run(SST_REMOTE_TAG_GRACE_MS * 3, 0, 2);
+        CHECK(s.body && s.tag);
+    }
+    draw_forced = false; draw_visible_pass = false;
+    Shown s = run(SST_REMOTE_TAG_GRACE_MS * 3, 0, 2);
+    CHECK(s.body && !s.tag);
+    draw_fp_replay = true;
+    s = run(16, 0, 2);
+    CHECK(s.body && s.tag);
+    draw_fp_replay = draw_own_fp = false; draw_visible_pass = true;
 }
 
 // Death, Continue, respawn elsewhere in the same area. The sender sends SCENE (new player instance),
@@ -301,6 +328,7 @@ int main(void) {
     cutscene_with_link_drawn();
     skeleton_stops_pose_continues();
     tag_follows_drawn_body();
+    tag_in_own_first_person();
     death_continue_respawn();
     quick_reload(false);
     quick_reload(true);
