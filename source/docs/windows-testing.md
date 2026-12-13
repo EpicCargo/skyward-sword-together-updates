@@ -112,6 +112,37 @@ poses still use the local animation, and outfit/equipment replication is incompl
 miniboss synchronization remains off. Recovery offers team resync, area reload and catch-up at
 a teammate's area entrance. Full story routes and separate-PC internet play remain unverified.
 
+## Release sequence (publisher)
+
+Each step refuses rather than guessing; nothing below edits saves or game files.
+
+1. Freeze the source: regenerate `SOURCE-SHA256.json`, commit, and check it with
+   `python3 scripts/verify-source.py`. Every later step is tied to this file's sha256.
+2. Run the CI Windows runtime job on that commit and download its artifact folder
+   (`windows-runtime-<commit>`). It holds `skyrecomp.exe`, `skyrecomp.dll.a`, the network
+   helpers `sst-session-host.exe`/`sst-network-check.exe` (CI jobs before 2026-12-13 lack them),
+   licenses, `BUILD-RECEIPT.json` and `ARTIFACT-SHA256.json`.
+3. Package it: `python3 scripts/build-windows.py --package-only --runtime-dir <artifact>
+   --output build/dist/<new>.zip`. It checks every file against `ARTIFACT-SHA256.json`, the
+   receipt's hashes and `source_inventory_sha256` against this tree's `SOURCE-SHA256.json`,
+   then packages those exact bytes. An older artifact without helpers needs
+   `--network-dir <folder>` and refuses otherwise; the local `build/windows-network` is never used.
+4. Stage that same `skyrecomp.exe` (the package's, or `make-playtest.py --ci-artifact`) for the
+   live queue and run `live-queue.py` on Windows; keep its `live-queue-results/<run>/summary.json`.
+5. Build the Linux runtime `engine/build/skyrecomp` and, for online packages,
+   `client/build/sst-session-host` from the same tree.
+6. Write the verification folder: `python3 scripts/make-verification.py --artifact <artifact>
+   --live-summary <summary.json> --package build/dist/<new>.zip --out build/verification/<batch>`.
+   It refuses if the artifact or tree differs from `SOURCE-SHA256.json`, if any required live item
+   (default `notices,carry,death_carry,memory-ab,udp-blocked`; change with `--require`) is not
+   `pass`, if the tested exe is not the artifact's (`--tested-exe` when the summary's path is not
+   readable here), or if the ZIP lacks the artifact's binaries or fails the package guard. It
+   writes `finalized.json`, `package.json` and `tested-binaries.json`.
+7. Dry run: `python3 launcher/release.py --verification-dir build/verification/<batch> --id <id>
+   --sequence <n> --out build/updates/<new>` (no `--publish`). Check the output feed and assets.
+8. Publish only after review, with the same command plus `--publish` (see `launcher/README.txt`
+   for the bootstrap exe, CA bundle and embedded Python it also needs).
+
 ## Developer checks
 
 `python3 scripts/build-windows-network.py --cc /path/to/x86_64-w64-mingw32-clang` compiles the

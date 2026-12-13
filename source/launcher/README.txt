@@ -73,6 +73,9 @@ Prerequisites no script creates: build/SST-Update-and-Play.exe (x86_64-w64-mingw
 -municode -mwindows -o build/SST-Update-and-Play.exe launcher/bootstrap_windows.c), a current
 public PEM CA bundle at .deps/sst-launcher/ca-bundle.pem, the embedded Python in
 .deps/sst-launcher/python-windows and the Linux runtime engine/build/skyrecomp.
+The verification folder comes from scripts/make-verification.py (CI artifact, live-queue
+summary.json and the ZIP from build-windows.py --package-only --runtime-dir); the full numbered
+sequence is in docs/windows-testing.md, Release sequence.
 Omit --publish to prepare everything locally. Never reuse a published output folder
 or tag. The script checks the input ZIP and Linux binary against saved verification.
 It reuses GitHub CLI authorization; it never stages, commits or pushes this worktree.

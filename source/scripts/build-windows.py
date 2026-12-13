@@ -197,6 +197,126 @@ def write_coop_source(target):
                 zip_add(archive, "engine-patches/" + path.name, path.read_bytes())
 
 
+CI_RUNTIME = ("skyrecomp.exe", "skyrecomp.dll.a")
+CI_HELPERS = ("sst-session-host.exe", "sst-network-check.exe")
+
+
+class ArtifactError(ValueError):
+    pass
+
+
+def _unique_json(data, label):
+    def unique(pairs):
+        result = {}
+        for name, value in pairs:
+            if name in result:
+                raise ArtifactError(f"Duplicate key in {label}: {name}")
+            result[name] = value
+        return result
+    try:
+        return json.loads(data, object_pairs_hook=unique)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise ArtifactError(label + " is not valid JSON") from None
+
+
+def verify_ci_artifact(folder, source_manifest=None):
+    """Check a downloaded CI windows-runtime artifact before anything is packaged from it.
+
+    Every regular file must be listed in ARTIFACT-SHA256.json with a matching hash (no
+    extra, missing or linked files), BUILD-RECEIPT.json must report a passing build whose
+    artifact hashes agree, and its source_inventory_sha256 must equal this tree's
+    SOURCE-SHA256.json. Returns {name: bytes} of the verified runtime (and helper) files,
+    the receipt and the inventory, so callers package exactly the bytes that were checked.
+    """
+    folder = Path(folder)
+    source_manifest = Path(source_manifest) if source_manifest is not None else ROOT / "SOURCE-SHA256.json"
+    if folder.is_symlink() or not folder.is_dir():
+        raise ArtifactError("CI artifact must be a regular folder: " + str(folder))
+    inventory_path = folder / "ARTIFACT-SHA256.json"
+    if inventory_path.is_symlink() or not inventory_path.is_file():
+        raise ArtifactError("CI artifact has no ARTIFACT-SHA256.json")
+    inventory = _unique_json(inventory_path.read_bytes(), "ARTIFACT-SHA256.json")
+    if not isinstance(inventory, dict) or not inventory:
+        raise ArtifactError("ARTIFACT-SHA256.json must be a nonempty object")
+    present = {}
+    for current, directories, files in os.walk(folder, followlinks=False):
+        for name in directories + files:
+            path = Path(current) / name
+            if path.is_symlink():
+                raise ArtifactError("Link in CI artifact: " + path.relative_to(folder).as_posix())
+        for name in files:
+            path = Path(current) / name
+            if not path.is_file():
+                raise ArtifactError("Special file in CI artifact: " + path.relative_to(folder).as_posix())
+            present[path.relative_to(folder).as_posix()] = path
+    present.pop("ARTIFACT-SHA256.json")
+    for name, expected in inventory.items():
+        if not isinstance(name, str) or not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
+            raise ArtifactError("Invalid ARTIFACT-SHA256.json entry: " + repr(name))
+    missing = sorted(set(inventory) - set(present))
+    extra = sorted(set(present) - set(inventory))
+    if missing:
+        raise ArtifactError("CI artifact is missing listed files: " + ", ".join(missing))
+    if extra:
+        raise ArtifactError("CI artifact has unlisted files: " + ", ".join(extra))
+    contents = {}
+    for name, path in sorted(present.items()):
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != inventory[name]:
+            raise ArtifactError("CI artifact checksum mismatch: " + name)
+        if name in CI_RUNTIME + CI_HELPERS + ("BUILD-RECEIPT.json",):
+            contents[name] = data
+    for name in CI_RUNTIME + ("BUILD-RECEIPT.json",):
+        if name not in contents:
+            raise ArtifactError("CI artifact lacks " + name)
+    helpers = [name for name in CI_HELPERS if name in contents]
+    if helpers and len(helpers) != len(CI_HELPERS):
+        raise ArtifactError("CI artifact has an incomplete network helper set")
+    receipt = _unique_json(contents.pop("BUILD-RECEIPT.json"), "BUILD-RECEIPT.json")
+    if not isinstance(receipt, dict) or receipt.get("passed") is not True:
+        raise ArtifactError("CI BUILD-RECEIPT.json does not report a passing build")
+    for flag in ("game_files_used", "game_library_built", "game_launched"):
+        if receipt.get(flag) is not False:
+            raise ArtifactError("CI BUILD-RECEIPT.json must record " + flag + "=false")
+    recorded = receipt.get("artifacts")
+    if not isinstance(recorded, dict):
+        raise ArtifactError("CI BUILD-RECEIPT.json has no artifacts table")
+    for name in CI_RUNTIME + tuple(helpers):
+        entry = recorded.get(name)
+        if not isinstance(entry, dict) or entry.get("sha256") != inventory[name] or entry.get("bytes") != len(contents[name]):
+            raise ArtifactError("BUILD-RECEIPT.json disagrees with ARTIFACT-SHA256.json for " + name)
+    if source_manifest.is_symlink() or not source_manifest.is_file():
+        raise ArtifactError("This tree has no regular SOURCE-SHA256.json to compare with the CI receipt")
+    tree = digest(source_manifest)
+    if receipt.get("source_inventory_sha256") != tree:
+        raise ArtifactError("CI artifact was built from a different source inventory "
+                            f"({receipt.get('source_inventory_sha256')}) than this tree's SOURCE-SHA256.json ({tree})")
+    return dict(files=contents, receipt=receipt, inventory=inventory, helpers=bool(helpers))
+
+
+def stage_ci_artifact(verified, folder):
+    """Write the verified bytes to a private folder; packaging never rereads the download."""
+    folder = Path(folder)
+    folder.mkdir()
+    for name, data in verified["files"].items():
+        (folder / name).write_bytes(data)
+    return folder
+
+
+def package_from_ci(toolchain, output, runtime_dir, network_dir=None):
+    """--package-only --runtime-dir: package a verified CI artifact, never the local build."""
+    verified = verify_ci_artifact(runtime_dir)
+    if verified["helpers"] and network_dir is not None:
+        raise ArtifactError("The CI artifact carries its own network helpers; drop --network-dir")
+    if not verified["helpers"] and network_dir is None:
+        raise ArtifactError("This CI artifact has no network helpers; pass --network-dir with "
+                            "sst-session-host.exe and sst-network-check.exe, or use a newer CI artifact")
+    (ROOT / "build").mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="sst-ci-runtime-", dir=ROOT / "build") as work:
+        staged = stage_ci_artifact(verified, Path(work) / "runtime")
+        package(toolchain, output, runtime_dir=staged, network_dir=staged if verified["helpers"] else network_dir)
+
+
 def package(toolchain, output=None, *, runtime_dir=None, network_dir=None,
             game_source_root=None, source_archive=None):
     """Package explicit accepted artifacts, or the conventional build by default.
@@ -307,8 +427,17 @@ def main():
     parser.add_argument("--no-fetch", action="store_true", help="use already cached upstream support files")
     parser.add_argument("--package-only", action="store_true", help="package the already compiled runtime")
     parser.add_argument("--output", type=Path, help="new ZIP path for a candidate; existing deliveries are never overwritten")
+    parser.add_argument("--runtime-dir", type=Path,
+                        help="with --package-only: package a downloaded CI windows-runtime artifact folder "
+                             "after checking ARTIFACT-SHA256.json and its BUILD-RECEIPT source inventory")
+    parser.add_argument("--network-dir", type=Path,
+                        help="with --runtime-dir: helper .exe folder, only for CI artifacts without network helpers")
     parser.add_argument("--build-worker", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.runtime_dir is not None and not args.package_only:
+        parser.error("--runtime-dir requires --package-only")
+    if args.network_dir is not None and args.runtime_dir is None:
+        parser.error("--network-dir requires --runtime-dir")
     tc = args.toolchain.resolve()
     if args.build_worker:
         if os.environ.get("SST_RESOURCE_RUNNER_PID") != str(os.getppid()) or os.getpgrp() != os.getpid():
@@ -330,6 +459,12 @@ def main():
                                     label="Windows background build", lock=ROOT / "build/developer-build.lock")
         if result:
             raise SystemExit(result)
+    if args.runtime_dir is not None:
+        try:
+            package_from_ci(tc, output, args.runtime_dir, args.network_dir)
+        except ArtifactError as error:
+            parser.error(str(error))
+        return
     package(tc, output)
 
 

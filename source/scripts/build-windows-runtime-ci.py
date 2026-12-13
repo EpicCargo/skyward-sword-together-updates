@@ -22,6 +22,7 @@ TOOLCHAIN='llvm-mingw-20261020-ucrt-ubuntu-22.04-x86_64'
 TOOLCHAIN_URL=f'https://github.com/mstorsjo/llvm-mingw/releases/download/20261020/{TOOLCHAIN}.tar.xz'
 TOOLCHAIN_SHA256='55064b60b991a1e1e8090b8c2f84e82b22cfe5903d12c159d65064cf5e8ae335'
 TOOLCHAIN_BYTES=84017268
+HELPERS=('sst-session-host.exe','sst-network-check.exe')
 LIBRARIES=('SDL3','avcodec','avformat','avutil','swscale','shaderc_shared','vulkan-1')
 
 
@@ -155,6 +156,14 @@ def build():
              'CXX='+str(compiler/'bin/x86_64-w64-mingw32-clang++'),
              'WINDRES='+str(compiler/'bin/x86_64-w64-mingw32-windres'),str(binary)]
     subprocess.run(command,check=True,env=env,timeout=1200)
+    # The shipped network helpers come from this same CI job, not a local build (same flags as
+    # scripts/build-windows.py's local build_runtime).
+    helpers=work/'network';helpers.mkdir()
+    subprocess.run(['make','-C',str(ROOT/'client'),'-j1','B='+str(helpers),'EXEEXT=.exe',
+                    'CC='+str(compiler/'bin/x86_64-w64-mingw32-clang'),
+                    'CFLAGS=-O2 -g -std=c11 -D_GNU_SOURCE -D_CRT_RAND_S -Wall -Wextra -static',
+                    'LDLIBS=-lwinpthread -lws2_32 -lm',*(str(helpers/n) for n in HELPERS)],check=True,env=env,timeout=600)
+    for name in HELPERS:inspect_pe(helpers/name)
     pe=inspect_pe(binary)
     symbols=subprocess.check_output([str(compiler/'bin/llvm-nm'),'--defined-only',str(binary)],text=True)
     addresses={}
@@ -167,6 +176,7 @@ def build():
     if not 0<rva<=pe['image_size']-64:raise RuntimeError('Invalid developer counter RVA')
     artifacts=work/'artifacts';artifacts.mkdir()
     for name in ('skyrecomp.exe','skyrecomp.dll.a'):shutil.copyfile(output/name,artifacts/name)
+    for name in HELPERS:shutil.copyfile(helpers/name,artifacts/name)
     shutil.copytree(SDK/'licenses',artifacts/'licenses')
     shutil.copyfile(compiler/'LICENSE.TXT',artifacts/'licenses/LLVM-LICENSE.txt')
     shutil.copyfile(ROOT/'ENGINE-LICENSE',artifacts/'licenses/SkyRecomp-LICENSE.txt')
@@ -184,7 +194,7 @@ def build():
         compiler_archive_sha256=TOOLCHAIN_SHA256,public_sdk_files=len(files),compiler_jobs=1,
         machine=pe['machine'],gamelib_id=re.search(r'^GAMELIB_ID \?= (\w+)',(engine/'Makefile').read_text(),re.M)[1],
         developer_counter=dict(symbol='sst_dev_native_stats',rva=rva,bytes=64,derivation='llvm-nm and PE ImageBase; independently verify before memory observation'),
-        artifacts={n:dict(sha256=digest(artifacts/n),bytes=(artifacts/n).stat().st_size) for n in ('skyrecomp.exe','skyrecomp.dll.a')},
+        artifacts={n:dict(sha256=digest(artifacts/n),bytes=(artifacts/n).stat().st_size) for n in ('skyrecomp.exe','skyrecomp.dll.a',*HELPERS)},
         game_library_built=False,game_files_used=False,game_launched=False,installed=False,release_feed_updated=False)
     (artifacts/'BUILD-RECEIPT.json').write_text(json.dumps(report,indent=2)+'\n')
     (artifacts/'README-ci.txt').write_text('SST Windows runtime validation artifact only.\nNot a standalone portable package; runtime DLLs, compiler, game files and saves are absent.\nSource commit: '+head+'\nReview BUILD-RECEIPT.json. Native gameplay remains unverified. Derive exact observer metadata before isolated testing. No installation or release-feed update performed.\n')
