@@ -252,6 +252,25 @@ class PersonalInfoTests(Fixture):
         self.assertClean(self.put('pii/ok.txt', b'https://github.com/Users/' + q + b' ' + bs * 2 + b'PC' + bs + b'c$' + bs + b'Users' + bs + b'Public'
                                                 + b' C%3A%5CUsers%5Crunner ' + bs * 2 + b'server' + bs + b'share'))
 
+    def test_windows_side_wsl_home_paths_are_blocked(self):
+        bs, q = b'\\', b'qu' + b'inn'
+        for text in (bs * 2 + b'wsl.localhost' + bs + b'Ubuntu' + bs + b'home' + bs + q + bs + b'x',
+                     bs * 2 + b'wsl$' + bs + b'Ubuntu-24.04' + bs + b'home' + bs + q,
+                     bs * 4 + b'wsl.localhost' + bs * 2 + b'Ubuntu' + bs * 2 + b'home' + bs * 2 + q,   # JSON-escaped
+                     b'//wsl.localhost/Ubuntu/home/' + q + b'/x', b'%5C%5Cwsl%24%5CUbuntu%5Chome%5C' + q):
+            with self.subTest(text=text):
+                self.assertBlocked(self.put('pii/report.json', b'"' + text + b'"'), 'quinn')
+        self.assertClean(self.put('pii/ok.txt', bs * 2 + b'wsl.localhost' + bs + b'Ubuntu' + bs + b'home' + bs + b'runner'))
+
+    def test_utf16_text_home_paths_and_addresses_are_blocked(self):
+        # Windows PowerShell 5 writes UTF-16 text by default (Out-File, >).
+        text = 'log ' + home('quinn', 'win').decode() + '\\x ' + mail('quinn', 'gmail.com').decode() + '\r\n'
+        for encoding in ('utf-16', 'utf-16-le', 'utf-16-be'):
+            with self.subTest(encoding=encoding):
+                found = self.assertBlocked(self.put('pii/diag-' + encoding + '.txt', text.encode(encoding)), 'quinn')
+                self.assertTrue(any('email' in f.reason for f in found), [str(f) for f in found])
+        self.assertClean(self.put('pii/ok16.txt', ('ok ' + home('runner', 'win').decode()).encode('utf-16')))
+
     def test_ci_and_placeholder_users_pass(self):
         self.assertClean(self.put('pii/ci.exe', b'MZ ' + home('runner') + b'/work/x ' + home('runneradmin', 'win') + b' ' + home('Public', 'win') + b'\\x'
                                        + b' https://www.example.net' + home('lock-free') + b' ' + home('bob', 'mac')))
@@ -369,6 +388,29 @@ class ZipMetadataTests(Fixture):
         with zipfile.ZipFile(archive, 'w') as z:
             z.writestr(home('realperson').decode().lstrip('/') + '/SST/readme.txt', b'public')
         self.assertBlocked(archive, 'home folder')
+
+    def test_file_inside_a_folder_named_home_or_users_is_not_a_home_path(self):
+        # Only a folder below home/ or Users/ is a home folder; a file there is not a user name.
+        archive = self.root / 'h.zip'
+        with zipfile.ZipFile(archive, 'w') as z:
+            for folder, leaf in (('home', 'index.md'), ('Users', 'list.md'), ('home', 'readme')):
+                z.writestr('SST/docs/' + folder + chr(47) + leaf, b'public')
+        self.assertClean(archive)
+        with zipfile.ZipFile(archive, 'a') as z:
+            z.writestr('SST/docs/home/' + 'qu' + 'inn' + '/', b'')
+        self.assertBlocked(archive, 'home folder')
+        # A user folder whose name the pattern stops inside (space, non-ASCII) is still a folder.
+        for user in ('Quinn Rowe', 'Jos' + chr(233)):
+            with self.subTest(user=user):
+                spaced = self.root / ('spaced-' + str(len(user)) + '.zip')
+                with zipfile.ZipFile(spaced, 'w') as z:
+                    z.writestr('Users' + chr(47) + user + '/Desktop/x.txt', b'public')
+                self.assertBlocked(spaced, 'home folder')
+
+    def test_guard_and_its_tests_pass_their_own_scan(self):
+        # Both ship inside co-op-source.zip, which the Windows package guard scans.
+        self.assertClean(SCRIPTS / 'package_guard.py')
+        self.assertClean(Path(__file__))
 
     def test_plain_metadata_passes(self):
         self.assertClean(self.zip_with('f.zip', comment=b'SST test build', member_comment=b'icon' + mail('2x', 'png')[2:]))

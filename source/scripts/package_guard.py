@@ -11,8 +11,8 @@ Scans folders and ZIP files (nested ZIPs included) for:
   * symlinks, special files, unsafe ZIP names and unreadable archives;
   * personal info in ZIP metadata too (archive and member comments, extra fields);
   * personal info: home folders such as /home/<name>/ or C:\\Users\\<name>\\ (also behind
-    \\\\PC\\c$ admin shares, UNC hosts or URL-encoded), and
-    email addresses in first-party text files.
+    \\\\PC\\c$ admin shares, UNC hosts, \\\\wsl.localhost\\<distro>\\home, URL-encoded or in
+    UTF-16 text), and email addresses in first-party text files.
 
 Encrypted NCA files carry no readable header; they are refused by name only, as are
 the types in NAME_ONLY (no reliable signature, or a generic format). A Linux game
@@ -112,6 +112,8 @@ RIGHTS_ID = re.compile(rb'^[0-9A-Fa-f]{32}$')
 # Windows homes may also sit behind an admin share (\\\\PC\\c$\\Users\\name) or a UNC host (\\\\PC\\Users\\name).
 _SEP = rb'(?:\\+|/|%5C|%2F)'
 HOME_PATH = re.compile(rb'(?:(?:/|%2F)(?:home|Users)(?:/|%2F)'
+                       # A WSL home seen from Windows: \\\\wsl.localhost\\<distro>\\home\\name (or \\\\wsl$\\...).
+                       rb'|(?:\\{2,}|(?:%5C){2})wsl(?:\.localhost|\$|%24)' + _SEP + rb'[A-Za-z0-9._-]{1,64}' + _SEP + rb'home' + _SEP +
                        rb'|(?:[A-Za-z](?::|%3A|\$|%24)|\\\\+[A-Za-z0-9][A-Za-z0-9._-]{0,62}|(?<![:/])//[A-Za-z0-9][A-Za-z0-9._-]{0,62}|(?:%5C){2}[A-Za-z0-9][A-Za-z0-9._-]{0,62})' + _SEP + rb'Users' + _SEP + rb')'
                        rb'([A-Za-z0-9][A-Za-z0-9._-]{0,63})(?![A-Za-z0-9._-])', re.I)
 GENERIC_USERS = {
@@ -275,6 +277,25 @@ def key_reason(data):
     return None
 
 
+def utf16_codec(head):
+    """'utf-16-le'/'utf-16-be' for UTF-16 text (BOM, or mostly ASCII with alternating zero bytes), else None.
+
+    Windows PowerShell 5 writes UTF-16 by default, which hides ASCII paths from the byte scan.
+    """
+    if head[:2] == b'\xff\xfe':
+        return 'utf-16-le'
+    if head[:2] == b'\xfe\xff':
+        return 'utf-16-be'
+    sample = head[:512]
+    if len(sample) >= 16 and not len(sample) % 2:
+        odd, even = sample[1::2], sample[0::2]
+        if odd.count(0) == len(odd) and 0 not in even:
+            return 'utf-16-le'
+        if even.count(0) == len(even) and 0 not in odd:
+            return 'utf-16-be'
+    return None
+
+
 def is_notice(relative):
     parts = PurePosixPath(relative.replace('\\', '/')).parts
     return bool(NOTICE_NAME.search(parts[-1])) or any(part.lower() in THIRD_PARTY_DIRS for part in parts[:-1])
@@ -318,7 +339,8 @@ class Scanner:
                 nested.seek(0)
                 self.scan_zip_file(nested, location + '!', depth + 1)
             return
-        text_like = PurePosixPath(relative).suffix.lower() in TEXT_SUFFIXES and b'\0' not in head[:8192]
+        wide = utf16_codec(head)
+        text_like = PurePosixPath(relative).suffix.lower() in TEXT_SUFFIXES and (wide or b'\0' not in head[:8192])
         check_email = self.pii != 'off' and text_like and not is_notice(relative)
         users, emails = set(), set()
         key_buffer = bytearray() if size <= KEY_SCAN_LIMIT else None
@@ -332,15 +354,17 @@ class Scanner:
             if key_buffer is not None:
                 key_buffer += block
             window = tail + block
-            if self.pii != 'off':
-                for match in HOME_PATH.finditer(window):
-                    if URL_BEFORE.search(window, max(0, match.start() - 256), match.start()):
+            # Every read block has an even size until the last, so UTF-16 code units stay aligned.
+            views = (window,) if not wide else (window, window[:len(window) & ~1].decode(wide, 'replace').encode('utf-8'))
+            for view in (views if self.pii != 'off' else ()):
+                for match in HOME_PATH.finditer(view):
+                    if URL_BEFORE.search(view, max(0, match.start() - 256), match.start()):
                         continue
                     user = match.group(1).decode('utf-8', 'replace').strip()
                     if user.casefold() not in self.allowed:
                         users.add(user)
                 if check_email:
-                    for match in EMAIL.finditer(window):
+                    for match in EMAIL.finditer(view):
                         if match.group(0).lower() not in EMAILS_OK and not EMAIL_DOMAINS_OK.search(match.group(2)):
                             emails.add(match.group(0).decode('ascii', 'replace'))
             tail = window[-OVERLAP:]
@@ -362,12 +386,18 @@ class Scanner:
         for email in sorted(emails):
             self.personal(location, 'email address "' + email + '"')
 
-    def scan_metadata(self, location, data, emails=True):
-        """Home folders and email addresses in ZIP comments and extra fields; home folders in names."""
+    def scan_metadata(self, location, data, emails=True, folders_only=False):
+        """Home folders and email addresses in ZIP comments and extra fields; home folders in names.
+
+        folders_only (member names): a home folder has children, so a file stored directly in a
+        folder named home or Users is not a user name; a folder below one is still refused.
+        """
         if self.pii == 'off' or not data.strip(b'\n'):
             return
         users = set()
         for match in HOME_PATH.finditer(data):
+            if folders_only and b'/' not in data[match.end():]:
+                continue
             if not URL_BEFORE.search(data, max(0, match.start() - 256), match.start()):
                 user = match.group(1).decode('utf-8', 'replace').strip()
                 if user.casefold() not in self.allowed and user.casefold() not in UPSTREAM_USERS:
@@ -391,7 +421,8 @@ class Scanner:
             for info in archive.infolist():
                 name = info.filename
                 location = prefix + name
-                self.scan_metadata(location + ' (ZIP member name)', ('/' + name).encode('utf-8', 'replace'), emails=False)
+                self.scan_metadata(location + ' (ZIP member name)', ('/' + name).encode('utf-8', 'replace'), emails=False,
+                                   folders_only=True)
                 self.scan_metadata(location + ' (ZIP member comment)', info.comment + b'\n' + info.extra)
                 if (not name or '\0' in name or '\\' in name or name.startswith('/') or
                         re.match(r'^[A-Za-z]:', name) or any(part == '..' for part in name.split('/'))):

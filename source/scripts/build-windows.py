@@ -11,9 +11,11 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -58,6 +60,22 @@ def prepare(toolchain):
     xml = ET.parse(ROOT / ".deps/Vulkan-Headers/registry/vk.xml")
     names = [c.findtext("proto/name") or c.get("name") for c in xml.findall("./commands/command")]
     make_import(toolchain, "vulkan-1.dll", "vulkan-1", sorted(set(names)))
+
+
+def zip_date():
+    """Fixed member time (launcher/publish.py's rule): SOURCE_DATE_EPOCH, else 1980-01-01."""
+    epoch = os.environ.get("SOURCE_DATE_EPOCH")
+    if epoch and epoch.isdigit():
+        return max(time.gmtime(int(epoch))[:6], (1980, 1, 1, 0, 0, 0))
+    return (1980, 1, 1, 0, 0, 0)
+
+
+def zip_add(archive, name, data, executable=False):
+    """One member without build-machine metadata: fixed time, mode 0644/0755, deflate level 6."""
+    info = zipfile.ZipInfo(str(name).replace(os.sep, "/"), zip_date())
+    info.create_system = 3
+    info.external_attr = (stat.S_IFREG | (0o755 if executable else 0o644)) << 16
+    archive.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
 
 
 def make_import(toolchain, dll, lib, names):
@@ -129,7 +147,7 @@ def write_coop_source(target):
     if records is not None:
         with zipfile.ZipFile(target, "x", zipfile.ZIP_DEFLATED) as archive:
             for name, content in records:
-                archive.writestr(name, content)
+                zip_add(archive, name, content)
         return
     patchset = active_patchset(ROOT)
     paths = set()
@@ -169,14 +187,14 @@ def write_coop_source(target):
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
         for path in sorted(paths):
             if path.is_file() and not path.is_symlink():
-                archive.write(path, path.relative_to(ROOT))
+                zip_add(archive, path.relative_to(ROOT).as_posix(), path.read_bytes())
         patches = sorted(patchset.glob("*.patch"))
         metadata = [patchset / "base.txt", patchset / "windows-support.json"]
         for path in sorted(patches + metadata):
             if path.is_symlink():
                 raise ValueError("Source patch recipe must contain regular files")
             if path.is_file():
-                archive.write(path, "engine-patches/" + path.name)
+                zip_add(archive, "engine-patches/" + path.name, path.read_bytes())
 
 
 def package(toolchain, output=None, *, runtime_dir=None, network_dir=None,
@@ -269,10 +287,12 @@ def package(toolchain, output=None, *, runtime_dir=None, network_dir=None,
         with tempfile.NamedTemporaryFile(prefix=target.name + ".", suffix=".tmp", dir=target.parent, delete=False) as f:
             temporary = Path(f.name)
         try:
+            # Same inputs, same bytes: fixed times, and modes by file type, not the checkout's umask.
             with zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
                 for path in sorted(stage.rglob("*")):
                     if path.is_file():
-                        archive.write(path, path.relative_to(Path(work)))
+                        zip_add(archive, path.relative_to(Path(work)).as_posix(), path.read_bytes(),
+                                executable=path.suffix.lower() in (".exe", ".dll"))
             # Exactly the bytes about to ship: no game data, keys, saves or personal paths.
             package_guard.enforce(temporary, label="Windows package")
             publish_archive(temporary, target)

@@ -53,6 +53,27 @@ class SnapshotArchiveTests(unittest.TestCase):
             for name,data in self.content.items():self.assertEqual(archive.read(name),data)
             self.assertEqual(archive.read("SOURCE-SHA256.json"),self.manifest.read_bytes())
 
+    def test_snapshot_archive_is_reproducible_without_build_machine_metadata(self):
+        import os, time
+        self.produce()
+        first = self.target.read_bytes()
+        self.target.unlink()
+        for name in self.content:
+            os.utime(self.root / name, (time.time() - 86400, time.time() - 86400))
+        (self.root / "scripts/restore-engine.py").chmod(0o700)
+        time.sleep(2)
+        self.produce()
+        self.assertEqual(self.target.read_bytes(), first)
+        with zipfile.ZipFile(self.target) as archive:
+            for info in archive.infolist():
+                self.assertEqual(info.date_time, (1980, 1, 1, 0, 0, 0), info.filename)
+                self.assertEqual(info.external_attr >> 16, 0o100644, info.filename)
+        self.target.unlink()
+        with mock.patch.dict("os.environ", {"SOURCE_DATE_EPOCH": "1767225600"}):
+            self.produce()
+        with zipfile.ZipFile(self.target) as archive:
+            self.assertEqual({i.date_time for i in archive.infolist()}, {(2026, 1, 1, 0, 0, 0)})
+
     def test_missing_or_modified_file_refuses_before_output_creation(self):
         path=self.root / "tests/prop_bridge_binding_test.c"
         for change in (lambda:path.write_bytes(b"changed"),path.unlink):
@@ -258,6 +279,16 @@ class EnginePatchsetTests(unittest.TestCase):
             self.assertEqual(archive.read("engine-patches/base.txt"), ("2" * 40 + "\n").encode())
             self.assertEqual(archive.read("engine-patches/0001-current.patch"), b"current patch\n")
         self.assertEqual((self.patches / "0001-legacy.patch").read_text(), "preserved legacy patch\n")
+
+    def test_legacy_source_archive_has_fixed_member_times(self):
+        archive_path = self.root / "legacy-times.zip"
+        with mock.patch.object(builder, "ROOT", self.root):
+            builder.write_coop_source(archive_path)
+        with zipfile.ZipFile(archive_path) as archive:
+            self.assertTrue(archive.infolist())
+            for info in archive.infolist():
+                self.assertEqual(info.date_time, (1980, 1, 1, 0, 0, 0), info.filename)
+                self.assertEqual(info.external_attr >> 16, 0o100644, info.filename)
 
     def test_legacy_source_archive_retains_flat_patch_names(self):
         archive_path = self.root / "legacy-source.zip"
