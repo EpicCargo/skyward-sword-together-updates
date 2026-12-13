@@ -1,0 +1,51 @@
+From 64467c617e598c315a30e0a4332b9a31262b2adf Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Sun, 13 Dec 2026 16:33:28 -0500
+Subject: [PATCH] Renderer: clear the two SST compiler warnings in exec.c
+
+Drop the source80_state_resets counter that was written but never read, and
+move the first-person cache's CmdRec header to the end of SstFpEntry so its
+flexible array member no longer sits mid-struct (GNU extension warning).
+Draw records carry no extra bytes, so the copied header is unchanged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/nvn/vulkan/exec.c | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/runtime/nvn/vulkan/exec.c b/runtime/nvn/vulkan/exec.c
+index 48608fd..eb3b84a 100644
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -104,7 +104,7 @@ static char stats_text[2048];
+ void vk_collect_dead(void);
+ static _Thread_local bool source78_in_backend,source78_batch_pinned,source78_batch_forced;
+ static _Thread_local uint64_t source78_batch_required;
+-static uint64_t source80_state_epoch,source80_state_resets;
++static uint64_t source80_state_epoch;
+ static _Thread_local bool source80_stale_probe;
+ struct {uint64_t attempts,fresh_open,draw_host_denied,bind_guard_denied,bind_payload_reads,palette_unchanged,hands_unchanged,no_pixels;} sst_source80_stale_stats;
+ struct {uint64_t entered,finished,forced_batches,last_required,last_submitted,last_completed,strict_waits,failures;} sst_source78_gpu_stats;
+@@ -2882,8 +2882,9 @@ static void sst_fp_save(uint16_t mesh, const CmdRec *r, bool indexed, const SstL
+ // ---- First-person fallback: re-issue cached Link source draws for remote puppets only.
+ #define SST_FP_MESHES 32
+ typedef struct {
+-    bool valid; uint16_t mesh; bool indexed; CmdRec rec; __typeof__(st) state;
++    bool valid; uint16_t mesh; bool indexed; __typeof__(st) state;
+     void *ubo[6][18]; uint64_t frame, seen; SstScene scene; uint64_t player; uint32_t instance;
++    CmdRec rec; // header only (draw records carry no extra bytes); last because of its flexible array
+ } SstFpEntry;
+ static SstFpEntry sst_fp_cache[SST_FP_MESHES];
+ static uint64_t sst_fp_link_frame = ~0ull;
+@@ -4515,7 +4516,7 @@ void backend_execute(uint64_t handle) {
+         uint64_t active=sst_origin_active_generation();
+         if(source80_state_epoch && source80_state_epoch!=active) {
+             // Old binding state must not be inherited after its allocation dies.
+-            vk_end_pass();st_defaults();ss_forget();source80_state_epoch=0;source80_state_resets++;
++            vk_end_pass();st_defaults();ss_forget();source80_state_epoch=0;
+         }
+         if(source78_batch_pinned && source80_state_epoch)source78_batch_forced=true; // conservative dependent batches
+     }
+-- 
+2.43.0
+

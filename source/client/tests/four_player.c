@@ -70,6 +70,8 @@ int main(int argc, char **argv) {
     if (argc != 3)
         return 2;
     int index = atoi(argv[2]);
+    if (index < 0 || index > 3) // indexes the four-player tables and bit masks below
+        return 2;
     SstConfig c = {.port = (uint16_t)atoi(argv[1]),
                    .host = "127.0.0.1",
                    .room = "coop",
@@ -116,7 +118,7 @@ int main(int argc, char **argv) {
         if (frame % 30 == 0) {
             sst_net_request_world();
             { SstChestReward expansion = {.index=764+index,.item=113}; sst_net_send_chest(&expansion); }
-            for (unsigned j = 4 * index; j < 4 * index + 4; j++) {
+            for (unsigned j = 4u * (unsigned)index; j < 4u * (unsigned)index + 4; j++) {
                 SstChestReward pouch = {.index = 780 + j, .item = pouch_items[j]}; sst_net_send_chest(&pouch);
             }
             SstChestReward r = {.index = 100 + index, .item = 169};

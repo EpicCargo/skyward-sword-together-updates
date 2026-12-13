@@ -300,7 +300,7 @@ static void test_playout(void) {
             owner_switches++; last_switch = t;
         } else advance(&owner, 30.0f * 16 / 1000);
         SstEnemyAnim out;
-        SstAnimNative on = {owner.state, owner.clip, owner.mode, owner.frame, owner.length};
+        SstAnimNative on = {owner.state, owner.clip, owner.mode, owner.frame, owner.length, 0};
         if (sst_anim_sender_observe(&sender, KEY, INSTANCE, PROFILE, &on, t, &out)) {
             out.from = 2;
             rng = rng * 1103515245u + 12345u;
@@ -320,7 +320,7 @@ static void test_playout(void) {
         }
         // Follower native: idles on its own unless told otherwise.
         advance(&local, 30.0f * 16 / 1000);
-        SstAnimNative ln = {local.state, local.clip, local.mode, local.frame, local.length};
+        SstAnimNative ln = {local.state, local.clip, local.mode, local.frame, local.length, 0};
         SstAnimCommand c = sst_anim_steer(&follower, KEY, INSTANCE, &ln, t);
         if (c.action == SST_ANIM_SET_CLIP) {
             clip_commands++;

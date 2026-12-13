@@ -90,7 +90,6 @@ static const char *const model_names[SST_RIG_MODELS] = {"pl_body", "al", "pl_hea
 static const int model_classes[SST_RIG_MODELS] = {SST_RIG_BODY, SST_RIG_BODY, SST_RIG_HEAD, SST_RIG_HEAD, SST_RIG_FACE, SST_RIG_HANDS, SST_RIG_HANDS};
 static const uint8_t class_joints[SST_RIG_CLASSES] = {35, 10, 5, 3};
 static uint8_t *brres;
-static size_t brres_bytes;
 static SstSkelModel *models; // SST_RIG_MODELS entries, heap (each ~100 KiB)
 static bool model_ok[SST_RIG_MODELS];
 static atomic_bool ready;
@@ -216,7 +215,7 @@ bool sst_rig_load_brres(const uint8_t *data, size_t n) {
             }
         }
     if (!any_body) { free(copy); free(m); return false; }
-    brres = copy; brres_bytes = n; models = m;
+    brres = copy; models = m; // models point into brres; both live until unload
     memcpy(model_ok, ok, sizeof ok);
     load_generation++;
     atomic_store(&ready, true);
@@ -244,7 +243,7 @@ bool sst_rig_load_objectpack(const uint8_t *data, size_t n) {
 bool sst_rig_ready(void) { return atomic_load(&ready); }
 void sst_rig_unload(void) {
     atomic_store(&ready, false);
-    free(brres); free(models); brres = NULL; models = NULL; brres_bytes = 0;
+    free(brres); free(models); brres = NULL; models = NULL;
     load_generation++;
     memset(model_ok, 0, sizeof model_ok);
 }
