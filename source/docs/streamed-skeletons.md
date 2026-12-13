@@ -129,7 +129,7 @@ sampled pose as before. Rigid pieces alone (hands, sword) are not a body.
 | Respawn (new instance) | SCENE, then POSE/SKEL | Appears at the respawn point with no slide; the pre-death skeleton the renderer publishes late is refused (fixed) | `avatar_events_test` death, quick reload |
 | Void-out (if the player instance is kept, no SCENE) | POSE jump | A jump over 400 units snaps; a shorter one slides over a few ticks | `avatar_events_test` void-out |
 | Loading zone mid-animation | nothing, then SCENE | Held up to 1 s, then gone; never drawn in the old room again | `avatar_events_test` loading zone |
-| Hands (or head/face/parts) no longer streamed | SKEL without that class | Kept for up to `SST_RIG_AUX_TICKS` (30 ticks, about 1 s), then that piece is not drawn instead of floating (fixed) | `avatar_events_test` stale hands |
+| Hands (or head/face/parts) no longer streamed | SKEL without that class | Kept for up to `SST_RIG_AUX_TICKS` (30 ticks, about 1 s), then that piece is not drawn instead of floating (fixed). Both ends of an interpolation step use the newer frame's pieces, and the newest frame keeps the streaming pieces until its own second segment lands (only when the frame before it got its own), so nothing flickers on expiry or after a long gap | `avatar_events_test` stale hands, `rig_test` aux_consistency |
 | Swim, climb, Loftwing, first person | POSE, SKEL while Link is drawn | Same as normal play; untested live | none (needs live) |
 
 Fixed in this audit (client only, no engine patch, no protocol change; `SOURCE-SHA256.json` not regenerated):

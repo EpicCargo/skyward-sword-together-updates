@@ -1,0 +1,123 @@
+From 2a8bb5e5644cd879cb2cb851b4bd321e29c50390 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Sun, 13 Dec 2026 15:58:29 -0500
+Subject: [PATCH] Prop bridge: a released object unloaded out of range rests
+ instead of breaking
+
+Since 0120 the BREAK window runs to 4 s after the last movement (up to 14 s after the release), so a
+released barrel or pot that left the actor tree because it was unloaded (rolled out of range) was
+announced as BREAK and disappeared for teammates. The bridge now records the object's native pose
+on every tick after the release; when it vanishes last seen more than 3000 units
+(SST_PROP_UNLOAD_REACH, the THROW reach) from Link it sends one resting PLACE at that pose through
+the ledger and state instead. A held object that vanishes, and a released one that vanishes nearer
+to Link (including a same-area cull there), still send BREAK. The threshold is pending live
+acceptance for barrels.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/hle/sst_prop_bridge.h | 50 ++++++++++++++++++++++++++++++++---
+ 1 file changed, 47 insertions(+), 3 deletions(-)
+
+diff --git a/runtime/hle/sst_prop_bridge.h b/runtime/hle/sst_prop_bridge.h
+index d0ff2a4..4199ab6 100644
+--- a/runtime/hle/sst_prop_bridge.h
++++ b/runtime/hle/sst_prop_bridge.h
+@@ -14,10 +14,17 @@
+ // A released object that vanishes within 4 s of its last movement broke (BREAK); movement counts
+ // for at most this long after the release.
+ #define SST_PROP_MOVING_MS 10000u
++// A released object last observed farther than this from Link when it leaves the actor tree was
++// unloaded (rolled out of range), not broken: it gets a resting PLACE at that pose instead of a
++// BREAK. Same bound as the THROW reach (sst_prop_adapter); breaks seen live (thrown pots, wall
++// impacts) happen well inside it. A cull nearer than this in the same area still reads as BREAK.
++// Pending live acceptance for barrels.
++#define SST_PROP_UNLOAD_REACH 3000.0f
+ typedef struct {
+     uint64_t actor, sent_at, settle_until, admit_after, throw_until, released_at;
+     uint64_t moved_at; // last own tick the released object still moved (rolling barrel): the BREAK window
+     SstProp last_sent; bool has_last; // last own sample: the pose a BREAK reports when a thrown object shatters
++    SstPropNativePose observed; bool has_observed; // last native pose seen after the release (any tick)
+     uint32_t instance, applied_sequence, applied_generation;
+     uint16_t applied_owner;
+     uint8_t applied_phase;
+@@ -179,7 +186,37 @@ static bool prop_walk_step(uint64_t node,SstPropWalkLinks *links,void *opaque) {
+ }
+ 
+ // Rebind a bounded native tree every input tick. A packet never supplies an address.
+-static bool prop_discover(uint64_t player, const SstScene *scene) {
++// Resting PLACE for a released object that left the tree without breaking (see SST_PROP_UNLOAD_REACH).
++static bool prop_send_unloaded(PropBinding *b, const SstLocal *l) {
++    SstProp p = b->last_sent; p.phase = SST_PROP_PLACE; p.sequence = ++props_bridge.sequence;
++    memset(p.velocity, 0, sizeof p.velocity);
++    if (b->has_observed) {
++        memcpy(p.pos, b->observed.pos, sizeof p.pos); memcpy(p.rot, b->observed.rot, sizeof p.rot);
++        memcpy(p.matrix, b->observed.matrix, sizeof p.matrix);
++    }
++    p.scene = l->scene; p.pose_tick = l->pose.tick; p.yaw = l->pose.rot[1];
++    memcpy(p.origin, l->pose.pos, sizeof p.origin);
++    if (!sst_prop_valid(&p) || !sst_prop_defeat_allows(&props_bridge.defeat, p.phase)) return false;
++    SstPropLocal *ledger = prop_ledger(), approved = *ledger;
++    if (!sst_prop_local_outgoing(ledger, &p)) return false;
++    if (!sst_props_update(&props_bridge.state, sst_net_my_id(), props_bridge.generation, &p, sst_now_ms())) {
++        *ledger = approved; return false;
++    }
++    props_bridge.place_at = sst_now_ms();
++    sst_net_send_prop(&p);
++    if (ENV("SST_TRACE")) LOG("[sst-prop] unloaded id=%u seq=%u: resting PLACE, not BREAK\n", b->key.placed_id, p.sequence);
++    return true;
++}
++static bool prop_unloaded(const PropBinding *b, const SstLocal *l) {
++    if (b->local_held) return false; // gone from Link's hands: it broke
++    const float *at = b->has_observed ? b->observed.pos : b->last_sent.pos;
++    float d = 0;
++    for (unsigned i = 0; i < 3; i++) { float v = at[i] - l->pose.pos[i]; d += v * v; }
++    return !(d <= SST_PROP_UNLOAD_REACH * SST_PROP_UNLOAD_REACH);
++}
++
++static bool prop_discover(const SstLocal *l) {
++    uint64_t player = l->player_address; const SstScene *scene = &l->scene;
+     sst_prop_discovery_stats.walks++;
+     sst_prop_discovery_stats.last_nodes=sst_prop_discovery_stats.last_bindings=0;
+     uint64_t node = player + 0x18;
+@@ -205,7 +242,9 @@ static bool prop_discover(uint64_t player, const SstScene *scene) {
+            (b->local_held || (b->local_placed && sst_now_ms() - b->moved_at < 4000))) {
+             // Our held or just-released object vanished (a throw into a wall can shatter it before any
+             // release sample): it broke. Tell
+-            // peers (BREAK, last own pose) so their copy is removed instead of left behind.
++            // peers (BREAK, last own pose) so their copy is removed instead of left behind. A released
++            // object last seen out of range was unloaded instead: it rests there for peers.
++            if (prop_unloaded(b, l)) { prop_send_unloaded(b, l); goto retire; }
+             SstProp brk = b->last_sent; brk.phase = SST_PROP_BREAK; brk.sequence = ++props_bridge.sequence;
+             memset(brk.velocity, 0, sizeof brk.velocity);
+             SstPropLocal *ledger = prop_ledger(), approved = *ledger;
+@@ -216,6 +255,7 @@ static bool prop_discover(uint64_t player, const SstScene *scene) {
+                 } else *ledger = approved;
+             }
+         }
++    retire:
+         if(!b->seen) {
+             // A static placement key can outlive a local native actor. End its
+             // accepted transform while retaining current senders' watermarks.
+@@ -415,7 +455,7 @@ static void prop_tick(SstLocal l, uint32_t load, bool allowed, bool pause) {
+     }
+     props_bridge.player = l.player_address;
+     props_bridge.enabled = true;
+-    if (!prop_discover(l.player_address, &l.scene)) {
++    if (!prop_discover(&l)) {
+         // Discovery has no packet authority. Preserve only an outstanding
+         // carry's cleanup for its exact, independently validated actor callback.
+         prop_suspend(); goto done;
+@@ -481,6 +521,10 @@ static void prop_send(PropBinding *b, bool held, uint64_t now) {
+         b->local_held = false; b->local_placed = true; b->throw_until = now + SST_PROP_ROLL_MS;
+         b->released_at = b->moved_at = now;
+     }
++    if (!held && b->local_placed) { // every tick: the pose an unloaded object rests at (prop_send_unloaded)
++        SstPropNativePose seen;
++        if (sst_prop_native_sample(b->actor, &seen)) { b->observed = seen; b->has_observed = true; }
++    }
+     // In flight after a release (throw/roll): stream THROW samples at the carry cadence while the native
+     // velocity (actor+0x1e8, units per 30 Hz frame) says it is still moving; PLACE resumes once it settles.
+     if (!held && b->local_placed && now - b->released_at < SST_PROP_MOVING_MS) {
+-- 
+2.43.0
+

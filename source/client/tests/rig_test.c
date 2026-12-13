@@ -47,6 +47,65 @@ static void send_body(uint16_t id, uint32_t presence, uint32_t tick, float phase
     if (decoded) CHECK(sst_rig_decode(seg, n, decoded, &segment));
     sst_rig_remote_receive(id, presence, seg, n, now);
 }
+// Sends the second segment (head/face/hands as in mask, parts) of a synthetic frame.
+static void send_aux(uint16_t id, uint32_t presence, uint32_t tick, float phase, uint8_t mask, uint64_t now) {
+    static SstRigFrame f;
+    uint8_t seg[SST_RIG_SEGMENT_MAX];
+    fill(&f, tick, phase);
+    f.classes = (uint8_t)(1u | mask);
+    size_t n = sst_rig_encode(&f, 1, seg, sizeof seg);
+    CHECK(n > 0);
+    sst_rig_remote_receive(id, presence, seg, n, now);
+}
+#define AUX_ALL 0xeu
+#define HANDS (1u << SST_RIG_HANDS)
+// Head/face/hands state is the same for both blend endpoints: a class the newer frame no longer has
+// (expired) is not drawn from the older one, and a frame whose second segment is still on its way
+// keeps the classes that were streaming instead of showing a body without head or hands.
+static void aux_consistency(void) {
+    static SstRigFrame a, c, out;
+    fill(&a, 100, .1f); fill(&c, 102, .3f);
+    c.classes = (uint8_t)(c.classes & ~HANDS); c.joint_count[SST_RIG_HANDS] = 0;
+    for (float t = .1f; t < 1; t += .2f) { sst_rig_blend(&a, &c, t, &out); CHECK(out.classes == c.classes); }
+    c.part_count = 0;
+    sst_rig_blend(&a, &c, .25f, &out); CHECK(out.part_count == 0);
+
+    // Hands stop streaming at tick 202; tick 230 is the last frame they are carried to, 232 drops them.
+    sst_rig_remote_reset();
+    for (uint32_t t = 200; t <= 234; t += 2) {
+        send_body(9, 1, t, .01f * (float)t, 4000 + t, NULL);
+        send_aux(9, 1, t, .01f * (float)t, t <= 200 ? AUX_ALL : (uint8_t)(AUX_ALL & ~HANDS), 4000 + t);
+    }
+    CHECK(sst_rig_remote_frame(9, 1, 230, 230, 0, 4240, &out) && (out.classes & HANDS));
+    CHECK(sst_rig_remote_frame(9, 1, 232, 232, 0, 4240, &out) && !(out.classes & HANDS));
+    for (float t = .1f; t < 1; t += .2f) { // every interpolation step between 230 and 232
+        CHECK(sst_rig_remote_frame(9, 1, 230, 232, t, 4240, &out) && out.classes == 0x7);
+    }
+    // Their segment 1 not here yet: an expired class stays dropped.
+    send_body(9, 1, 236, 2.36f, 4240, NULL);
+    CHECK(sst_rig_remote_frame(9, 1, 236, 236, 0, 4240, &out) && out.classes == 0x7);
+
+    // A gap of more than SST_RIG_AUX_TICKS: between the new tick's segment 0 and its segment 1 the
+    // body keeps the head/face/hands that were streaming, then takes the new ones.
+    sst_rig_remote_reset();
+    send_body(9, 1, 300, .1f, 5000, NULL); send_aux(9, 1, 300, .1f, AUX_ALL, 5000);
+    send_body(9, 1, 340, .5f, 5100, NULL);
+    CHECK(sst_rig_remote_frame(9, 1, 340, 340, 0, 5100, &out) && out.classes == 0xf && out.part_count == 3);
+    CHECK(sst_rig_remote_frame(9, 1, 300, 340, .5f, 5100, &out) && out.classes == 0xf);
+    send_aux(9, 1, 340, .5f, AUX_ALL & ~HANDS, 5101);
+    CHECK(sst_rig_remote_frame(9, 1, 340, 340, 0, 5101, &out) && out.classes == 0x7);
+    CHECK(sst_rig_remote_frame(9, 1, 300, 340, .25f, 5101, &out) && out.classes == 0x7);
+    // A newer segment 0 arrives before 340's late segment 1 would: 340 is no longer pending-newest.
+    sst_rig_remote_reset();
+    send_body(9, 1, 300, .1f, 5000, NULL); send_aux(9, 1, 300, .1f, AUX_ALL, 5000);
+    send_body(9, 1, 340, .5f, 5100, NULL); // its segment 1 was lost
+    send_body(9, 1, 342, .6f, 5110, NULL);
+    CHECK(sst_rig_remote_frame(9, 1, 340, 340, 0, 5110, &out) && out.classes == 0x1);
+    // Segment 1 stopped arriving altogether: the newest frame does not keep the old pieces either.
+    CHECK(sst_rig_remote_frame(9, 1, 342, 342, 0, 5110, &out) && out.classes == 0x1 && !out.part_count);
+    sst_rig_remote_reset();
+}
+
 static float body_diff(const SstRigFrame *a, const SstRigFrame *b) {
     float w = 0;
     for (unsigned i = 0; i < 35; i++) w = fmaxf(w, diff(a->joints[0][i], b->joints[0][i]));
@@ -204,6 +263,7 @@ int main(void) {
     CHECK(!sst_rig_ready() && !sst_rig_remote_prepare(5, 1, 1000, 1000, 0, 110, &pose) && !pose.ready);
     sst_rig_remote_forget(5);
     remote_regressions();
+    aux_consistency();
     // Loader rejects garbage.
     CHECK(!sst_rig_load_objectpack(seg[0], n0));
     CHECK(!sst_rig_load_brres(seg[0], n0));
