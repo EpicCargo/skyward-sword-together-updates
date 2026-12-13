@@ -1,0 +1,92 @@
+From a8b4347dfbd78a84cbba0814b23c13fc7fab3100 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Sun, 13 Dec 2026 03:36:07 -0500
+Subject: [PATCH] Prop bridge: a rolling barrel keeps its THROW stream and late
+ BREAK
+
+A released object streamed THROW for at most 2 s, then sent PLACE samples
+every 500 ms, so observers saw a long barrel roll stop and jump. Its BREAK
+was only announced within 4 s of the release, so a barrel that rolled for
+longer and then broke stayed on every peer. THROW now streams while the
+object moves, up to 3.5 s (inside the receivers' 4 s flight limit), and
+the BREAK window counts from the last movement. A flight sample outside
+the THROW envelope falls back to PLACE at once instead of sending nothing.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/hle/sst_prop_bridge.h | 24 ++++++++++++++++++------
+ 1 file changed, 18 insertions(+), 6 deletions(-)
+
+diff --git a/runtime/hle/sst_prop_bridge.h b/runtime/hle/sst_prop_bridge.h
+index 66dc72d..d0ff2a4 100644
+--- a/runtime/hle/sst_prop_bridge.h
++++ b/runtime/hle/sst_prop_bridge.h
+@@ -8,8 +8,15 @@
+ #ifndef SST_PROP_BRIDGE_DELETE  // sst_world.c: native fBase deleteRequest; standalone fixtures: no-op
+ #define SST_PROP_BRIDGE_DELETE(c, actor) ((void)(c), (void)(actor))
+ #endif
++// A released object streams THROW while it moves, for at most this long: receivers ignore a THROW
++// stream 4 s (SST_PROP_FLIGHT_MAX_MS) after it starts. A barrel still rolling then sends PLACE samples.
++#define SST_PROP_ROLL_MS 3500u
++// A released object that vanishes within 4 s of its last movement broke (BREAK); movement counts
++// for at most this long after the release.
++#define SST_PROP_MOVING_MS 10000u
+ typedef struct {
+     uint64_t actor, sent_at, settle_until, admit_after, throw_until, released_at;
++    uint64_t moved_at; // last own tick the released object still moved (rolling barrel): the BREAK window
+     SstProp last_sent; bool has_last; // last own sample: the pose a BREAK reports when a thrown object shatters
+     uint32_t instance, applied_sequence, applied_generation;
+     uint16_t applied_owner;
+@@ -195,7 +202,7 @@ static bool prop_discover(uint64_t player, const SstScene *scene) {
+             b->seen=true;break;
+         }
+         if(!b->seen && b->actor && b->has_last &&
+-           (b->local_held || (b->local_placed && sst_now_ms() - b->released_at < 4000))) {
++           (b->local_held || (b->local_placed && sst_now_ms() - b->moved_at < 4000))) {
+             // Our held or just-released object vanished (a throw into a wall can shatter it before any
+             // release sample): it broke. Tell
+             // peers (BREAK, last own pose) so their copy is removed instead of left behind.
+@@ -470,14 +477,18 @@ static void prop_callback_context(void) {
+ 
+ static void prop_send(PropBinding *b, bool held, uint64_t now) {
+     if (held) { b->remote_held = false; b->local_held = true; b->local_placed = false; b->settle_until = now + 1000; b->throw_until = 0; }
+-    else if (b->local_held) { b->local_held = false; b->local_placed = true; b->throw_until = now + 2000; b->released_at = now; }
++    else if (b->local_held) {
++        b->local_held = false; b->local_placed = true; b->throw_until = now + SST_PROP_ROLL_MS;
++        b->released_at = b->moved_at = now;
++    }
+     // In flight after a release (throw/roll): stream THROW samples at the carry cadence while the native
+     // velocity (actor+0x1e8, units per 30 Hz frame) says it is still moving; PLACE resumes once it settles.
+-    if (!held && b->local_placed && now < b->throw_until) {
++    if (!held && b->local_placed && now - b->released_at < SST_PROP_MOVING_MS) {
+         float v[3]; memcpy(v, (const void *)(uintptr_t)(b->actor + 0x1e8), sizeof v);
+         bool finite = isfinite(v[0]) && isfinite(v[1]) && isfinite(v[2]);
+         float speed = finite ? sqrtf(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]) : 0;
+-        if (speed > 0.5f && speed < 500.0f) {
++        if (speed > 0.5f && speed < 500.0f) b->moved_at = now;
++        if (now < b->throw_until && speed > 0.5f && speed < 500.0f) {
+             if (now - b->sent_at < 33u) return;
+             SstPropNativePose fly; SstLocal at = sst_game_read_local(&SST_LAYOUT_SSHD_100, sst_game_pose_tick());
+             if (!prop_local_matches(at) || !sst_prop_native_sample(b->actor, &fly)) return;
+@@ -487,7 +498,8 @@ static void prop_send(PropBinding *b, bool held, uint64_t now) {
+             memcpy(t.pos, fly.pos, sizeof t.pos); memcpy(t.rot, fly.rot, sizeof t.rot);
+             memcpy(t.matrix, fly.matrix, sizeof t.matrix);
+             for (unsigned i = 0; i < 3; i++) t.velocity[i] = v[i] * 30.0f;
+-            if (!sst_prop_event_valid(&t)) return;
++            // Beyond the THROW reach/speed envelope: PLACE samples (no reach limit) take over.
++            if (!sst_prop_event_valid(&t)) { b->throw_until = 0; return; }
+             if (!sst_prop_defeat_allows(&props_bridge.defeat, t.phase)) { b->throw_until = 0; return; }
+             SstPropLocal *ledger = prop_ledger(), approved = *ledger;
+             if (!sst_prop_local_outgoing(ledger, &t)) { b->throw_until = 0; return; }
+@@ -499,7 +511,7 @@ static void prop_send(PropBinding *b, bool held, uint64_t now) {
+             if (ENV("SST_TRACE")) LOG("[sst-prop] throw id=%u seq=%u speed=%.1f\n", b->key.placed_id, t.sequence, speed);
+             return;
+         }
+-        if (now + 1700 > b->throw_until && speed <= 0.5f) b->throw_until = 0; // settled after the impulse: PLACE takes over
++        if (now - b->released_at >= 300 && speed <= 0.5f) b->throw_until = 0; // settled after the impulse: PLACE takes over
+     }
+     if (!held && !b->local_placed) return;
+     if (now - b->sent_at < (held || now < b->settle_until ? 33u : 500u)) return;
+-- 
+2.43.0
+

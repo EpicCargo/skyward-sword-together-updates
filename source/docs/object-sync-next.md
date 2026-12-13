@@ -1,6 +1,6 @@
 # Object sync: throws, breaking, contention and room changes
 
-Last reviewed 2026-12-12. Current status: COOP-REMAINING item 4.
+Last reviewed 2026-12-13. Current status: COOP-REMAINING item 4.
 
 This note covers the CPU-side object lifecycle added on top of the existing
 CARRY/PLACE prop stream, and lists exactly what the engine bridge still has to
@@ -120,13 +120,14 @@ All of it sits behind the existing props-sharing setting and the online check.
   `[sst-prop] revoke ... kept in hand locally`). The ledger refuses the revoked loser's PLACE, DROP and BREAK,
   so its copy can't move or delete the winner's object on other clients.
 - BREAK is done (patches 0078/0079). The thrower sends BREAK when a released
-  object's actor disappears within 4 s, and the receiver deletes its copy once
+  object's actor disappears within 4 s (of its last movement since 0121), and the receiver deletes its copy once
   with the native delete request. The tombstone blocks later lifts. Verified
   live: a thrown pot that shatters removes the guest's copy.
 - Counters live in `sst_prop_lifecycle_stats`. The `[sst-props]` trace line is
   unchanged.
 - Fixtures: `tests/prop_bridge_lifecycle_test.c`, modes 1 to 11, and
-  `tests/prop_bridge_carry_events_test.c`, modes 1 to 14 (see the audit below).
+  `tests/prop_bridge_carry_events_test.c`, modes 1 to 14 (see the audit below), and
+  `tests/prop_bridge_bigobject_test.c`, modes 1 to 5 (big pots and barrels, below).
 
 ## Carry endings other than a put-down (audit 2026-12-12, engine 0109)
 
@@ -156,6 +157,71 @@ Known limits, left as they are:
   ordinary contest rule and the teammate is revoked.
 - When a held actor is gone after a pause, the bridge can't tell a break from an event that
   consumed the object and sends BREAK. After a binding wipe it sends DROP, because nothing was observed.
+
+## Big pots and barrels (audit 2026-12-13, engine 0121)
+
+Every prop_bridge fixture already runs each case for the small pot (0x1f0), the big pot (0x1f1)
+and the normal barrel (0x209): remote carry, PLACE, DROP, BREAK, host snapshots, REVOKE and its
+native put-down, pause, binding wipe, room change, reload, defeat and disconnect. The host
+arbiter and receiver rules are profile-blind (`client/tests/prop_contention_test.c` and
+`carry_events_test.c` run small/big/barrel). What was not covered, now in
+`tests/prop_bridge_bigobject_test.c`:
+
+| Mode | Case | Result |
+|---|---|---|
+| 1 | Quest barrels: params `(p >> 6) & 3 < 2` (hall chore barrels, ffffff30) or native type byte +0x1367 nonzero | Never bound, nothing sent, no BREAK when they vanish |
+| 2 | Carrier throws or rolls: THROW samples at the carry cadence with velocity x30, then one PLACE where it settles | Was untested; passes |
+| 3 | Thrown object shatters: one BREAK at the last flight sample | Was untested; passes |
+| 4 | Barrel still rolling after 2 s | **Fixed in 0121.** THROW stopped at 2 s and became 500 ms PLACE jumps, and a break more than 4 s after the release was never sent, so peers kept a stray barrel. THROW now runs while it moves, up to 3.5 s (receivers drop a THROW stream at 4 s), and the BREAK window counts from the last movement (for at most 10 s after the release) |
+| 5 | Flight sample outside the THROW envelope (over 3000 units from the thrower, or faster than 3000 units/s) | **Fixed in 0121.** Nothing was sent until the window ended; PLACE takes over on the next tick |
+
+Remote carry pose: big pots and barrels report the unsupported pose context (their lift is not
+clip 431). `sst_remote.c` `carrying()` accepts any carry context when the source and the drawn
+pose agree (`client/tests/remote_frame_test.c`). The object is drawn in hand only while the
+carrier's streamed skeleton draws the body. Without it, the replay fallback has no big-carry
+pose. It draws neutral idle (arms down) and the object stays parked on the floor. That is
+deliberate, so it never floats in front of lowered arms.
+
+Not provable on CPU: the THROW velocity field (+0x1e8) and the REVOKE put-down (main+0xa15318)
+were seen live on small pots only, and the big pot's and barrel's native break and roll speeds
+are unmeasured.
+
+## Big pot and barrel live checklist
+
+Two players, props sharing on, both with the same build. Watch the other screen for each step.
+`SST_TRACE=1` logs `[sst-prop] throw/break sent/revoke` lines on the carrier.
+
+1. **Find them.** Normal barrel: Academy hall, layer 2 (warp 3402, near 3392 -3090). Big pots:
+   Academy room 6 (warp 3516, near 3251 -4300, never reached by the harness), or any BigTubo you
+   can reach. The hall barrels on other layers are chore barrels and must NOT sync (step 9).
+2. **Lift.** Player A lifts a big pot. B sees A's arms go up and the pot in A's hands within
+   about 0.2 s, and the pot follows A while walking. If B sees arms down and the pot on the floor,
+   note it: A's skeleton stream was not drawing.
+3. **Put down.** A puts it down (ZR in button controls). B sees it at the same spot. B lifts it
+   next and A sees it in B's hands.
+4. **Throw.** A throws the big pot (hold the right stick down and click it in, R3). B sees it fly
+   and land or shatter at the same place. If it shatters, it is gone on both screens, and only A
+   gets any drops. Nobody can lift a shattered pot again until the room reloads.
+5. **Barrel, same again.** Steps 2 to 4 with the barrel. For a roll, use the opposite stick tilt
+   (up) with R3 or the game's motion controls; the roll input is not verified yet. A long roll
+   should look smooth on B for about 3.5 s; after that B may see small jumps until it stops.
+   If it breaks against a wall, B's copy disappears too.
+6. **Contested lift.** A and B press A on the same big pot at the same moment. Exactly one of you
+   holds it; the other puts it down at once. Each screen shows one pot. Try it twice with the
+   roles swapped.
+7. **Room change.** A carries the barrel through a loading zone. On B it goes back to its spot
+   at once. When A comes back, the barrel is where B sees it. Also try a warp and a save-statue
+   or sky transition while carrying.
+8. **Death and disconnect.** A carries a big pot and is defeated: B sees the pot back on the floor
+   straight away. A carries it and quits the game (or pulls the network): B sees it back on the
+   floor within about 1.5 s. A throws it and quits mid-flight: B sees it back at its starting spot.
+9. **Quest barrels.** Lift a hall chore barrel on layer 0/1 (the Academy chore). B sees A's arms
+   up but the barrel stays where it was on B's screen. That is expected: those barrels stay local.
+10. **Menus.** A carries the big pot and opens the pause menu for 3 s: B sees it parked on the
+    floor, and in A's hands again when A closes the menu.
+
+Report for any failure: step number, who carried, what each screen showed, and the log lines
+from both players.
 
 ## Native reads and writes still needed
 
@@ -217,7 +283,8 @@ is the original list; what is still open is named in each item and under "Live a
   Academy hall layer 2 barrel (warp 3402, place 3392 -3090) overhead in the
   host's hands (`barrel_carry_presented` in
   `validation/windows-skel59-live-20261209.json`). Still pending: barrel
-  put-down/throw on observers, and any big pot (none reachable by the harness).
+  put-down/throw on observers, and any big pot (none reachable by the harness). The owner's
+  playtest steps are in "Big pot and barrel live checklist" above.
 - Throw and break on small pots: seen live (0077 to 0079, see the throw notes
   below). Still open: throws of barrels and big pots, and that drops from a
   break appear only for the breaker.
