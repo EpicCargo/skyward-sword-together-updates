@@ -10,3 +10,4 @@ source/.deps/
 .dev.vars
 sst-netdiag.log
 sst-netdiag.log.1
+source/scripts/tmp*/
