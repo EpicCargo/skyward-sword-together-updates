@@ -1,6 +1,6 @@
 # SST source snapshot
 
-New to the mod? Start with [playing together](docs/playing.md): install, joining, what is shared, save backups and reporting bugs.
+New to the mod? Start with [playing together](docs/playing.md): install, joining, what is shared, save backups and reporting bugs. Planning a full run? See the [co-op playthrough guide](docs/co-op-playthrough.md): the main quest in order, what is shared, the risks and what is still unverified.
 
 Last reviewed 2026-12-11.
 

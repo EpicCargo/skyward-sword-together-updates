@@ -1,0 +1,239 @@
+# Co-op playthrough guide
+
+Last reviewed 2026-12-13 against protocol 47 and [story-sync-policy.tsv](story-sync-policy.tsv).
+This walks the main quest in order and says, per segment, what the team shares, what each player
+does alone, and where to be careful. For install, joining and the general rules see
+[playing.md](playing.md); for the technical detail see [world-sync.md](world-sync.md).
+
+**Read this first: nobody has played the mod start to finish yet.** All live testing used two
+clients on one PC. Each segment ends with a **Checked** line:
+
+- *live* = seen in a live two-client run on one PC. So far these runs set the step with a test
+  command; nobody played the trial or dungeon itself;
+- *code* = follows from the code and CPU tests, not seen in a live run;
+- *open* = nobody knows yet. Treat it as a possible blocker and keep a save backup.
+
+<!-- Sources: COOP-REMAINING.md header and priorities 1 and 7 (one PC only; campaign untested live);
+docs/world-sync.md intro ("not verified support for a complete four-player playthrough"). -->
+
+## Rules that hold for the whole game
+
+- **Story progress is shared.** When one player finishes a story step, the others get it within
+  seconds, once they are out of menus, dialogue, cutscenes, boss fights and Silent Realms. You do
+  not see the teammate's cutscene. Doors and puzzles that only check progress when an area loads
+  may need **ESC -> Multiplayer -> Resync and reload area**.
+- **Key items are shared.** Swords (you keep your strongest tier), Sailcloth, Harp, the three
+  tablets, songs, dungeon tools, traversal gear, small keys, dungeon maps, boss keys and
+  chest heart pieces reach everyone. Dungeon keys, maps and boss keys arrive when you enter that
+  dungeon.
+- **Bosses and minibosses are yours.** Each player fights their own. Nothing is shared while you
+  are in a boss room. Boss heart containers are not shared: you only get one from your own win.
+- **Silent Realm trials are played alone, but count for the team.** Nothing is shared inside a
+  trial. When one player finishes it, everyone gets the reward item and the completion.
+- **Rupees, treasures, bottle contents, ammo and carried quest items are yours.** Chest rupees and
+  materials stay with the opener.
+- **Puzzles are only partly shared.** Permanent switches are; movable blocks and other resettable
+  puzzle state are not. Expect to solve some rooms yourself.
+- **Play the same campaign.** Start from saves at the same point, stay together for big story
+  steps, and let whoever starts a multi-part quest step finish it.
+
+<!-- Sources: docs/world-sync.md "Shared state" (story, equipment, scene switches, chests, dungeons,
+Silent Realm completion), boss paragraph ("Each player completes their own bosses"), "Current
+limits" (set-only sharing; resettable puzzle state not replicated; boss heart containers);
+client/src/sst_world.c sst_world_flag_allowed (item flags 9-16, 177-179, songs 186-193);
+client/src/sst_chest.c (collector-only items, sst_chest_trial_item); engine patch 0001 grant_trial
+(receiver gets item and completion); docs/hosting.md ("saves from the same campaign"). -->
+
+## 1. Skyloft: Knight Academy, Wing Ceremony, Goddess Sword
+
+- Shared: the opening steps (meeting Zelda, the Loftwing rescue, Sparring Hall, landing with the
+  Sailcloth), the Practice Sword chest, Sailcloth, Adventure Pouch and Goddess Sword.
+- Yours: the cutscenes and tutorials, the ceremony flight itself if you are the one flying it.
+- Risk: a teammate who is still in the opening when another player rescues the Loftwing gets
+  those steps set mid-sequence. Safe way: everyone finishes the opening alone and joins after
+  the Goddess Sword.
+- Checked: *code*. A fresh save joining a far-ahead team here is *open* (world-sync live check 1).
+
+<!-- Sources: TSV 3, 23, 25, 27, 28, 29, 30, 38, 40, 204; docs/world-sync.md "Checked sword
+progression" (Practice Sword receipt 2/item 10), "Late joiner story application" check 1. -->
+
+## 2. Faron Woods and Skyview Temple
+
+- Shared: the Sealed Grounds and Faron intro steps, the gate to Faron Woods, every Kikwi found,
+  the Slingshot, Skyview small keys, map, boss key and the Beetle, the Faron light pillar.
+- Yours: the Skyview boss and its heart container.
+- Risk: the steps after the boss (Skyview Spring, Machi's follow-up) are shared, the boss win is
+  not. A player who never fought the boss may find the dungeon in its later state and miss the
+  heart container; progress itself continues. Safe way: enter the boss room together and each
+  finish your own fight before anyone leaves the dungeon.
+- Checked: *code*. The skipped-boss case is *open* (world-sync "Skipped boss recipe").
+
+<!-- Sources: TSV 46, 50-57, 87, 130, 137, 494, 52/69; docs/world-sync.md "Main quest walk" risk 5,
+"Dungeons" row, "Dungeon tools" row; test_story_policy.py PATH_GATES and ENCOUNTER. -->
+
+## 3. Eldin Volcano and Earth Temple
+
+- Shared: the five key pieces (each dig counts once for everyone), the Digging Mitts, Bomb Bag,
+  Earth Temple map and boss key, the Eldin light pillar.
+- Yours: the Earth Temple boss and heart container; the first key-piece and door cutscenes.
+- Note: "all key pieces collected" only lands for you once your own counter shows five. A spot a
+  teammate dug still looks whole until you reload the area.
+- Risk: same skipped-boss rule as Skyview.
+- Checked: *code*.
+
+<!-- Sources: docs/world-sync.md "Earth Temple key pieces" row, "Current limits" (key pieces), gate
+120 in "Late joiner story application"; TSV 47, 120, 183. -->
+
+## 4. Lanayru Desert, Mining Facility and Temple of Time
+
+- Shared: the Mining Facility rising, its small keys, map, boss key, the Hook
+  Beetle and Gust Bellows, and the Harp.
+- Yours: the boss and heart container, and resettable puzzle state in your own game.
+- Note: the Lanayru light pillar is not on the shared list. Everyone owns the Amber Tablet, so
+  each player may have to place it themselves. That is a repeated step, not a blocker.
+- Checked: *code*; the Lanayru pillar is *open*.
+
+<!-- Sources: TSV 8, 92, 107, 129, 190, 731-733; docs/world-sync.md "Main quest walk" risk 6;
+sst_world_flag_allowed (Harp 16, tablets 177-179). -->
+
+## 5. Sealed Grounds, first Imprisoned, windmills and the Thunderhead
+
+- Shared: the Ballad of the Goddess, Groose's arrival, Scrapper's repair, the propeller pickup,
+  the windmill repair, the Light Tower and the Thunderhead opening.
+- Yours: the Imprisoned fight.
+- Risk (Gate of Time): the mod does not know which flag raises the gate, so it may not be shared.
+  See segment 7. No safe way is known. Untested precaution: all players are in the Sealed
+  Temple together for the harp scene, with save backups.
+- Risk (propeller): if the player who had Scrapper pick up the propeller quits before the
+  windmill is fixed, teammates have the "picked up" step without having done it. Whoever picks it
+  up should fly it home and finish with Jakamar in the same sitting.
+- Checked: *code*. Gate of Time and the propeller hand-over are *open*.
+
+<!-- Sources: TSV 49, 140, 141, 194, 321-325, 661, 662; docs/world-sync.md "Gate of Time: what is
+known", "Carried quest items: per case" (324) and live check 2. -->
+
+## 6. Songs, Silent Realms and the three flames
+
+Isle of Songs, then Faron trial -> Lake Floria -> Ancient Cistern, Lanayru trial -> Sand Sea ->
+Sandship, Eldin trial -> Volcano Summit -> Fire Sanctuary.
+
+- Shared: each song once one player learns it, each finished trial with its reward (Water
+  Dragon's Scale, Clawshots, Fireshield Earrings), the Lake Floria steps, the sea chart, Skipper's
+  quests and the Sandship appearing, dungeon keys, maps, boss keys, the Whip, Bow and Mogma Mitts,
+  the water basin and frog steps, and each sword upgrade.
+- Yours: the trial run (tears, Guardians and timer are local, and nothing reaches you until you
+  leave it), every boss and heart container, the song and flame cutscenes.
+- Note: only one player has to finish each trial. Whether a teammate can still enter a trial
+  that was completed for them is not known; if you want to play it, go in before a teammate
+  finishes.
+- Risk (Sacred Water): the water is bottle content and personal. The player who is asked should
+  also scoop and deliver it.
+- Risk (water basin): Scrapper carries it for the player who collected it. That player should
+  finish the escort and water the frog without quitting in between.
+- If your sword looks like the old tier, reload the area.
+- Checked: *code*. A trial reward reaching a teammate was seen *live* for the Hylia trial only
+  (test command).
+  The full song-teaching routes, the basin escort and the Sacred Water hand-over are *open*.
+
+<!-- Sources: docs/world-sync.md "Silent Realm completion" row and trial paragraph, "Permanent song
+ownership (protocol 41)" ("Full teaching routes remain unverified"), "Carried quest items: per
+case" (64, 677) and live checks 3-4, "Checked sword progression"; docs/protocol.md "Silent Realm
+completion receipts"; TSV 16-21, 64-66, 71-73, 187, 265-280, 583, 677; engine patch 0001
+grant_trial; validation/windows-live-20261212.json story_gate_22. -->
+
+## 7. Gate of Time, second Imprisoned and the True Master Sword
+
+- Shared: the True Master Sword (sword tier and its story step) and the steps around Zelda in
+  the past.
+- Yours: the Imprisoned fight. Every player must walk through the gate themselves.
+- Risk: this is the least certain point of the whole quest. If the gate's open state is stored
+  in a flag the mod does not share, a teammate who received the later steps without opening the
+  gate could be stuck. No safe way is known and there is no workaround. Untested precaution:
+  back up saves first, be in the Sealed Temple together, and have each player try to open and
+  enter the gate in their own game before anyone continues. If a player cannot, stop and report
+  it.
+- Checked: *open*.
+
+<!-- Sources: docs/world-sync.md "Main quest walk" risk 1 and "Gate of Time: what is known"; TSV
+349, 350; COOP-REMAINING.md priority 7 ("the Gate of Time flag is still unknown"). -->
+
+## 8. Song of the Hero
+
+- Shared: all three dragon parts and the finished song, the Tadtone quest start and its
+  completion, the Life Tree steps.
+- Yours: the Thunderhead boss and any Imprisoned fight, the Tadtone count, the Life Tree seedling and fruit, your items in
+  the Bokoblin Base. The soup delivery to the rainbow island is not shared either; whether a
+  teammate who received the finished song still has to do it is not known.
+- Risk (Tadtones): the count is personal, the result is shared. If two players each collect some
+  groups, it is possible that neither can reach the full count. **One player collects all of
+  them**; the others wait.
+- Risk (Life Tree): the seedling and fruit are personal items and the dig spot may be used up for
+  everyone. **The player who digs the seedling also plants it, picks the fruit and takes it to
+  the Thunder Dragon**, without quitting in between. Others should not dig.
+- Risk (Bokoblin Base): while your items are taken away, a teammate's story steps are held and
+  arrive when you have your gear back. This hold has not been seen live; to be careful, teammates
+  wait with other big steps until you are out.
+- Thunder Dragon's Lightning Round: its heart piece is per player. The Hylian Shield is covered by
+  the shared first-shield reward; that route has not been seen live.
+- Checked: *code*. Tadtones split between players, the Life Tree hand-over and the Bokoblin Base
+  hold are *open*.
+
+<!-- Sources: docs/world-sync.md "Main quest walk" risks 2 and 4, "Tadtones recipe", "Carried quest
+items: per case" (750/794) and live check 5; TSV 16, 18, 19, 21, 80, 81, 170, 368 (local), 369,
+462, 511 (local), 512, 750, 794; "Protocol 34" shield receipts (items 116-125); docs/beedle-purchases.md (Hylian Shield 125,
+receipt 5378). -->
+
+## 9. Hylia's trial, Sky Keep and the Triforce
+
+- Shared: the Hylia trial completion with the Stone of Trials, Sky Keep appearing, Sky Keep's
+  small keys, map and room progress, the three Triforce pieces and the finished Triforce.
+- Yours: the trial run, the minibosses, and moving the rooms in your own game.
+- Note: after one player finishes the trial, everyone receives the Stone of Trials, and Sky Keep
+  opens for each player once they hold it. That is by design.
+- Checked: the Stone reaching a teammate, and Sky Keep not opening for a team without it:
+  *live* (test command). The check on the receiving player's side is *code*. Six of seven
+  room-entry steps reached a teammate *live*; one (the Fire Sanctuary room) did not arrive in
+  that run. The Triforce pieces and the room-moving puzzle with two players are *open*.
+
+<!-- Sources: docs/world-sync.md gate 22 in "Late joiner story application", "Later-game story
+policy audit" (17/728-730, 694-701, 420 need live checks; live result 694-701 with 696 missing);
+validation/windows-live-20261211.json story_skykeep; validation/windows-live-20261212.json
+story_gate_22; client/src/sst_chest.c sst_chest_key_table (table 20). -->
+
+## 10. The ending
+
+- Shared: the Goddess Statue falling and the step with Groose after Zelda is taken.
+- Yours: everything from the gate onwards. The final fights are boss areas, so nothing is shared
+  there and each player finishes them and sees the credits alone.
+- Risk: the Gate of Time question from segment 7 applies again; each player must be able to walk
+  through it.
+- Checked: *open*. Nothing in this segment has been seen in a live run.
+
+<!-- Sources: TSV 484, 798; client/src/sst_world.c sst_world_boss_stage (B* stages, F403, F406);
+docs/world-sync.md "Later-game story policy audit" (349/798/484 need live checks). -->
+
+## Side content that stays per player
+
+- Heart pieces without a shared reward: Pumm's harp job at the Lumpy Pumpkin and the Thunder
+  Dragon's Lightning Round. Play these yourself. Chest heart pieces, the five lying in the world,
+  Beedle's and Batreaux's are shared.
+- Pumm and Kina's job chain: each player works through it in order.
+- Gratitude Crystal rewards: the crystals reach everyone, but each quest's own choices (Cawlin's
+  letter, Parrow's bottle) are yours. A reward that needs a free pouch slot waits until you have
+  one.
+- Beedle's insect cage: if the player holding the cage leaves for good, teammates may be unable
+  to finish that quest. The holder should hand it to Beedle. An optional guard exists for this:
+  start every player's game with `SST_QUEST_HOLD=476`. It is off by default and only `476` is
+  recommended; the other values can make main-quest steps worse.
+
+<!-- Sources: docs/world-sync.md "Later-game story policy audit" local table, "The held flags",
+"NPC Gratitude Crystal packs" row, "Carried quest items: per case" and the SST_QUEST_HOLD
+paragraph; TSV 292-296, 368, 476, 477, 511, 688. -->
+
+## If something is stuck
+
+1. **ESC -> Multiplayer -> Resync and reload area.**
+2. **Sync and catch up** next to a teammate who is in an ordinary area.
+3. If a step is done for you but the world does not match, restore the save backup made before
+   the session (launcher: "Restore a save backup") and report it; see
+   [playing.md](playing.md#reporting-a-bug).
