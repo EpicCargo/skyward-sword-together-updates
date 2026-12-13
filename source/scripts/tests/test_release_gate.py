@@ -61,6 +61,13 @@ class ReleaseGate(unittest.TestCase):
         cheats = "\n".join(added_lines("runtime/ui/cheats.mm"))
         self.assertIn("if (!g_is_las || !game_in_play()) return;", cheats)
 
+    def test_randomizer_seed_is_links_awakening_only(self):
+        # rando_seed (or LARECOMP_RANDO_SEED) applies a seed's pchtxt data patches into the main module.
+        rando = "\n".join(added_lines("runtime/rando.c"))
+        self.assertRegex(rando, r"if \(!g_is_las\) \{\s*if \(g_nmodules\) LOG\(\"\[rando\] rando_seed .*ignored")
+        self.assertIn("`rando_seed`", DOC)
+        self.assertNotIn("ungated", DOC, "docs/debug-switches.md still lists rando_seed as ungated")
+
 
 if __name__ == "__main__":
     unittest.main()
