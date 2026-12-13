@@ -227,7 +227,8 @@ tiers (items 9-14), Sailcloth 15, Harp 16, tablets 177-179, songs 186-193, tools
 gear by receipt, Triforces. The 120 and 22 gates hold. Open risks, most serious first:
 
 1. **Gate of Time (c). Still open; see "Gate of Time: what is known" below.** No reviewed ID
-   covers raising or opening the gate, and 136 is excluded. 349, 350, 798 and 484 are shared.
+   covers raising or opening the gate, and 136 is excluded. A live trial on 2026-12-13 found no
+   gate flag; 342 changes the Sealed Temple layer and is the only lead. 349, 350, 798 and 484 are shared.
    Every player must walk through the gate to reach the ending.
 2. **Bokoblin Base (b). Gated in engine 0115, needs one live check.** A teammate's story flags
    are now held while the local inventory is temporary (`sst_world_apply_held`), the same test
@@ -342,7 +343,8 @@ Three ways the gate state can be stored, and what each means for a teammate:
 - **An unreviewed story flag.** It is never sent. If 141 (shared) makes Impa's harp scene
   unavailable while the raise flag is missing, the teammate is locked. This is the only locking
   case. 331-348 is only a guess from position (the gap between reviewed neighbours); about 800
-  IDs are unreviewed and the flag can be any of them.
+  IDs are unreviewed and the flag can be any of them. 332-339 are out: they are not boolean
+  flags (live trial below).
 - **A Sealed Temple (F402) scene switch.** Live rises are already shared. F402 is not a boss
   stage, but a switch that rises before the boss latch releases after the Imprisoned is dropped.
   A late joiner does not get old switches, but owns the harp and sword and can repeat the step
@@ -364,6 +366,42 @@ Live check, one client, debug data on, copies of saves:
 5. Confirm with two clients: start both with `SST_STORY_TRIAL=<id>` (and the raise ID too, if
    two were found: `SST_STORY_TRIAL=340,341`). The host plays the step. Pass: the joiner logs
    `applied kind=0 id=<id>` and can use the gate. Then add the row to the TSV as `shared`.
+
+#### Live trial 2026-12-13: no gate found, one lead (342)
+
+Two clients, default post-intro seed (before the Harp, no item 14), both with
+`SST_STORY_TRIAL=331-342,344-347`. The host set 141, 349, 350, 798 and 484, then each candidate in
+order without clearing the earlier ones, and reloaded F402 after each. Evidence quality: weak. One
+run, one seed, a seed the recipe calls too early, and the screenshots show nothing.
+
+| Finding | Evidence | Strength |
+| --- | --- | --- |
+| 332-339 are not boolean story flags. The host refused each (`storyflag refused: id=N has no boolean definition`) and the guest applied none. They are untested, not negative, but a plain shared flag cannot carry them. | host log, 8 lines | Good |
+| 331, 340, 341, 342, 344, 345, 346 and 347 are boolean, were set (`0 -> 1 (read back 1)`) and reached the guest (`applied kind=0 id=N`) through the trial list. | host and guest logs | Good |
+| The layer the game picks for F402 stayed 0 after the five prep flags and after 331, 340 and 341. It became 7 on the first reload after 342 (host frame 31334) and stayed 7 through 347. | host `[sst]` status lines, `layer=` field | Good that it changed; the cause is 342 alone or 342 with earlier flags |
+| What layer 7 shows, and whether the gate is in it. | none | Unknown |
+| The screenshots cannot answer the gate question. The harness warped to F402 **room 0** (destination 5915), which draws as an empty pale background. All 34 `host-gate-*` shots are the same there: differences are confined to the hearts and Link, and the rest is pixel-identical before and after the layer change. | `host-gate-baseline-840.png`, `host-gate-341-840.png`, `host-gate-342-840.png`, `host-gate-347-840.png` and a pixel diff of all 34 | Good (that they show nothing) |
+
+What this means:
+
+- No ID is shown to raise or open the gate, so the policy is unchanged. 342 is a lead only. A flag
+  that switches the Sealed Temple layer could also skip a scene for a teammate, which is a reason
+  not to share it on a guess.
+- "The story layer alone" is weaker on this seed: 349 and 350 did not move F402 off layer 0. An
+  after-Harp save may pick differently.
+- Not run: 348, anything outside 331-348, and every candidate on its own.
+
+Next run, in this order: use a copy of an after-Harp save (`--seed`); warp to the named Sealed
+Temple entry, F402 room 2 entry 0 (destination 5945), not room 0; set 342 alone first and look at
+the gate; then 340 and 341 alone. Only if one ID alone shows the gate raised or open, and the
+joiner can use it, add it to the TSV.
+
+<!-- Sources: live-queue-results/20261213T163518/14-story_trial (host-stderr.log lines 700-5937
+storyflag lines, 1257 and 4851 first layer=0 and layer=7 status lines; guest-stderr.log applied
+lines; host-shots/host-gate-*.png; summary.json item 14 evidence); run-windows-pair.py
+story_trial (GATE_WARP 5915, cumulative candidates, STORY_TRIAL_NOT_AUTOMATED);
+client/src/sst_destinations.c F402 rows; engine-patches/0106 (refusal when location() finds no
+definition). -->
 
 `SST_STORY_TRIAL` is the prepared change. It is test-only (needs `LARECOMP_DEBUG_DATA`), off by
 default, takes at most 16 IDs, and refuses reward-reserved and encounter IDs. Every client needs

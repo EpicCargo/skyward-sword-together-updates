@@ -288,8 +288,11 @@ By default teammates stay visible during your cutscenes and NPC dialogue. To hid
 - It only changes your screen. Teammates still see you, and nothing else about the session changes.
 - Teammates disappear at once when your cutscene or dialogue starts and come back on the first frame
   after it ends. There is no fade.
-- It also hides them during NPC dialogue. The game does not yet tell us which events are cutscenes
-  and which are dialogue, so there is no cutscene-only choice yet.
+- It also hides them during NPC dialogue. A recorded session on 2026-12-13 did not find a way to
+  tell cutscenes from dialogue, so there is no cutscene-only choice yet.
+- The game also reported an event for about 3 seconds after arriving in an area by warp, and for
+  the camera sweep on first arriving outside. Teammates are likely hidden for that long after a
+  load. Read from recorded values, not yet watched on screen.
 - The map, inventory and Silent Realm trials do not hide teammates.
 - If the game stops reporting the event, for example during a loading screen or a disconnect,
   teammates come back within half a second. A teammate can never stay hidden after the event.
@@ -303,7 +306,8 @@ sst_hide_peers_in_events setting); engine-patches/0112 (engine/runtime/hle/sst_w
 event && !trial each tick (fail-open read) and false on offline/loading ticks; SST_TRACE "[sst-event]" words; carried pot of an undrawn carrier parks at its rest pose in
 engine/runtime/hle/sst_prop_bridge.h prop_display_pose caller for a
 future cutscene/dialogue split; engine/runtime/ui/multiplayer_tab.mm checkbox);
-client/tests/remote_frame_test.c event_hide, client/tests/unit.c test_settings. -->
+client/tests/remote_frame_test.c event_hide, client/tests/unit.c test_settings;
+docs/streamed-skeletons.md "Event words" (live-queue-results/20261213T163518/15-event_trace). -->
 
 ## Enemy animation sync (experimental)
 
