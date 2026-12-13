@@ -41,6 +41,9 @@ $(B)/phase_admission_test: tests/phase_admission_test.c src/sst_animation.c src/
 $(B)/remote_frame_test: tests/remote_frame_test.c src/sst_remote.c src/sst_pose_buffer.c $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/remote_frame_test.c src/sst_remote.c src/sst_pose_buffer.c -lpthread -lm
 
+$(B)/avatar_events_test: tests/avatar_events_test.c src/sst_remote.c src/sst_pose_buffer.c src/sst_rig.c src/sst_skeleton.c src/sst_resource_model.c src/sst_resource_pose.c $(HDR) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/avatar_events_test.c src/sst_remote.c src/sst_pose_buffer.c src/sst_rig.c src/sst_skeleton.c src/sst_resource_model.c src/sst_resource_pose.c -lpthread -lm
+
 $(B)/remote_test: tests/remote_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/remote_test.c $(LIB) $(LDLIBS)
 
@@ -308,6 +311,7 @@ test: run/resource_pose_test
 test: run/resource_model_test
 test: run/resource_world_test
 test: run/rig_test
+test: run/avatar_events_test
 $(eval $(call check,rig_bench_test,./$(B)/rig_bench_test 50,$(B)/rig_bench_test))
 $(eval $(call check,rig_bench_libm_test,./$(B)/rig_bench_libm_test 20,$(B)/rig_bench_libm_test))
 $(eval $(call check,frame_bench_test,./$(B)/frame_bench_test 1,$(B)/frame_bench_test))
@@ -691,7 +695,7 @@ COV_TESTS := backup_safety_test chest_test chest_rewards_test pickup_state_test 
 	motion_test animation_test avatar_test geometry_only_test phase_admission_test unit census_test \
 	scene_history_test scene_incarnation_test scene_reload_test flag_spill_test enemy_anim_test \
 	anim_net_test anim_host_test resource_pose_test resource_model_test resource_world_test rig_test \
-	remote_test remote_frame_test diagnostics_test session_lifecycle_test carry_context_test \
+	avatar_events_test remote_test remote_frame_test diagnostics_test session_lifecycle_test carry_context_test \
 	carry_cohort_test carry_transport_test carry_playout_test render_local_test sword_state_test \
 	drawn_context_test hand_offset_test pose_cadence_test motion_queue_test motion_reconcile_test \
 	protocol_compat_test net_regress_test enemy_motion_merge_test net_queue_alloc_test presence_frame_test \

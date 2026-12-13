@@ -45,7 +45,7 @@ jobs:
             build/prop_host_test build/session_lifecycle_test \
             build/carry_transport_test build/presence_frame_test \
             build/scene_incarnation_test build/scene_transport_test \
-            build/rejoin_test build/remote_frame_test build/motion_queue_test \
+            build/rejoin_test build/remote_frame_test build/avatar_events_test build/motion_queue_test \
             build/enemy_motion_merge_test build/pickup_net_test \
             build/carry_cohort_test build/resource_pose_test build/resource_model_test build/resource_world_test build/rig_test build/motion_reconcile_test build/enemy_anim_test \
             build/prop_lifecycle_test build/prop_contention_test build/carry_events_test build/prop_event_host_test build/prop_event_net_test \
@@ -65,7 +65,7 @@ jobs:
         run: |
           for check in prop_state_test prop_roster_test prop_net_test prop_host_test \
             session_lifecycle_test carry_transport_test presence_frame_test \
-            scene_incarnation_test scene_transport_test rejoin_test remote_frame_test \
+            scene_incarnation_test scene_transport_test rejoin_test remote_frame_test avatar_events_test \
             motion_queue_test enemy_motion_merge_test pickup_net_test; do
             "client/build/$check"
           done

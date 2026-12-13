@@ -16,6 +16,14 @@ extern "C" {
 #define SST_RIG_MAX_PARTS 16u
 #define SST_RIG_MODELS 7u
 #define SST_RIG_FRESH_MS 600u
+// A skeleton also counts as stale when the displayed pose tick is this far past its tick (same 30 Hz
+// sender counter): an old frame delivered late (the pre-death/pre-load frame published at the next
+// Link draw) must not be shown on a body that has moved on. 18 ticks = SST_RIG_FRESH_MS at 30 Hz.
+#define SST_RIG_FRESH_TICKS 18
+// Head/face/hands joints and model-only parts are carried forward from older segment-1 data until a
+// newer one replaces them, but never from data older than this many ticks (about 1 s): a class the
+// sender stopped streaming is dropped instead of being drawn frozen on a moving body.
+#define SST_RIG_AUX_TICKS 30
 #define SST_RIG_PALETTE 400u
 enum { SST_RIG_BODY, SST_RIG_HEAD, SST_RIG_FACE, SST_RIG_HANDS, SST_RIG_CLASSES };
 
@@ -80,6 +88,8 @@ typedef struct {
 // Needs no models (prepare adds them); false when nothing fresh is held for this presence.
 bool sst_rig_remote_frame(uint16_t id, uint32_t presence, uint32_t tick_a, uint32_t tick_c, float t,
                           uint64_t now_ms, SstRigFrame *out);
+// Diagnostics/tests: tick of the newest stored frame of this presence, ignoring every freshness rule.
+bool sst_rig_remote_newest(uint16_t id, uint32_t presence, uint32_t *tick);
 // Interpolates the received frames bracketing the displayed pose ticks.
 bool sst_rig_remote_prepare(uint16_t id, uint32_t presence, uint32_t tick_a, uint32_t tick_c, float t,
                             uint64_t now_ms, SstRigPose *out);

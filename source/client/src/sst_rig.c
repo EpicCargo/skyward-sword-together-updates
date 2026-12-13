@@ -589,6 +589,7 @@ typedef struct {
     unsigned head, count;
     SstRigFrame frames[RING];
     uint64_t received[RING];
+    uint32_t aux_tick[RING][SST_RIG_CLASSES + 1]; // tick of the segment 1 each non-body class (last: parts) came from
 } Remote;
 static Remote remotes[SST_MAX_PLAYERS];
 static pthread_mutex_t remote_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -627,8 +628,17 @@ void sst_rig_remote_receive(uint16_t id, uint32_t presence, const uint8_t *body,
             SstRigFrame *prev = r->count ? &r->frames[r->head] : NULL;
             unsigned next = (r->head + 1) % RING;
             SstRigFrame *slot = &r->frames[next];
-            // Keep the previous head/face/hands/parts until this tick's second segment arrives.
-            if (prev) { *slot = *prev; } else memset(slot, 0, sizeof *slot);
+            // Keep the previous head/face/hands/parts until this tick's second segment arrives,
+            // unless they came from a segment 1 too old to match this body (SST_RIG_AUX_TICKS).
+            if (prev) {
+                *slot = *prev;
+                memcpy(r->aux_tick[next], r->aux_tick[r->head], sizeof r->aux_tick[next]);
+                for (unsigned c = 0; c <= SST_RIG_CLASSES; c++) {
+                    if (c == SST_RIG_BODY || (int32_t)(f.tick - r->aux_tick[next][c]) <= SST_RIG_AUX_TICKS) continue;
+                    if (c == SST_RIG_CLASSES) slot->part_count = 0;
+                    else { slot->classes &= (uint8_t)~(1u << c); slot->joint_count[c] = 0; }
+                }
+            } else memset(slot, 0, sizeof *slot);
             slot->tick = f.tick;
             memcpy(slot->joints[SST_RIG_BODY], f.joints[SST_RIG_BODY], sizeof slot->joints[SST_RIG_BODY]);
             slot->joint_count[SST_RIG_BODY] = f.joint_count[SST_RIG_BODY];
@@ -640,14 +650,17 @@ void sst_rig_remote_receive(uint16_t id, uint32_t presence, const uint8_t *body,
         }
     } else if (r && r->count) {
         for (unsigned k = 0; k < r->count; k++) {
-            SstRigFrame *slot = &r->frames[(r->head + RING - k) % RING];
+            unsigned index = (r->head + RING - k) % RING;
+            SstRigFrame *slot = &r->frames[index];
             if (slot->tick != f.tick) continue;
             for (unsigned c = 0; c < SST_RIG_CLASSES; c++)
                 if (f.classes & (1u << c)) {
                     memcpy(slot->joints[c], f.joints[c], sizeof slot->joints[c]);
                     slot->joint_count[c] = f.joint_count[c];
                     slot->classes |= (uint8_t)(1u << c);
+                    r->aux_tick[index][c] = f.tick;
                 }
+            r->aux_tick[index][SST_RIG_CLASSES] = f.tick;
             slot->part_count = f.part_count;
             memcpy(slot->part_mesh, f.part_mesh, sizeof f.part_mesh);
             memcpy(slot->part, f.part, sizeof f.part);
@@ -680,6 +693,9 @@ bool sst_rig_remote_frame(uint16_t id, uint32_t presence, uint32_t tick_a, uint3
         if (t > 1) t = 1;
         int32_t span = (int32_t)(tick_c - tick_a);
         double target = span > 0 ? (double)t * span : 0;
+        // Displayed tick far past the newest skeleton: that skeleton belongs to an earlier moment
+        // (published late across a death, load or undrawn stretch). Not ready, like a stale receipt.
+        if (target - (double)(int32_t)(r->frames[r->head].tick - tick_a) > SST_RIG_FRESH_TICKS) goto done;
         int a = -1, c = -1;
         double oa = 0, oc = 0;
         for (unsigned k = 0; k < r->count; k++) {
@@ -693,6 +709,20 @@ bool sst_rig_remote_frame(uint16_t id, uint32_t presence, uint32_t tick_a, uint3
         else sst_rig_blend(&r->frames[a], &r->frames[c], (float)((target - oa) / (oc - oa)), out);
         ok = (out->classes & (1u << SST_RIG_BODY)) != 0;
     }
+done:
+    pthread_mutex_unlock(&remote_mu);
+    return ok;
+}
+
+bool sst_rig_remote_newest(uint16_t id, uint32_t presence, uint32_t *tick) {
+    bool ok = false;
+    pthread_mutex_lock(&remote_mu);
+    for (unsigned i = 0; i < SST_MAX_PLAYERS; i++)
+        if (remotes[i].used && remotes[i].id == id && remotes[i].presence == presence && remotes[i].count &&
+            (remotes[i].frames[remotes[i].head].classes & (1u << SST_RIG_BODY))) {
+            if (tick) *tick = remotes[i].frames[remotes[i].head].tick;
+            ok = true;
+        }
     pthread_mutex_unlock(&remote_mu);
     return ok;
 }

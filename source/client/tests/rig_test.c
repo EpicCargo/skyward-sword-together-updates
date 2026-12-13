@@ -88,7 +88,12 @@ static void remote_regressions(void) {
     send_body(7, 3, 1000, .8f, 1035, NULL);
     send_body(7, 3, 5, .9f, 1040, &f5);
     CHECK(sst_rig_remote_frame(7, 3, 4, 4, 0, 1050, &out) && body_diff(&out, &f5) == 0);
-    CHECK(sst_rig_remote_frame(7, 3, 103, 103, 0, 1050, &out) && body_diff(&out, &f5) == 0);
+    CHECK(sst_rig_remote_frame(7, 3, 5 + SST_RIG_FRESH_TICKS, 5 + SST_RIG_FRESH_TICKS, 0, 1050, &out) &&
+          body_diff(&out, &f5) == 0);
+    // A displayed tick far past the newest skeleton is stale even with a fresh receipt (a frame published
+    // late across a death or load); neither the restarted nor the pre-restart history is shown.
+    CHECK(!sst_rig_remote_frame(7, 3, 103, 103, 0, 1050, &out));
+    CHECK(!sst_rig_remote_frame(7, 3, 6 + SST_RIG_FRESH_TICKS, 6 + SST_RIG_FRESH_TICKS, 0, 1050, &out));
 
     // Wraparound brackets interpolate across zero.
     static SstRigFrame w0, w1;
