@@ -1,6 +1,6 @@
 # Streamed skeletons (SKEL 0x12)
 
-Last reviewed 2026-12-11 (protocol 47).
+Last reviewed 2026-12-13 (protocol 47).
 
 Remote Links used to be drawn by replaying skinning palettes that the *viewer's* own
 client had captured from its own Link (`sst_animation.c`). That design could only show
@@ -104,3 +104,66 @@ units. The body class accepts residuals up to `SST_RIG_SOLVE_MAX_ERROR` (16). Ha
 sizes, so they keep the strict 2.0 limit that picks the right model. With the old 2.0 body limit, the
 swinger stopped streaming during attacks and peers saw it standing idle. `SST_TRACE=1` logs
 `[sst-rig] solve-fail model= class= count= error=` (rate limited) when a solve is still rejected.
+
+## Events: what a teammate sees (audit 2026-12-13)
+
+The sender emits POSE (30 Hz) and SKEL (about 15 Hz) only while `sst_game_read_local` can read Link
+(`sst_frame`), and SCENE on every area change and on a new player instance (death reload, Continue,
+same-area respawn). A viewer drops a peer's body **and name tag** 1 s after its last pose
+(`sst_remote_sample`), and a SCENE gives the peer a new presence generation, which discards its pose
+history and streamed skeletons. A streamed skeleton is used only while it is fresh: received within
+`SST_RIG_FRESH_MS` (600 ms) **and** no more than `SST_RIG_FRESH_TICKS` (18 ticks) behind the displayed pose
+tick. Otherwise the renderer falls back to the older replay of the viewer's own cached draws, which shows
+only the meshes it has a matching clip for.
+
+| Event (teammate) | Sender emits | Viewer sees | CPU test |
+| --- | --- | --- | --- |
+| Cutscene, Link drawn | POSE with flag 0x40, SKEL | Streamed body throughout; hidden only with the opt-in local hide | `avatar_events_test` cutscene |
+| Cutscene or camera that leaves Link undrawn | POSE only | Last skeleton for at most 600 ms, then replay fallback; never frozen | `avatar_events_test` skeleton stops |
+| Death animation (health 0) | POSE, SKEL | Streamed death animation, red empty health bar | `avatar_events_test` death |
+| Game Over, Continue, load | nothing | Held up to 1 s, then body and tag gone | `avatar_events_test` death |
+| Respawn (new instance) | SCENE, then POSE/SKEL | Appears at the respawn point with no slide; the pre-death skeleton the renderer publishes late is refused (fixed) | `avatar_events_test` death, quick reload |
+| Void-out (if the player instance is kept, no SCENE) | POSE jump | A jump over 400 units snaps; a shorter one slides over a few ticks | `avatar_events_test` void-out |
+| Loading zone mid-animation | nothing, then SCENE | Held up to 1 s, then gone; never drawn in the old room again | `avatar_events_test` loading zone |
+| Hands (or head/face/parts) no longer streamed | SKEL without that class | Kept for up to `SST_RIG_AUX_TICKS` (30 ticks, about 1 s), then that piece is not drawn instead of floating (fixed) | `avatar_events_test` stale hands |
+| Swim, climb, Loftwing, first person | POSE, SKEL while Link is drawn | Same as normal play; untested live | none (needs live) |
+
+Fixed in this audit (client only, no engine patch, no protocol change; `SOURCE-SHA256.json` not regenerated):
+
+- The renderer publishes a frame's skeleton at the *next* Link draw, so the last frame before a death or
+  load reached peers after the SCENE. The fresh receipt kept it "fresh", and the respawned body showed the
+  pre-death pose until the next skeleton. `sst_frame` now records the pose tick of each SCENE and never
+  sends an older skeleton packet (`sst_rig_packet_since`), whatever the length of the gap. As a second
+  guard, `sst_rig_remote_frame` refuses a skeleton more than 18 ticks behind the displayed pose.
+- Each body frame inherited the previous head/face/hands/parts until its own segment 1 arrived, with no
+  age limit. A class the sender stopped streaming stayed on the moving body indefinitely. Inherited pieces
+  now expire after 30 ticks.
+
+Known and unchanged: a name tag follows the sampled pose, not the body draw. If the skeleton is stale and
+the replay fallback has no clip for the peer's animation, the tag can show over an invisible body. When
+poses stop too this lasts at most 1 s; when poses keep coming without skeletons (an undrawn Link) it lasts
+as long as that state does. Tags are hidden during the viewer's own cutscene, dialogue, menu and death (`sst_overlay_suppressed`).
+
+### Live checklist
+
+Two clients, same room, streamed skeletons on. For each step, watch the teammate from the other client
+and write down what you see. Note any frozen pose that lasts more than 1 s, any slide, missing or floating
+hands or sword, or a name tag without a body.
+
+1. Teammate triggers a cutscene with you nearby (for example talking to a story NPC). Is the body drawn,
+   animated, and where the cutscene puts it? Try once with `SST_HIDE_PEERS_IN_EVENTS=1` on the viewer.
+2. Teammate dies (`kill` dev request, or enemies). Does the death animation play? Is the body gone within
+   about 1 s of Game Over? After Continue, does it appear at the respawn point with no slide and in its
+   current pose?
+3. Teammate voids out (falls off a ledge in Skyloft or Faron). Does it snap back to the entrance? With
+   `SST_TRACE=1`, does the sender log a SCENE (new player instance) or not?
+4. Teammate walks through a loading zone while running or swinging. Is the body held for at most 1 s at
+   the door and then gone?
+5. Teammate swims, climbs a vine or ladder, and hangs from a ledge: are arms and legs streamed (not idle)?
+6. Teammate jumps off Skyloft and rides the Loftwing while you stay on Skyloft or follow: is the rider
+   drawn, and does it vanish cleanly when it changes area?
+7. Teammate enters the first-person view: is the body still drawn and streamed (`[sst-avatar]`
+   trace shows `rig` counts rising)?
+8. Teammate draws and sheathes the sword and changes hand shapes: no hand or sword left floating after
+   about 1 s, and no head or hands missing (a head/face/hands class whose solve keeps failing is now
+   dropped after about 1 s instead of drawn frozen; `SST_TRACE=1` logs `[sst-rig] solve-fail`).

@@ -191,11 +191,8 @@ static size_t skel_corrupt(const uint8_t *seg, size_t n, unsigned segment, uint8
 }
 // Newest stored frame tick of (id, presence), ignoring freshness (now = 0 is never stale).
 static bool skel_head(uint16_t id, uint32_t presence, uint32_t near, uint32_t *head) {
-    SstRigFrame out;
-    uint32_t far = near + (1u << 20);
-    if (!sst_rig_remote_frame(id, presence, far, far, 0, 0, &out)) return false;
-    *head = out.tick;
-    return true;
+    (void)near;
+    return sst_rig_remote_newest(id, presence, head);
 }
 
 // ---------------------------------------------------------------- pure-logic fuzz
@@ -566,6 +563,8 @@ typedef struct {
     uint32_t scene_token;      // PING token sent right after the latest SCENE
     uint64_t skel_hold_until;  // skeletons resume a little after poses at a boundary
     bool skel_force_valid;     // the previous send stored no body: the next one is a clean pair
+    bool skel_restarted;       // skel_restart_tick was sent (restarted counter far behind the pose tick)
+    uint32_t skel_restart_tick, skel_late_tick; // and the latest stale-tick fault sent after it
     uint8_t rx[1 << 18];
     size_t rn;
     int others_area[65536 / 64]; // tiny map: id -> area (ids stay small in this test)
@@ -600,6 +599,7 @@ static void peer_scene(Peer *p) {
     frame_out(p->fd, 0x06, t, 4);
     p->area_possible |= 1u << p->area;
     p->skel_hold_until = sst_now_ms() + 150 + srnd(500); // the new presence is displayed before its first skeleton
+    p->skel_restarted = false; // new presence: no stored skeleton yet
     p->epoch = next_epoch++;
     p->boundary_at = sst_now_ms();
 }
@@ -616,7 +616,12 @@ static void peer_skel(Peer *p) {
     p->skel_force_valid = kind >= 83 && !(kind >= 90 && kind < 92);
     uint32_t tick = p->tick;
     if (kind >= 86 && kind < 90) tick -= 1 + srnd(40);                 // stale / reordered tick
-    if (kind >= 90 && kind < 92) tick -= 400 + srnd(5000);             // restarted counter
+    if (kind >= 90 && kind < 92) {                                     // restarted counter
+        tick -= 400 + srnd(5000);
+        // Its frame is far behind the displayed pose tick (SST_RIG_FRESH_TICKS): while it stays the
+        // newest stored frame (later pairs can be dropped by host backpressure) it is not shown.
+        p->skel_restarted = true; p->skel_restart_tick = p->skel_late_tick = tick;
+    } else if (kind >= 86 && kind < 90 && p->skel_restarted) p->skel_late_tick = tick; // appended after the restart
     if (!skel_segments(tick, tag, seg, n)) { violation("skeleton codec refused a valid frame"); return; }
     if (kind < 70) { frame_out(p->fd, 0x12, seg[0], n[0]); frame_out(p->fd, 0x12, seg[1], n[1]); }
     else if (kind < 76) { frame_out(p->fd, 0x12, seg[1], n[1]); frame_out(p->fd, 0x12, seg[0], n[0]); } // segment 1 first
@@ -1041,9 +1046,8 @@ static void check_client(uint64_t frame) {
             for (int i = 0; i < n; i++) if (ps[i].id == id) listed = true;
             if (listed) continue;
             for (uint32_t pres = 0; pres <= max_presence + 2; pres++) {
-                SstRigFrame rf;
                 skel_absent_checked++;
-                if (!sst_rig_remote_frame((uint16_t)id, pres, 0, 0, 0, 0, &rf)) continue;
+                if (!sst_rig_remote_newest((uint16_t)id, pres, NULL)) continue;
                 int m = sst_net_players(again, SST_MAX_PLAYERS);
                 for (int i = 0; i < m; i++) if (again[i].id == id) listed = true;
                 EXPECT(listed, "skeleton kept for absent player %u (presence %u)", id, pres);
@@ -1066,7 +1070,11 @@ static void check_client(uint64_t frame) {
                     epoch == src->epoch) {
                     found = true;
                     SstRigFrame rf;
-                    if (!src->dead && !sst_rig_remote_frame(shown[i].id, shown[i].presence_generation, shown[i].tick_a,
+                    uint32_t newest;
+                    bool old_restart = src->skel_restarted &&
+                        sst_rig_remote_newest(shown[i].id, shown[i].presence_generation, &newest) &&
+                        (newest == src->skel_restart_tick || newest == src->skel_late_tick);
+                    if (!src->dead && !old_restart && !sst_rig_remote_frame(shown[i].id, shown[i].presence_generation, shown[i].tick_a,
                                                             shown[i].tick_c, shown[i].tick_t, sst_now_ms(), &rf)) {
                         violation("stable peer %d (id %u) displayed without its streamed skeleton", k, src->id);
                         src->boundary_at = now;
