@@ -257,7 +257,9 @@ static SstAnimCommand clip_command(SstAnimState *s, SstAnimTrack *a, const SstAn
     if (n->clip != t->clip) {
         bool repeat = a->has_applied_clip && a->applied_clip == t->clip &&
                       a->applied_clip_serial == t->clip_serial && now - a->applied_clip_ms < SST_ANIM_SWITCH_COOLDOWN_MS;
-        if (s->policy == SST_ANIM_POLICY_FRAMES || repeat) { c.action = SST_ANIM_KEEP; return c; }
+        if (s->policy == SST_ANIM_POLICY_FRAMES || s->policy == SST_ANIM_POLICY_LOOPS || repeat) {
+            c.action = SST_ANIM_KEEP; return c;
+        }
         a->has_applied_clip = true; a->applied_clip = t->clip; a->applied_clip_serial = t->clip_serial;
         a->applied_clip_ms = now; s->clip_switches++;
         c.action = SST_ANIM_SET_CLIP; c.frame = predicted; c.blend = SST_ANIM_BLEND_FRAMES;
@@ -266,23 +268,41 @@ static SstAnimCommand clip_command(SstAnimState *s, SstAnimTrack *a, const SstAn
     // Same clip. A new owner serial of the same clip is a restart: rephase without a blend.
     bool restart = !a->has_applied_clip || a->applied_clip != t->clip || a->applied_clip_serial != t->clip_serial;
     // Agreement is not a forced switch: leave the switch cooldown clock alone (0 = none pending).
-    if (restart) { a->has_applied_clip = true; a->applied_clip = t->clip; a->applied_clip_serial = t->clip_serial; a->applied_clip_ms = 0; }
+    if (restart) {
+        a->has_applied_clip = true; a->applied_clip = t->clip; a->applied_clip_serial = t->clip_serial; a->applied_clip_ms = 0;
+        a->correcting = false; a->has_frame_cmd = false;
+    }
+    // LOOPS policy: a one-shot (attack, damage) is left entirely to the local AI.
+    if (s->policy == SST_ANIM_POLICY_LOOPS && !looping(t->mode)) {
+        s->oneshot_skips++; a->correcting = false; c.action = SST_ANIM_KEEP; c.frame = n->frame; return c;
+    }
     // A finished owner one-shot is no phase reference: the follower's own run of the clip plays out.
-    if (finished(t)) { c.action = SST_ANIM_KEEP; c.frame = n->frame; return c; }
+    if (finished(t)) { a->correcting = false; c.action = SST_ANIM_KEEP; c.frame = n->frame; return c; }
     float length = t->length > 0 ? t->length : n->length;
     float err = sst_anim_frame_error(predicted, n->frame, length, looping(t->mode));
     float mag = fabsf(err);
-    if (mag <= SST_ANIM_FRAME_DEADZONE) { c.action = SST_ANIM_KEEP; c.frame = n->frame; return c; }
+    // Hysteresis (level-based on this tick's error, so a write the bridge skipped changes nothing):
+    // start correcting above the dead zone, stop once inside the release band.
+    if (mag <= SST_ANIM_FRAME_RELEASE || (!a->correcting && mag <= SST_ANIM_FRAME_DEADZONE)) {
+        a->correcting = false; c.action = SST_ANIM_KEEP; c.frame = n->frame; return c;
+    }
+    float f;
     if (mag <= SST_ANIM_FRAME_SNAP) {
         c.action = SST_ANIM_NUDGE;
-        // Pull only the part outside the dead zone, like position reconciliation: no overshoot.
-        float step = err * SST_ANIM_FRAME_PULL * (mag - SST_ANIM_FRAME_DEADZONE) / mag;
-        float f = n->frame + step;
-        c.frame = looping(t->mode) ? wrap_or_clamp(f, length, t->mode) : f < 0 ? 0 : f > length ? length : f;
-        return c;
+        f = n->frame + err * SST_ANIM_FRAME_PULL; // a fraction of the error: no overshoot
+        f = looping(t->mode) ? wrap_or_clamp(f, length, t->mode) : f < 0 ? 0 : f > length ? length : f;
+    } else {
+        c.action = SST_ANIM_SET_FRAME; f = predicted;
     }
-    s->frame_snaps++;
-    c.action = SST_ANIM_SET_FRAME; c.frame = predicted;
+    // Never propose the same frame twice for one owner clip instance (a frozen owner frame would
+    // otherwise be rewritten every tick against a native that keeps playing).
+    float w = wrap_or_clamp(f, length, t->mode);
+    if (a->has_frame_cmd && fabsf(sst_anim_frame_error(w, a->frame_cmd, length, looping(t->mode))) < SST_ANIM_FRAME_EPSILON) {
+        a->correcting = true; c.action = SST_ANIM_KEEP; c.frame = n->frame; return c; // still outside the band
+    }
+    a->has_frame_cmd = true; a->frame_cmd = w; a->correcting = true;
+    if (c.action == SST_ANIM_SET_FRAME) s->frame_snaps++; else s->frame_nudges++;
+    c.frame = f;
     return c;
 }
 SstAnimCommand sst_anim_steer(SstAnimState *s, uint64_t key, uint32_t instance,
@@ -313,17 +333,6 @@ SstAnimCommand sst_anim_steer(SstAnimState *s, uint64_t key, uint32_t instance,
 }
 
 // ---- Engine bridge helpers -----------------------------------------------------------------
-// Bokoblin (E_BC 0x17E), SSHD 1.0.0, confirmed by the 0060 probe and the recompiled code:
-// initializeState_Standby calls AnmMdlWrapper::setAnm on actor+0x470; the state manager's
-// mpOwner (+0x20) is at actor+0x1918 and mpStateID (+0x60) at actor+0x1958.
-static const SstAnimLayout layouts[] = {
-    {0x17e, 0x470, 0x1958, 0x1918, "dAcEbc_c"},
-};
-const SstAnimLayout *sst_anim_layout(uint16_t profile) {
-    for (unsigned i = 0; i < sizeof layouts / sizeof layouts[0]; i++)
-        if (layouts[i].profile == profile) return &layouts[i];
-    return NULL;
-}
 static bool ident(const char *s, size_t n) {
     if (!n) return false;
     for (size_t i = 0; i < n; i++) {
@@ -331,6 +340,47 @@ static bool ident(const char *s, size_t n) {
         if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
     }
     return true;
+}
+// Rows live in sst_enemy_anim_layouts.inc (evidence required per row).
+static const SstAnimLayout layouts[] = {
+#define SST_ANIM_LAYOUT(p, w, sid, own, cls, ev) {p, w, sid, own, cls, ev},
+#include "sst_enemy_anim_layouts.inc"
+#undef SST_ANIM_LAYOUT
+};
+#define LAYOUTS (sizeof layouts / sizeof layouts[0])
+static bool offset_ok(uint32_t off) { return off && !(off & 7) && off < SST_ANIM_ACTOR_SPAN; }
+bool sst_anim_layout_valid(const SstAnimLayout *l) {
+    if (!l || !sst_world_enemy_profile(l->profile) || sst_world_boss_profile(l->profile) ||
+        !offset_ok(l->wrapper) || !offset_ok(l->state_id) || !offset_ok(l->state_owner) ||
+        l->state_owner < SST_ANIM_MGR_OWNER ||
+        l->state_id - l->state_owner != SST_ANIM_MGR_STATE - SST_ANIM_MGR_OWNER) return false;
+    // The bridge reads the wrapper through the anmChr_c mode word; that range must not overlap the
+    // state manager (mgr .. mpStateID + 8).
+    uint32_t w0 = l->wrapper, w1 = l->wrapper + SST_ANIM_WRAP_ANM + SST_ANIM_REC_MODE + 4; // as anim_read checks
+    uint32_t m0 = l->state_owner - SST_ANIM_MGR_OWNER, m1 = l->state_id + 8;
+    if (w0 < m1 && m0 < w1) return false;
+    if (!l->state_class || !l->evidence || !l->evidence[0]) return false;
+    size_t n = strnlen(l->state_class, 64);
+    return n >= 5 && n < 64 && ident(l->state_class, n) && !memcmp(l->state_class, "dAc", 3) &&
+           !memcmp(l->state_class + n - 2, "_c", 2);
+}
+unsigned sst_anim_layout_count(void) { return (unsigned)LAYOUTS; }
+const SstAnimLayout *sst_anim_layout_at(unsigned i) { return i < LAYOUTS ? &layouts[i] : NULL; }
+static bool duplicate(unsigned i) {
+    for (unsigned j = 0; j < i; j++) if (layouts[j].profile == layouts[i].profile) return true;
+    return false;
+}
+unsigned sst_anim_layout_problems(void) {
+    unsigned bad = 0;
+    for (unsigned i = 0; i < LAYOUTS; i++) bad += !sst_anim_layout_valid(&layouts[i]) || duplicate(i);
+    return bad;
+}
+const SstAnimLayout *sst_anim_layout(uint16_t profile) {
+    // The first row for a profile decides; an invalid row disables the profile instead of falling
+    // through to a later duplicate.
+    for (unsigned i = 0; i < LAYOUTS; i++)
+        if (layouts[i].profile == profile) return sst_anim_layout_valid(&layouts[i]) ? &layouts[i] : NULL;
+    return NULL;
 }
 bool sst_anim_state_name_ok(const char *name, const char *cls) {
     if (!name || !cls) return false;
@@ -349,6 +399,7 @@ uint32_t sst_anim_clip_ref(uint64_t chr0, uint64_t anm_file, uint64_t mdl_file) 
 bool sst_anim_policy_parse(const char *t, SstAnimPolicy *out) {
     SstAnimPolicy p;
     if (!t || !*t || !strcmp(t, "frames")) p = SST_ANIM_POLICY_FRAMES;
+    else if (!strcmp(t, "loops")) p = SST_ANIM_POLICY_LOOPS;
     else if (!strcmp(t, "clips")) p = SST_ANIM_POLICY_CLIPS;
     else if (!strcmp(t, "states")) p = SST_ANIM_POLICY_STATES;
     else return false;
@@ -361,6 +412,7 @@ bool sst_anim_frame_to_write(const SstAnimCommand *c, const SstAnimNative *n, fl
         !isfinite(c->frame) || !(n->length > 0)) return false;
     float f = wrap_or_clamp(c->frame, n->length, n->mode);
     if (!isfinite(f) || f < 0 || f > n->length) return false;
+    if (fabsf(sst_anim_frame_error(f, n->frame, n->length, looping(n->mode))) < SST_ANIM_FRAME_EPSILON) return false;
     *out = f;
     return true;
 }

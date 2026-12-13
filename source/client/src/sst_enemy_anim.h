@@ -20,12 +20,20 @@ extern "C" {
 #define SST_ANIM_OBSERVE_GAP_MS 250   // owner observations further apart do not measure a speed
 // Follower steering.
 #define SST_ANIM_TIMEOUT_MS 600       // stop steering without fresh data (native AI continues)
-#define SST_ANIM_EXTRAP_MS 400        // predict the owner frame for at most this long
+// Predict the owner frame for as long as steer() accepts a sample (timeout + latency compensation).
+// A shorter cap made one lost 250 ms refresh pull followers several frames behind the owner.
+#define SST_ANIM_EXTRAP_MS (SST_ANIM_TIMEOUT_MS + SST_ANIM_LATENCY_MAX_MS)
 #define SST_ANIM_FUTURE_MS 50         // network stamp slightly newer than the game clock
 #define SST_ANIM_HANDOFF_MS 400       // previous owner may finish in-flight tracks
-#define SST_ANIM_FRAME_DEADZONE 1.5f  // frames: native close enough, leave it alone
+// Frame steering uses hysteresis so a follower does not write on every tick (each native setFrame
+// also re-syncs the actor's sound source): an error above the dead zone starts a correction, which
+// continues until the error is back inside SST_ANIM_FRAME_RELEASE; then nothing is written until the
+// error leaves the dead zone again.
+#define SST_ANIM_FRAME_DEADZONE 1.5f  // frames: engage threshold; inside it an idle track is left alone
+#define SST_ANIM_FRAME_RELEASE 0.5f   // frames: a correction stops once the error is this small
 #define SST_ANIM_FRAME_SNAP 10.0f     // frames: beyond this, jump instead of nudging
-#define SST_ANIM_FRAME_PULL 0.25f     // per-tick fraction of the remaining frame error
+#define SST_ANIM_FRAME_PULL 0.6f      // per-write fraction of the frame error while correcting
+#define SST_ANIM_FRAME_EPSILON 0.01f  // frames: a write closer than this to native changes nothing
 #define SST_ANIM_SWITCH_COOLDOWN_MS 200 // re-force the same owner clip at most this often
 #define SST_ANIM_STATE_HOLD_MS 100    // owner state must persist this long before mirroring
 #define SST_ANIM_STATE_COOLDOWN_MS 500
@@ -90,12 +98,17 @@ typedef struct {
     uint32_t rate_clip;
     float applied_rate;
     uint64_t applied_rate_ms, rate_hold_until_ms;
+    // Frame-write hysteresis and repeat guard (per owner clip instance).
+    bool correcting, has_frame_cmd;
+    float frame_cmd;          // last NUDGE/SET_FRAME target (wrapped/clamped), never proposed twice
 } SstAnimTrack;
 // How far the follower may override its local AI (engine capability, see the design note).
 typedef enum {
     SST_ANIM_POLICY_FRAMES, // only re-phase the clip native AI already plays (no clip changes)
     SST_ANIM_POLICY_CLIPS,  // also force the owner's clip; ignores AI state (may fight local AI)
     SST_ANIM_POLICY_STATES, // mirror the owner's AI state first, then clips/frames once states agree
+    SST_ANIM_POLICY_LOOPS,  // like FRAMES, but only looping clips: one-shots (attack, damage) stay
+                            // entirely with the local AI, so no write crosses a frame it tests for
 } SstAnimPolicy;
 typedef struct {
     SstScene scene;
@@ -105,6 +118,7 @@ typedef struct {
     uint16_t owner, previous_owner;
     uint64_t owner_since_ms;
     unsigned accepted, rejected, clip_switches, frame_snaps, state_changes; // diagnostics
+    unsigned frame_nudges, oneshot_skips;                                    // diagnostics
     unsigned rate_writes, rate_overrides;                                    // diagnostics
     SstAnimTrack actors[SST_ENEMIES];
 } SstAnimState;
@@ -142,16 +156,29 @@ void sst_anim_configure(bool enabled);
 bool sst_anim_enabled(void);
 
 // ---- Engine bridge helpers (pure; the engine supplies guest reads) --------------------------
-// Per-profile native layout (offsets inside the actor, SSHD 1.0.0). Only profiles listed here are
-// ever read or written by the bridge; add a row once a profile's offsets are confirmed live.
+// Per-profile native layout (offsets inside the actor, SSHD 1.0.0). Only profiles listed in
+// sst_enemy_anim_layouts.inc that pass sst_anim_layout_valid() are ever read or written by the
+// bridge. Add a row only once a profile's offsets are confirmed live (probe 0060 plus its
+// initializeState_* code); never add a guessed row.
 typedef struct {
     uint16_t profile;
     uint32_t wrapper;      // d3d::AnmMdlWrapper (m3d::mdlAnmChr) holding the body animation
     uint32_t state_id;     // sStateMgr_c::mpStateID (manager +0x60)
     uint32_t state_owner;  // mFactory.mState.mpOwner (manager +0x20): must equal the actor
     const char *state_class; // state names must be "<state_class>::StateID_<name>"
+    const char *evidence;  // where the offsets were confirmed (required)
 } SstAnimLayout;
-const SstAnimLayout *sst_anim_layout(uint16_t profile); // NULL: profile not supported
+#define SST_ANIM_ACTOR_SPAN 0x10000u // offsets must lie inside this much of the actor
+#define SST_ANIM_MGR_OWNER 0x20      // sStateMgr_c: mpOwner and mpStateID offsets
+#define SST_ANIM_MGR_STATE 0x60
+// Structural checks of one row: regular (non-boss) enemy profile, 8-aligned non-zero offsets inside
+// SST_ANIM_ACTOR_SPAN, mpStateID - mpOwner == 0x40, the wrapper's read range (through the anmChr_c
+// mode word) clear of the state manager, "dAc..._c" class name and a non-empty evidence note.
+bool sst_anim_layout_valid(const SstAnimLayout *l);
+unsigned sst_anim_layout_count(void);                  // rows in the table (valid or not)
+const SstAnimLayout *sst_anim_layout_at(unsigned i);   // NULL past the end
+unsigned sst_anim_layout_problems(void);               // invalid rows + duplicate profiles (0 = good)
+const SstAnimLayout *sst_anim_layout(uint16_t profile); // NULL: profile not supported (or its row invalid)
 // Offsets inside the HD mdlAnmChr wrapper / anmChr_c record / nw4r AnmObjChrRes.
 #define SST_ANIM_WRAP_MDL_FILE 0x08 // ResFile mMdlFile
 #define SST_ANIM_WRAP_ANM_FILE 0x10 // ResFile mAnmFile
@@ -166,11 +193,12 @@ const SstAnimLayout *sst_anim_layout(uint16_t profile); // NULL: profile not sup
 bool sst_anim_state_name_ok(const char *name, const char *cls);
 // Clip reference: CHR0 offset inside mAnmFile, or bit31|offset inside mMdlFile; 0 = unprovable.
 uint32_t sst_anim_clip_ref(uint64_t chr0, uint64_t anm_file, uint64_t mdl_file);
-// "frames" (default/NULL/empty), "clips", "states"; false for anything else.
+// "frames" (default/NULL/empty), "loops", "clips", "states"; false for anything else.
 bool sst_anim_policy_parse(const char *text, SstAnimPolicy *out);
 // Final frame for the native setFrame of a NUDGE/SET_FRAME command. False when nothing should be
 // written: another action, a different clip/mode/length than native, or a non-finite result.
-// Loops wrap into [0,length), one-shots clamp to [0,length-1] like fanm_c::play.
+// Loops wrap into [0,length), one-shots clamp to [0,length-1] like fanm_c::play. Also false when the
+// result is within SST_ANIM_FRAME_EPSILON of the native frame (a no-op write still re-syncs sound).
 bool sst_anim_frame_to_write(const SstAnimCommand *c, const SstAnimNative *native, float *out);
 // Rate mirroring (engine: AnmMdlWrapper::setRate; opt-in setting or SST_ENEMY_RATE=1). The wire carries the
 // owner's native AnmObj rate (+0x2C, frames per game frame); followers copy it directly, so an owner
