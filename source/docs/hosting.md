@@ -254,9 +254,14 @@ SST_RELAY_STATE_DIR=D:\sst-relay-state node server/relay.js
   `state: dropped ...` log line, and the rest loads; the original file is first copied to
   `<name>.json.bad`. A corrupt, truncated, oversized or foreign file is moved to `<name>.json.bad`
   with a `state: ignored ...` log line, and the Team starts empty. An existing `.bad` is never
-  replaced (the next one is `.bad.2`, `.bad.3`, ...); if the copy cannot be made, the relay does not
-  save over that file. `.bad` files are left for the operator: restore one by renaming it back while
-  the relay is stopped.
+  replaced (the next one is `.bad.2`, `.bad.3`, ...; numbers only rise) and only the three newest
+  per file are kept; if the copy cannot be made, the relay does not save over that file. `.bad`
+  files are left for the operator: restore one by renaming it back while the relay is stopped.
+- **Names that are not valid UTF-8.** Room and Team names group byte-exact. A file saved by an older
+  relay under such a name's lossy (U+FFFD) text is adopted once by a Team with no file of its own;
+  its first save writes its own file and the old one is kept as `<name>.json.legacy`. A valid name
+  that holds U+FFFD records its raw bytes (`raw`) in its file, so an invalid name never adopts it;
+  files of such names written before this are unmarked until their next save.
 - **Same answers as without a restart.** Flags still OR-merge exactly as before, and a late
   joiner's world replay is identical to one from a relay that never restarted. Pickup receipts are
   written but not revived on load: the relay ends an area's receipts when the last teammate leaves

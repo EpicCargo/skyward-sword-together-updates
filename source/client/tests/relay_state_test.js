@@ -587,12 +587,74 @@ async function byteExactTeams() {
   fs.writeFileSync(path.join(legacyDir, legacyName), JSON.stringify(old));
   const g = await replayOfTeam(legacyDir, ff);
   assert.ok(g.t.includes('20 sys 00640003'), `legacy file adopted\n${g.t.join('\n')}\n${g.lines.join('\n')}`);
-  assert.ok(fs.existsSync(path.join(legacyDir, legacyName)), 'the legacy file is copied, not renamed');
-  console.log('ok  byte-exact team keys: invalid UTF-8 names never share progress; legacy files still load');
+  // Once the adopter has its own byte-exact file, the legacy file is retired (kept as .legacy).
+  assert.ok(fs.existsSync(path.join(legacyDir, stateFileName('room', ff))), 'the adopter writes its own file');
+  assert.ok(!fs.existsSync(path.join(legacyDir, legacyName)), 'the legacy file is retired');
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(legacyDir, legacyName + '.legacy'), 'utf8')).team, '\ufffd', 'kept as .legacy');
+  const feLegacy = await replayOfTeam(legacyDir, fe);
+  assert.deepStrictEqual(feLegacy.t.filter(l => l.startsWith('20 ')), [], 'a second raw team finds nothing to adopt');
+  // Same relay, back to back, long save interval: the adopter saves at once, so a second raw team
+  // joining right after still finds nothing.
+  const liveDir = freshDir();
+  const { file: liveFile } = await validFile(liveDir);
+  fs.renameSync(liveFile, path.join(liveDir, legacyName));
+  fs.writeFileSync(path.join(liveDir, legacyName), JSON.stringify(old));
+  const lr = await startRelay({ stateDir: liveDir, stateIntervalMs: 60000 });
+  const la = await client(lr.port, 'A', { team: ff });
+  await sync(la);
+  assert.ok(!fs.existsSync(path.join(liveDir, legacyName)), 'retired as soon as the adopter joins');
+  const lb = await client(lr.port, 'B', { team: fe });
+  send(lb, WORLD_REQUEST, cookie(5));
+  await sync(lb);
+  assert.deepStrictEqual(transcript(lb).filter(l => l.startsWith('20 ')), [], 'fe on the same relay adopts nothing');
+  await stopRelay(lr, [la, lb]);
+  console.log('ok  byte-exact team keys: invalid UTF-8 names never share progress; legacy files load once, then retire');
 }
-async function replayOfTeam(dir, team) {
+
+// A valid team whose name literally holds U+FFFD has the file name an invalid name had before
+// byte-exact keys. An invalid-byte team never reads it (rooms likewise), and it is never moved aside.
+async function legacyNeverForeign() {
+  const ff = Buffer.from([0xff]);
+  for (const [label, valid, invalid] of [['team', { team: '\ufffd' }, { team: ff }], ['room', { room: '\ufffd' }, { room: ff }]]) {
+    const dir = freshDir();
+    const r = await startRelay({ stateDir: dir });
+    const a = await client(r.port, 'A', valid);
+    send(a, FLAG, flag(0, 100, 1));
+    await sync(a);
+    await stopRelay(r, [a]);
+    const name = stateFileName(valid.room || 'room', valid.team || 'team');
+    const before = fs.readFileSync(path.join(dir, name), 'utf8');
+    const g = await replayOfTeam(dir, invalid.team || 'team', invalid.room);
+    assert.deepStrictEqual(g.t.filter(l => l.startsWith('20 ')), [], `${label}: the raw name never reads the valid file\n${g.lines.join('\n')}`);
+    assert.strictEqual(fs.readFileSync(path.join(dir, name), 'utf8'), before, `${label}: the valid file is untouched`);
+    assert.deepStrictEqual(fs.readdirSync(dir).filter(n => /\.(bad|legacy)/.test(n)), [], `${label}: no .bad or .legacy copies`);
+    const back = await replayOfTeam(dir, valid.team || 'team', valid.room);
+    assert.ok(back.t.includes('20 sys 00640001'), `${label}: the valid team keeps its progress`);
+  }
+  console.log('ok  a raw-byte team or room never adopts the file of a valid name holding U+FFFD');
+}
+
+// .bad copies are capped per file: the three newest are kept, numbers keep rising.
+async function badCopiesCapped() {
+  const dir = freshDir();
+  const { file } = await validFile(dir);
+  for (let n = 1; n <= 5; n++) {
+    fs.writeFileSync(file, `{"v":${n},`);
+    const r = await startRelay({ stateDir: dir });
+    const a = await client(r.port, 'A');
+    send(a, FLAG, flag(0, 120 + n, 1));
+    await sync(a);
+    await stopRelay(r, [a]);
+  }
+  const bad = fs.readdirSync(dir).filter(n => n.includes('.bad')).sort();
+  const base = path.basename(file);
+  assert.deepStrictEqual(bad, [`${base}.bad.3`, `${base}.bad.4`, `${base}.bad.5`], bad.join(' '));
+  assert.strictEqual(fs.readFileSync(file + '.bad.5', 'utf8'), '{"v":5,', 'the newest copy is kept');
+  console.log('ok  .bad copies are capped at the three newest per file');
+}
+async function replayOfTeam(dir, team, room = 'room') {
   const r = await startRelay({ stateDir: dir });
-  const c = await client(r.port, 'C', { team });
+  const c = await client(r.port, 'C', { team, room });
   send(c, SCENE, scene('F001r', 1, 1)); send(c, WORLD_REQUEST, cookie(5));
   await sync(c);
   const t = transcript(c);
@@ -658,6 +720,8 @@ function cli() {
   await catalogueDrift();
   await badFileKept();
   await byteExactTeams();
+  await legacyNeverForeign();
+  await badCopiesCapped();
   await pacedFlagForwards();
   fs.rmSync(scratch, { recursive: true, force: true });
   console.log('relay_state_test: ok');

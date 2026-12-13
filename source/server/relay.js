@@ -527,7 +527,7 @@ function ipKey(address) {
 // addresses) is one JSON file named by a hash, so no room name ever becomes a path. Writes are
 // whole-file and atomic (temp file, fsync, rename); loads are lazy and strictly validated.
 const STATE = { VERSION: 1, FILE_MAX: 8 * 1024 * 1024, DAYS: 30, MAX_FILES: 10000, MAX_BYTES: 256 * 1024 * 1024,
-  INTERVAL_MS: 5000, SWEEP_MS: 60 * 60 * 1000 };
+  INTERVAL_MS: 5000, SWEEP_MS: 60 * 60 * 1000, COPIES: 3 };
 const STATE_NAME = /^[0-9a-f]{64}\.json$/, STATE_TEMP = /^[0-9a-f]{64}\.json\.tmp-/;
 // Room and team keys are byte-exact like sst_host.c (strcmp on the raw bytes): a name that is valid
 // UTF-8 is keyed by its text; any other byte string by NAME_RAW plus its bytes as latin1. A lone
@@ -553,9 +553,15 @@ function legacyStateFileName(room, team) {
   if (nameKey(r) === r.toString('utf8') && nameKey(t) === t.toString('utf8')) return null;
   return stateFileName(r.toString('utf8'), t.toString('utf8'));
 }
+// A valid name holding U+FFFD has the file name some invalid name had before keys were byte-exact,
+// and the same recorded text. Its file also records the raw name bytes (hex), so an invalid-byte
+// name never adopts it as its legacy file. Other files stay as before (the raw field is optional).
+const rawNames = (room, team) => [nameBytes(room).toString('hex'), nameBytes(team).toString('hex')];
+const needsRaw = (room, team) => `${room}\0${team}`.includes('\ufffd');
 function encodeTeamState(room, team, flags, chests, pickups) {
   const byKey = (a, b) => a[0] - b[0];
-  return JSON.stringify({ v: STATE.VERSION, room, team, flags: [...flags].sort(byKey), chests: [...chests].sort(byKey),
+  return JSON.stringify({ v: STATE.VERSION, room, team, ...(needsRaw(room, team) ? { raw: rawNames(room, team) } : {}),
+    flags: [...flags].sort(byKey), chests: [...chests].sort(byKey),
     pickups: pickups ? pickups.dump() : { serial: 0, areas: [], receipts: [] } });
 }
 const isInt = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
@@ -575,10 +581,19 @@ function list(l, what, max) {
 function decodeTeamState(text, room, team, lossy = false) {
   let d;
   try { d = JSON.parse(text); } catch { throw new Error('not valid JSON (truncated or corrupt)'); }
-  if (!exactKeys(d, ['v', 'room', 'team', 'flags', 'chests', 'pickups'])) throw new Error('unexpected fields');
+  const keys = ['v', 'room', 'team', 'flags', 'chests', 'pickups'];
+  if (!exactKeys(d, keys) && !exactKeys(d, [...keys, 'raw'])) throw new Error('unexpected fields');
   if (d.v !== STATE.VERSION) throw new Error(`unsupported version ${JSON.stringify(d.v)}`);
   const want = lossy ? [nameBytes(room).toString('utf8'), nameBytes(team).toString('utf8')] : [room, team];
   if (d.room !== want[0] || d.team !== want[1]) throw new Error('belongs to another room or team');
+  if ('raw' in d) {
+    const raw = rawNames(room, team);
+    if (!Array.isArray(d.raw) || d.raw.length !== 2 || d.raw[0] !== raw[0] || d.raw[1] !== raw[1]) {
+      // Under a lossy key: the byte-exact file of the valid name with that text, not a legacy file.
+      if (lossy) throw Object.assign(new Error('the file of a valid name'), { foreign: true });
+      throw new Error('belongs to another room or team');
+    }
+  }
   const dropped = [], drop = (what, entry) => dropped.push(`${what} ${JSON.stringify(entry)}`);
   const flags = new Map(), chests = new Map();
   let last = -1;
@@ -664,28 +679,36 @@ function createStateStore({ dir, days, maxFiles, maxBytes, fileMax, log }) {
   }
   // Names whose file could not be read or decoded and could not be moved aside: never overwritten.
   const blocked = new Set();
+  // Byte-exact file name -> the legacy (lossy-key) file its team adopted, retired after its first save.
+  const adopted = new Map();
   // A file this relay failed to decode, in whole or in part, is kept before anything replaces it:
-  // <name>.bad, or .bad.2, .bad.3 ... when an earlier one is still there (never replaced). These
-  // are not state files: the sweep, expiry and caps leave them to the operator.
-  function badName(name) {
-    for (let n = 1; ; n++) {
-      const bad = `${name}.bad${n > 1 ? `.${n}` : ''}`;
-      if (!fs.existsSync(path.join(dir, bad))) return bad;
-    }
+  // <name>.bad, then .bad.2, .bad.3 ... (numbers only rise; an existing copy is never replaced).
+  // Only the STATE.COPIES newest are kept per file. A retired legacy file is kept the same way as
+  // <name>.legacy. These are not state files: the sweep, expiry and caps leave them alone.
+  function copies(name, kind) {
+    const re = new RegExp(`^${name.replace(/\./g, '\\.')}\\.${kind}(?:\\.(\\d+))?$`), out = [];
+    for (const n of fs.readdirSync(dir)) { const m = re.exec(n); if (m) out.push([m[1] ? Number(m[1]) : 1, n]); }
+    return out.sort((a, b) => a[0] - b[0]);
   }
-  function keepBad(name, move) {
-    const bad = badName(name);
+  function keepCopy(name, move, kind = 'bad') {
+    let have = [];
+    try { have = copies(name, kind); } catch { /* unreadable directory: the copy below fails too */ }
+    const n = have.length ? have[have.length - 1][0] + 1 : 1, copy = `${name}.${kind}${n > 1 ? `.${n}` : ''}`;
     try {
-      if (move) fs.renameSync(path.join(dir, name), path.join(dir, bad));
-      else fs.copyFileSync(path.join(dir, name), path.join(dir, bad), fs.constants.COPYFILE_EXCL);
+      if (move) fs.renameSync(path.join(dir, name), path.join(dir, copy));
+      else fs.copyFileSync(path.join(dir, name), path.join(dir, copy), fs.constants.COPYFILE_EXCL);
     } catch (e) {
       blocked.add(name);
-      log(`state: could not keep a copy of ${name} as ${bad} (${e.code || e.message}); not saving over it`);
+      log(`state: could not keep a copy of ${name} as ${copy} (${e.code || e.message}); not saving over it`);
       return null;
     }
     if (move) files.delete(name);
-    return bad;
+    for (const [, old] of have.slice(0, Math.max(0, have.length + 1 - STATE.COPIES))) {
+      try { fs.unlinkSync(path.join(dir, old)); log(`state: removed ${old} (over ${STATE.COPIES} kept copies)`); } catch { /* gone */ }
+    }
+    return copy;
   }
+  const keepBad = (name, move) => keepCopy(name, move, 'bad');
   function readState(name) {
     const fd = fs.openSync(path.join(dir, name), 'r');
     try {
@@ -699,11 +722,13 @@ function createStateStore({ dir, days, maxFiles, maxBytes, fileMax, log }) {
     } finally { fs.closeSync(fd); }
   }
   function load(room, team) {
-    let name = stateFileName(room, team), lossy = false;
-    // A team whose name is not valid UTF-8 may still have a file under its old lossy name: it is
-    // read from there (and left in place) until the team's first save writes its own file.
-    const legacy = !files.has(name) && legacyStateFileName(room, team);
-    if (legacy && files.has(legacy)) { name = legacy; lossy = true; }
+    const own = stateFileName(room, team);
+    let name = own, lossy = false;
+    // A team whose name is not valid UTF-8 and has no file of its own may still have one under its
+    // old lossy name: it is read from there until the team's first save writes its own file, which
+    // retires it. A file recording raw name bytes (a valid name's own file) is never adopted.
+    const legacy = !files.has(own) && legacyStateFileName(room, team);
+    if (legacy && files.has(legacy) && ![...adopted.values()].includes(legacy)) { name = legacy; lossy = true; }
     const f = files.get(name);
     if (!f) return null;
     if (expired(f)) { if (remove(name, `unused for over ${days} days`)) counters.expired++; return null; }
@@ -712,6 +737,7 @@ function createStateStore({ dir, days, maxFiles, maxBytes, fileMax, log }) {
       saved = decodeTeamState(readState(name), room, team, lossy);
     } catch (e) {
       if (e.code === 'ENOENT') { files.delete(name); return null; }
+      if (e.foreign) return null; // another (valid) team's file: not ours, nothing to report
       counters.rejected++;
       const why = e.code || e.message;
       // A legacy file that belongs to another team (its lossy text matched) is left as it is.
@@ -723,10 +749,15 @@ function createStateStore({ dir, days, maxFiles, maxBytes, fileMax, log }) {
       counters.dropped += saved.dropped.length;
       for (const what of saved.dropped.slice(0, 8)) log(`state: dropped ${what} from ${name} (not valid in this build)`);
       if (saved.dropped.length > 8) log(`state: dropped ${saved.dropped.length - 8} more entries from ${name}`);
-      const bad = keepBad(name, false);
+      // A legacy file is never saved over (the team writes its own), and is kept as .legacy when retired.
+      const bad = lossy ? null : keepBad(name, false);
       if (bad) log(`state: kept the original of ${name} as ${bad}`);
     }
-    if (lossy) log(`state: room "${room}" team "${team}" loaded its pre-byte-exact file ${name}; its next save writes ${stateFileName(room, team)}`);
+    if (lossy) {
+      adopted.set(own, name);
+      saved.adopted = true;
+      log(`state: room "${room}" team "${team}" loaded its pre-byte-exact file ${name}; its next save writes ${own}`);
+    }
     counters.loads++;
     return saved;
   }
@@ -761,8 +792,23 @@ function createStateStore({ dir, days, maxFiles, maxBytes, fileMax, log }) {
     files.set(name, { size: buf.length, mtimeMs: Date.now() });
     counters.writes++;
     keep.add(name);
+    retire(name, keep);
     sweep(keep);
     return 'saved';
+  }
+  // The team now has its own file: the legacy file it adopted is moved aside as <legacy>.legacy,
+  // unless a connected valid team uses that name or it has since become a valid name's own file.
+  function retire(name, keep) {
+    const legacy = adopted.get(name);
+    if (!legacy || keep.has(legacy)) return;
+    if (!files.has(legacy)) { adopted.delete(name); return; } // swept or evicted meanwhile
+    let marked = true;
+    try { marked = 'raw' in JSON.parse(readState(legacy)); } catch { /* unreadable: leave it */ }
+    adopted.delete(name);
+    if (marked) return;
+    const copy = keepCopy(legacy, true, 'legacy');
+    blocked.delete(legacy); // a failed move only leaves the file in place: its owner may still save
+    if (copy) log(`state: retired ${legacy} (now saved as ${name}); kept as ${copy}`);
   }
   function stats() {
     let bytes = 0;
@@ -770,7 +816,7 @@ function createStateStore({ dir, days, maxFiles, maxBytes, fileMax, log }) {
     return { dir, files: files.size, bytes, ...counters };
   }
   return { load, save, sweep, stats, dir,
-    has: (room, team) => files.has(stateFileName(room, team)) || files.has(legacyStateFileName(room, team)) };
+    has: (room, team) => { const own = stateFileName(room, team); return files.has(own) || adopted.has(own); } };
 }
 
 // udp: bind the optional UDP movement socket on the TCP port once the server listens (false: TCP only).
@@ -884,7 +930,10 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true, idleTimeoutMs
     here.pickups.set(team, createPickupHost(saved.serial, () => markDirty(roomName, team)));
     // Entries this build dropped: save the cleaned state (the original is kept as .bad), so the
     // next load neither drops them again nor makes another .bad copy.
-    if (saved.dropped.length) markDirty(roomName, team);
+    // A team that adopted its legacy file saves its own byte-exact file at once (retiring the
+    // legacy one), so no other invalid name adopts it meanwhile.
+    if (saved.adopted) saveTeam(roomName, team);
+    else if (saved.dropped.length) markDirty(roomName, team);
     log(`state: restored room "${roomName}" team "${team}" (${saved.flags.size} flags, ${saved.chests.size} chests)`);
   }
 
