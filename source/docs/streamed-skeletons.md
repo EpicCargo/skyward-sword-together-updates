@@ -89,6 +89,8 @@ peers attached. The cache is dropped on any stage/room/layer or player-instance 
   or tainted sources excused). The event-free tail keeps a live peer in the client's area, and
   if ground truth says a peer was stable there for 150 ticks, at least one judged window must
   exist, so any run length (10 s and up) catches a skeleton streaming regression.
+  The per-tick liveness check excuses a newest stored frame that is any restarted-counter or
+  stale-tick fault sent in this presence (the latest one may still be in flight or dropped).
 - `client/tests/skel_host_test.c`: host scoping (stage/room/layer, nothing before the first
   pose), size limits, and backpressure that drops skeletons but keeps reliable frames, on both
   the host and the client sender.
