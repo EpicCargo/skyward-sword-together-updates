@@ -28,8 +28,8 @@ their own save"); COOP-REMAINING.md priority 1 ("A real two-PC internet session 
 
 SST needs your own copy of Skyward Sword HD version 1.0.0 as a prepared folder: an `exefs` folder
 with the `main` file inside, and a packed `romfs.bin` file next to it. Choose that folder itself,
-not the `exefs` folder and not the folder above it. SST cannot unpack an `.nsp` or `.xci` dump or
-use an extracted `romfs` folder. First setup writes the game code library (`skygame.dll`) into this
+not the `exefs` folder and not the folder above it. The launcher does not accept an `.nsp` or
+`.xci` dump or an extracted `romfs` folder in its place. First setup writes the game code library (`skygame.dll`) into this
 folder.
 
 ### If the first start fails

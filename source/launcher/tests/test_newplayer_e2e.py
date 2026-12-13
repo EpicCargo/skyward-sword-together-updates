@@ -4,7 +4,7 @@ start, Host & Play / Join & Play against a fake online runtime, Test connection 
 and Close launcher. Then the three most likely first-session failures: no internet, a wrong game
 folder and an unreachable room server. Finally the player docs and the launcher page must name the
 same buttons, and the in-game names must exist in the game. No game, network or room service is used."""
-import hashlib,html,http.client,json,os,re,subprocess,sys,tempfile,threading,time,unittest,zipfile
+import hashlib,html,http.client,http.server,json,os,queue,re,subprocess,sys,tempfile,threading,time,unittest,zipfile
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
@@ -50,9 +50,13 @@ class OnlineSession:
 '''
 TRANSPORT=b'class TransportError(Exception):\n    pass\n'
 
-def runtime_files(game=b'#!/bin/sh\nexit 0\n'):
-    return {'skyrecomp':game,'sst-session-host':b'helper','sst-network-check':CHECKER,'online/__init__.py':ONLINE_INIT,
-            'online/sst_online.py':ONLINE,'online/sst_online_transport.py':TRANSPORT,'README-SST.txt':b'runtime notes'}
+def runtime_files(exe='',real_online=False):
+    online={'online/__init__.py':ONLINE_INIT,'online/sst_online.py':ONLINE,'online/sst_online_transport.py':TRANSPORT}
+    if real_online:  # the online module a release really ships (publish.py copies these three files)
+        here=Path(__file__).resolve().parents[1]
+        online={'online/__init__.py':(here/'sst_online_init.py').read_bytes(),'online/sst_online.py':(here/'sst_online.py').read_bytes(),
+                'online/sst_online_transport.py':(here/'sst_online_transport.py').read_bytes()}
+    return {'skyrecomp'+exe:b'#!/bin/sh\nexit 0\n','sst-session-host'+exe:b'helper','sst-network-check'+exe:CHECKER,**online,'README-SST.txt':b'runtime notes'}
 
 class Game:
     """Stands in for the skyrecomp process the launcher starts."""
@@ -61,6 +65,7 @@ class Game:
     def wait(self,timeout=None):return self.code
 
 class Player(unittest.TestCase):
+    platform='linux-x86_64';exe='';real_online=False
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.base=Path(self.tmp.name)
         self.online=self.base/'online-feed';self.online.mkdir()
@@ -75,27 +80,35 @@ class Player(unittest.TestCase):
         self.env=mock.patch.dict(os.environ,{'SST_FAKE_ROOM':'ok'});self.env.start();self.addCleanup(self.env.stop)
         self.start()
     def start(self):
-        self.app=m.Launcher(self.root,target_platform='linux-x86_64')
-        self.app.config['data_dir']=str(self.data)  # default is the real ~/.local/share folder on Linux
+        self.app=m.Launcher(self.root,target_platform=self.platform)
+        if self.platform.startswith('linux'):self.app.config['data_dir']=str(self.data)  # default: the real ~/.local/share folder
+        else:self.data=Path(self.app.config['data_dir'])
         self.app.running_processes=lambda:any(g.poll() is None for g in self.games)
+        # Background actions answer 202 at once; each finished one is queued so the test waits for exactly it.
+        self.done=queue.Queue()
+        for name in ('run','online_action'):
+            def finished(*a,_real=getattr(self.app,name),**kw):
+                try:return _real(*a,**kw)
+                finally:self.done.put(name)
+            setattr(self.app,name,finished)
         patch=mock.patch.object(m.subprocess,'Popen',side_effect=self.fake_popen);patch.start();self.addCleanup(patch.stop)
         self.server=m.Server(('127.0.0.1',0),self.app);self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start()
         self.addCleanup(self.server.server_close);self.addCleanup(self.stop_server)
     def stop_server(self):
         if self.thread.is_alive():self.server.shutdown()
     def fake_popen(self,args,**kw):
-        if Path(args[0]).name=='skyrecomp':
+        if Path(args[0]).name=='skyrecomp'+self.exe:
             game=Game();game.args=args;game.env=kw.get('env');self.games.append(game);return game
         return self.popen(args,**kw)  # the connection checker really runs
     def release(self,folder,rid,sequence,files=None):
-        files=files or runtime_files()
-        manifest={'schema':1,'app':m.APP_ID,'platform':'linux-x86_64','release_id':rid,'entrypoint':'skyrecomp',
+        files=files or runtime_files(self.exe,self.real_online)
+        manifest={'schema':1,'app':m.APP_ID,'platform':self.platform,'release_id':rid,'entrypoint':'skyrecomp'+self.exe,
                   'files':{n:{'sha256':hashlib.sha256(b).hexdigest(),'size':len(b)} for n,b in files.items()}}
         mp=folder/(rid+'.json');m.atomic_json(mp,manifest);zp=folder/(rid+'.zip')
         with zipfile.ZipFile(zp,'w') as z:
             for n,b in files.items():z.writestr(n,b)
         entry={'url':zp.name,'sha256':m.digest(zp),'size':zp.stat().st_size,'manifest':mp.name,'manifest_sha256':m.digest(mp),'kind':'full'}
-        feed={'schema':1,'app':m.APP_ID,'release':{'id':rid,'sequence':sequence,'protocol':47,'platforms':{'linux-x86_64':entry}}}
+        feed={'schema':1,'app':m.APP_ID,'release':{'id':rid,'sequence':sequence,'protocol':47,'platforms':{self.platform:entry}}}
         m.atomic_json(folder/'sst-updates.json',feed);return feed,manifest,zp
     def call(self,path,body=None):
         port=self.server.server_port;c=http.client.HTTPConnection('127.0.0.1',port,timeout=30)
@@ -109,14 +122,9 @@ class Player(unittest.TestCase):
         finally:c.close()
     def status(self):return self.call('/api/status')[1]
     def settle(self):
-        """Background actions answer 202 at once; wait as the page does, by polling the status."""
-        deadline=time.monotonic()+30
-        while time.monotonic()<deadline:
-            st=self.status()
-            if not st['busy'] and self.app.operation.acquire(False):
-                self.app.operation.release();return self.status()
-            time.sleep(.02)
-        self.fail('launcher action did not finish')
+        try:self.done.get(timeout=30)
+        except queue.Empty:self.fail('launcher action did not finish')
+        st=self.status();self.assertFalse(st['busy']);return st
     def act(self,action):
         self.assertEqual(self.call('/api/action',{'action':action})[0],202);return self.settle()
     def room(self,action,code=''):
@@ -164,7 +172,6 @@ class HappyPath(Player):
         self.assertIn('Direct 203.0.113.5:7623',[e['label'] for e in self.status()['recent']])
         # 8. Close launcher: the page gets its answer, the server stops and no further start is possible.
         self.assertEqual(self.call('/api/quit',{}),(200,{'ok':True}));self.thread.join(5);self.assertFalse(self.thread.is_alive())
-        self.app.close_online(shutdown=True);self.assertIsNone(self.app.online)
         with self.assertRaisesRegex(m.UpdateError,'closing'):self.app.play()
         self.assertFalse((self.data/'save').exists())  # the launcher never writes saves
 
@@ -201,21 +208,52 @@ class WrongGameFolder(Player):
         self.game_folder(dump);self.app._game_dir_checked=None
         self.assertEqual(self.status()['game_dir_problem'],'')
 
+class Refusing(http.server.BaseHTTPRequestHandler):
+    """A web filter in front of the room server: every request gets 403."""
+    def log_message(self,*a):pass
+    def refuse(self):
+        body=b'Blocked by policy';self.send_response(403);self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
+    do_GET=do_POST=refuse
+
 class RoomServerUnreachable(Player):
-    """Failure 3: Host & Play or Join & Play cannot reach the room server; the game must not start."""
+    """Failure 3: Host & Play or Join & Play cannot reach the room server; the game must not start.
+    The real online module of a release talks to a closed port or a refusing filter."""
+    real_online=True
     def setUp(self):
         super().setUp();self.release(self.online,'v2',2);self.act('update')
-    def test_host_and_join_say_what_to_do_and_start_nothing(self):
-        os.environ['SST_FAKE_ROOM']='unreachable'
+    def service(self,address):
+        with self.app._config_lock:self.app.config['room_service']=address
+    def check_refused(self,expect):
         for action,button in (('host','Host & Play'),('join','Join & Play')):
-            with self.subTest(action=action):
-                st=self.room(action,'K7QM3X');self.plain(st['error']);self.assertIn('internet connection',st['error'])
-                self.assertIn(button,st['error']);self.assertIn('Connect by address',st['error'])
-                self.assertEqual(st['online']['state'],'offline');self.assertFalse(self.games)
+            with self.subTest(action=action,expect=expect):
+                st=self.room(action,'K7QM3X');self.plain(st['error']);self.assertIn(expect,st['error'])
+                self.assertIn(button+' again',st['error']);self.assertIn('Connect by address',st['error'])
+                self.assertEqual(st['online']['state'],'offline');self.assertIsNone(self.app.online);self.assertFalse(self.games)
+    def test_closed_port_no_internet(self):
+        self.service('https://127.0.0.1:9');self.check_refused('internet connection')
+    def test_web_filter_refuses_with_403(self):
+        server=http.server.ThreadingHTTPServer(('127.0.0.1',0),Refusing);threading.Thread(target=server.serve_forever,daemon=True).start()
+        self.addCleanup(server.server_close);self.addCleanup(server.shutdown)
+        self.service(f'http://127.0.0.1:{server.server_port}');self.check_refused('web filter')
     def test_bad_code_and_local_errors_read_as_sentences(self):
-        st=self.room('join','K7QM3Y');self.assertIn('No open room has this code',st['error']);self.assertFalse(self.games)
-        os.environ['SST_FAKE_ROOM']='oserror'
+        self.service('https://127.0.0.1:9')
+        st=self.room('join','K7QM0X');self.plain(st['error']);self.assertIn('digits 2-9',st['error']);self.assertFalse(self.games)
+        # A local file error (the fake module fails as a read-only lease folder would).
+        self.real_online=False;self.release(self.online,'v3',3);self.act('update');os.environ['SST_FAKE_ROOM']='oserror'
         st=self.room('host');self.plain(st['error']);self.assertIn('not allowed to write',st['error']);self.assertFalse(self.games)
+
+class WindowsPlayer(Player):
+    """The same first session with the Windows build: .exe names, skygame.dll and the default save folder."""
+    platform='windows-x86_64';exe='.exe'
+    def test_update_play_host_and_play_again(self):
+        game=self.game_folder(self.base/'Skyward Sword HD');self.call('/api/config',{'game_dir':str(game)})
+        self.assertEqual(self.data,self.root/'user-data'/'skyrecomp')
+        self.release(self.online,'v2',2);st=self.act('update-play');self.assertIsNone(st['error'],st['message'])
+        self.assertEqual(self.games[-1].args,[str(self.root/'versions/v2/skyrecomp.exe'),str(game)]);self.games[-1].code=0
+        self.assertEqual(self.games[-1].env['LARECOMP_DATA_ROOT'],str(self.data))
+        (game/'skygame.dll').write_bytes(b'lib');st=self.room('host');self.assertIsNone(st['error'],st['message'])
+        self.assertIn('--play',self.games[-1].args);self.assertEqual(self.games[-1].env['SST_SESSION_ROLE'],'host')
+        self.assertEqual(self.app.verify_online_helper().name,'sst-session-host.exe')
 
 class DocsMatchTheScreens(unittest.TestCase):
     """Every bold control name in playing.md and hosting.md exists on the launcher page or in the game."""
@@ -226,25 +264,51 @@ class DocsMatchTheScreens(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.page=' '.join(html.unescape(re.sub(r'<[^>]+>','',m.UI)).split())
-        game=[]
+        # Strings of the game's menu code (runtime/ui/*.mm) after every engine patch: '-' lines remove, '+' lines add.
+        live={};current=''
         for patch in sorted((ROOT/'engine-patches').glob('*.patch')):
             for line in patch.read_text(encoding='utf-8',errors='replace').splitlines():
-                if line.startswith('+') and 'ui/' not in line[:6]:game+=re.findall(r'"((?:[^"\\]|\\.)*)"',line)
-        cls.game='\n'.join(game);cls.game_items=set(game)
+                if line.startswith('diff --git '):current=line.split(' b/',1)[-1];continue
+                if not re.fullmatch(r'runtime/ui/\w+\.mm',current) or line.startswith(('+++','---')) or line[:1] not in '+-':continue
+                for text in re.findall(r'"((?:[^"\\]|\\.)*)"',line):
+                    text=text.split('##')[0]
+                    live[text]=live.get(text,0)+(1 if line[0]=='+' else -1)
+        items={t for t,n in live.items() if n>0 and t}
+        cls.game_items=items|{re.sub(r'\s*[(:]?\s*%.*$','',t) for t in items}
+        # Message texts the docs quote: client C sources, the room module, the launcher and the relay.
+        corpus=[ROOT/'launcher/sst_launcher.py',ROOT/'launcher/sst_online_transport.py',ROOT/'server/relay.js',*sorted((ROOT/'client/src').glob('*.[ch]'))]
+        cls.messages='\n'.join(p.read_text(encoding='utf-8',errors='replace') for p in corpus)+'\n'.join(items)
     def test_bold_names_exist(self):
         for doc in ('docs/playing.md','docs/hosting.md'):
             text=re.sub(r'<!--.*?-->','',(ROOT/doc).read_text(encoding='utf-8'),flags=re.S)
             for term in sorted({' '.join(t.split()) for t in re.findall(r'\*\*([^*]+)\*\*',text)}):
                 if term.endswith(('.',':')) or term in self.NOT_CONTROLS or not term.strip():continue
                 with self.subTest(doc=doc,term=term):
-                    self.assertTrue(term in self.page or term in self.game,f'{term!r} is neither on the launcher page nor in the game')
+                    self.assertTrue(term in self.page or term in self.game_items,f'{term!r} is neither on the launcher page nor in the game')
+    def test_quoted_messages_exist(self):
+        """First-column `message` cells of the docs' tables are texts the player really sees."""
+        # Placeholders, numbers and ':' joints stand where the code prints a %s or %u.
+        holes=re.compile(r'\.\.\.|:\s|\b(?:IP:PORT|IP|PORT|NAME|REASON|HINT|N|M|\d+)\b')
+        composed={'Co-op join rejected':'sst_notice.c prints "Co-op join %s: %s." with "rejected"',
+                  'Connection refused':'the operating system\'s socket error text'}
+        for doc in ('docs/playing.md','docs/hosting.md'):
+            for row in (ROOT/doc).read_text(encoding='utf-8').splitlines():
+                if not row.startswith('| `'):continue
+                for quoted in re.findall(r'`([^`]+)`',row.split(' | ')[0]):
+                    for part in holes.split(quoted):
+                        part=part.strip(' .()')
+                        if len(part)<6 or part in composed:continue
+                        with self.subTest(doc=doc,text=part):self.assertIn(part,self.messages)
     def test_launcher_names_the_in_game_fields(self):
-        for field in ('Name','Host address','Room','Team','Host game','Join game'):self.assertIn(field,self.game_items)
+        for field in ('Name','Host address','Room','Team','Host game','Join game','Disconnect','Resync and reload area','Sync and catch up'):
+            self.assertIn(field,self.game_items)
+        self.assertNotIn('Catch up',self.game_items)  # renamed by a later patch: the docs must not use it
         self.assertIn('Host address, Room and Team',self.page)
     def test_package_readme_names_real_buttons_and_no_developer_steps(self):
         readme=build_bundle.package_readme(ROOT)
         for name in ('Update & Play','Game folder & settings','Host & Play','Join & Play','Test connection','Save diagnostics'):
             self.assertIn(name,readme);self.assertIn(name,self.page)
+        self.assertIn('The game folder\n---',readme)  # the launcher's game folder errors point here
         hosting=(ROOT/'docs/hosting.md').read_text(encoding='utf-8')
         self.assertFalse('Launch `scripts/play.sh`' in hosting,'hosting.md starts with a developer script')
 

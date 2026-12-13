@@ -48,10 +48,14 @@ def explain_network_error(exc):
         if isinstance(reason,(TimeoutError,socket.timeout)):return 'The update server did not answer in time. '+NETWORK_HINT
         if isinstance(reason,FileNotFoundError):return explain_os_error(reason)
         return 'The update server could not be reached. '+NETWORK_HINT
+    return ''
+
+def update_error_text(exc) -> str:
+    """user_message for a failed update download, where bare socket errors also mean the update server."""
     if isinstance(exc,ssl.SSLError):return 'The secure connection to the update server failed. '+NETWORK_HINT
     if isinstance(exc,(TimeoutError,socket.timeout)):return 'The update server did not answer in time. '+NETWORK_HINT
     if isinstance(exc,ConnectionError):return 'The connection to the update server was lost. '+NETWORK_HINT
-    return ''
+    return user_message(exc)
 
 def explain_os_error(exc: OSError) -> str:
     """One actionable sentence or two for an OSError; never a traceback or bare errno."""
@@ -83,13 +87,21 @@ def user_message(exc) -> str:
 ROOM_SERVER_UNREACHABLE = frozenset({'Could not create a secure relay room','Could not connect to the relay',
                                      'Secure relay connection failed','Invalid relay handshake'})
 
+# Generic refusals (an unexpected HTTP status, such as a web filter's 403) of the same runtimes.
+ROOM_SERVER_REFUSED = frozenset({'Room creation was refused','Room unavailable, full, expired, or credentials refused'})
+BY_ADDRESS = 'Without the room server you can still play by address: see Connect by address.'
+
 def online_error_text(action, exc) -> str:
     """Host & Play / Join & Play failure as a sentence with what to do next."""
-    text=(user_message(exc) or type(exc).__name__).strip()
-    if text.rstrip('.') in ROOM_SERVER_UNREACHABLE:
-        button='Host & Play' if action=='host' else 'Join & Play'
-        return (f'The SST room server could not be reached. {NETWORK_HINT} Then click {button} again. '
-                'Without the room server you can still play by address: see Connect by address.')
+    text=(user_message(exc) or type(exc).__name__).strip();bare=text.rstrip('.')
+    button='Host & Play' if action=='host' else 'Join & Play'
+    if bare in ROOM_SERVER_UNREACHABLE:
+        return f'The SST room server could not be reached. {NETWORK_HINT} Then click {button} again. {BY_ADDRESS}'
+    if bare in ROOM_SERVER_REFUSED:
+        what=('to open a room' if action=='host' else
+              'this room code: the room may be full, closed or expired, so check the code with the host')
+        return (f'The SST room server refused {what}. Wait a minute and click {button} again; if it keeps happening, a firewall, '
+                f'proxy or antivirus web filter may be blocking the room server. {BY_ADDRESS}')
     return text if text.endswith(('.','!','?',')')) else text+'.'
 
 def retry_locked(fn, *args, attempts=6, delay=0.25):
@@ -138,7 +150,7 @@ def game_folder_problem(folder: Path) -> str:
         if (folder/'romfs').is_dir() and not (folder/'romfs.bin').is_file():
             return 'This folder has an extracted romfs folder, but SST needs the packed romfs.bin file next to exefs. Choose a folder that has exefs/main and romfs.bin (see "The game folder" in READ-ME-FIRST.txt).'
         if any(p.suffix.casefold() in {'.nsp','.xci'} for p in folder.iterdir()):
-            return 'This folder holds a game dump (.nsp or .xci), not a prepared game folder. SST cannot unpack it: choose a folder that has exefs/main and romfs.bin (see "The game folder" in READ-ME-FIRST.txt).'
+            return 'This folder holds a game dump (.nsp or .xci), not a prepared game folder. Choose a folder that has exefs/main and romfs.bin (see "The game folder" in READ-ME-FIRST.txt).'
         missing=[n for n,ok in (('exefs/main',(folder/'exefs'/'main').is_file()),('romfs.bin',(folder/'romfs.bin').is_file())) if not ok]
         return f'The game folder {folder} is missing {" and ".join(missing)}. Choose your prepared Skyward Sword HD 1.0.0 folder containing exefs and romfs.bin.'
     except OSError as exc:return 'The game folder could not be read. '+explain_os_error(exc)
@@ -703,7 +715,7 @@ class Launcher:
         if self.platform.startswith('windows') and in_onedrive(self.root):
             self.status['message']+=' SST is inside a OneDrive folder; if an update or the game reports locked or missing files, move the SST folder outside OneDrive (for example C:\\Games\\SST).'
         self.mutex=threading.Lock();self.operation=threading.Lock();self.game=None;self.feed=None;self._game_exit_noted=True
-        self.online=None;self._game_dir_checked=None
+        self.online=None;self._game_dir_checked=None;self._game_dir_lock=threading.Lock()
         self._online_lock=threading.RLock();self._online_epoch=0;self._closing=False
         self.config['recent']=clean_recent(self.config.get('recent'));self.config['ui_open']=clean_ui_open(self.config.get('ui_open'))
         self._config_lock=threading.RLock();self._check_lock=threading.Lock()
@@ -764,9 +776,13 @@ class Launcher:
         """What is wrong with the chosen game folder, for the page to show beside it ('' when fine or unset).
         Re-checked when the setting changes or after 3 s, so a folder fixed in Explorer clears it."""
         value=self.config.get('game_dir') or '';now=time.monotonic();cached=self._game_dir_checked
+        if not value:return ''
         if cached and cached[0]==value and now-cached[1]<3:return cached[2]
-        problem=game_folder_problem(Path(value)) if value else ''
-        self._game_dir_checked=(value,now,problem);return problem
+        if not self._game_dir_lock.acquire(False):return cached[2] if cached and cached[0]==value else ''
+        try:
+            problem=game_folder_problem(Path(value))
+            self._game_dir_checked=(value,time.monotonic(),problem);return problem
+        finally:self._game_dir_lock.release()
 
     @contextlib.contextmanager
     def install_lock(self):
@@ -925,13 +941,13 @@ class Launcher:
         source=location(self.config['feed'],str(self.root/'launcher-config.json'));using_fallback=False
         try:data=self._channel(source)
         except (OSError,ValueError,urllib.error.URLError,UpdateError) as exc:
-            if not allow_fallback:raise UpdateError(f'Could not check for updates. {user_message(exc)} Your installed build is unchanged.') from exc
+            if not allow_fallback:raise UpdateError(f'Could not check for updates. {update_error_text(exc)} Your installed build is unchanged.') from exc
             try:
                 fallback=location(self.config.get('fallback_feed','updates/sst-updates.json'),str(self.root/'launcher-config.json'))
                 data=self._channel(fallback);source=fallback;using_fallback=True
             except (OSError,ValueError,UpdateError):
                 active=self.state.get('active')
-                if not active:raise UpdateError(f'SST could not be downloaded and no SST build is installed yet. {user_message(exc)} Then click Update & Play again.') from exc
+                if not active:raise UpdateError(f'SST could not be downloaded and no SST build is installed yet. {update_error_text(exc)} Then click Update & Play again.') from exc
                 # Offline play: the installed, verified runtime stays usable.
                 data={'schema':1,'app':APP_ID,'release':dict(active)};source=str(self.root/'launcher-state.json');using_fallback=True
             self.report('The update server could not be reached; using the verified SST build on this PC.')
@@ -1058,7 +1074,7 @@ class Launcher:
         except zipfile.BadZipFile as exc:raise UpdateError('The downloaded update is damaged. Your installed build is unchanged; try Update & Play again.') from exc
         except OSError as exc:
             if exc.errno==errno.ENOSPC:raise UpdateError('Not enough free disk space to install the SST update. Free some space and try again. Your installed build is unchanged.') from exc
-            raise UpdateError(f'The update could not be completed. {explain_os_error(exc)} Your installed build is unchanged; try Update & Play again.') from exc
+            raise UpdateError(f'The update could not be completed. {update_error_text(exc)} Your installed build is unchanged; try Update & Play again.') from exc
 
     def _install(self, data, release, active, package):
         for key in ['manifest_sha256','sha256']:
@@ -1851,7 +1867,7 @@ pre.check{white-space:pre-wrap;overflow-wrap:anywhere;background:#101b22;border:
 
 <details class="card" id="settings" data-remember data-errors="settings-error"><summary>Game folder &amp; settings</summary>
 <p class="muted">Choose these once. To keep an older SST save, choose its existing folder (the one with skyrecomp.ini and save/ inside) as the save and settings folder.</p>
-<label for="game_dir">Prepared game folder</label><div class="row"><input id="game_dir" placeholder="Folder with exefs/ and romfs.bin inside" aria-describedby="game-dir-problem"><button id="browse-game" aria-label="Browse for the prepared game folder">Browse…</button></div><p id="game-dir-problem" class="reason" role="alert" hidden></p>
+<label for="game_dir">Prepared game folder</label><div class="row"><input id="game_dir" placeholder="Folder with exefs/ and romfs.bin inside" aria-describedby="game-dir-problem"><button id="browse-game" aria-label="Browse for the prepared game folder">Browse…</button></div><p id="game-dir-problem" class="reason" hidden></p>
 <label for="data_dir">Save and settings folder</label><div class="row"><input id="data_dir"><button id="browse-data" aria-label="Browse for the save and settings folder">Browse…</button></div>
 <label for="setup_jobs">First-time setup speed</label><select id="setup_jobs" aria-describedby="jobs-help"><option value="1">Low memory: 1 compiler (default)</option><option value="2">Faster: 2 compilers</option><option value="4">Faster: 4 compilers</option><option value="8">8 compilers (advanced)</option></select><p class="muted" id="jobs-help">More compilers use more processor power and memory. Good starting points: 8 GB memory → 1, 16 GB → 2, 32 GB or more → 4. With 32 GB or more, at least 8 processor threads and plenty of free memory, you can try 8. Lower it if your PC runs out of memory. Save before opening game setup. Changes apply the next time SST starts; finished parts are reused on normal launches.</p>
 <label for="feed">Update address</label><input id="feed" spellcheck="false" aria-describedby="feed-help"><p class="muted" id="feed-help">Where the launcher looks for SST updates. Leave it as it is unless the SST team tells you otherwise.</p>

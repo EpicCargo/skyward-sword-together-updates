@@ -179,7 +179,7 @@ never launches the game:
 | `Too many room connections from this network...` | The service's rate limit. Wait a minute. |
 | `The host left the room...` / `The room expired (rooms last 6 hours)...` | Shown after joining when the room ends. Create a new room. The host's own launcher words each room closure for the host and always ends with creating a new room. |
 | `The online room service uses a different room version...` | Update SST through the launcher. |
-| `The SST room server could not be reached...` | No internet, or a firewall, proxy or antivirus web filter blocks it. Nothing was started. Fix the connection and click the button again, or play by address (**Connect by address**). |
+| `The SST room server could not be reached...` / `The SST room server refused...` | No internet, or a firewall, proxy or antivirus web filter blocks it (a refused room code can also be full, closed or expired). Nothing was started. Fix the connection and click the button again, or play by address (**Connect by address**). |
 
 ## Optional standalone relay
 
