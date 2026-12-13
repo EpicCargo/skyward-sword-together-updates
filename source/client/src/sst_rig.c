@@ -354,6 +354,9 @@ void sst_rig_blend(const SstRigFrame *a, const SstRigFrame *c, float t, SstRigFr
     out->classes = 0;
     for (unsigned k = 0; k < SST_RIG_CLASSES; k++) {
         const SstRigFrame *src = NULL;
+        // Head/face/hands follow the newer endpoint: one the newer frame dropped (expired) is not
+        // drawn from the older one for part of the step.
+        if (k != SST_RIG_BODY && !(c->classes & (1u << k))) continue;
         if ((a->classes & c->classes) & (1u << k)) {
             for (unsigned i = 0; i < a->joint_count[k]; i++) blend_matrix(a->joints[k][i], c->joints[k][i], t, out->joints[k][i]);
             out->joint_count[k] = a->joint_count[k];
@@ -364,18 +367,13 @@ void sst_rig_blend(const SstRigFrame *a, const SstRigFrame *c, float t, SstRigFr
         else if ((a->classes | c->classes) & (1u << k)) src = (a->classes & (1u << k)) ? a : c;
         if (src) { memcpy(out->joints[k], src->joints[k], sizeof out->joints[k]); out->joint_count[k] = src->joint_count[k]; out->classes |= (uint8_t)(1u << k); }
     }
-    // Parts: blend parts present in both by mesh, otherwise the nearer frame's set.
-    out->part_count = near->part_count;
-    memcpy(out->part_mesh, near->part_mesh, sizeof out->part_mesh);
-    const SstRigFrame *far = near == a ? c : a;
-    for (unsigned i = 0; i < near->part_count; i++) {
-        memcpy(out->part[i], near->part[i], 48);
-        for (unsigned j = 0; j < far->part_count; j++)
-            if (far->part_mesh[j] == near->part_mesh[i]) {
-                if (near == a) blend_matrix(a->part[i], c->part[j], t, out->part[i]);
-                else blend_matrix(a->part[j], c->part[i], t, out->part[i]);
-                break;
-            }
+    // Parts: the newer frame's set, same rule as the classes; parts also in the older one blend by mesh.
+    out->part_count = c->part_count;
+    memcpy(out->part_mesh, c->part_mesh, sizeof out->part_mesh);
+    for (unsigned i = 0; i < c->part_count; i++) {
+        memcpy(out->part[i], c->part[i], 48);
+        for (unsigned j = 0; j < a->part_count; j++)
+            if (a->part_mesh[j] == c->part_mesh[i]) { blend_matrix(a->part[j], c->part[i], t, out->part[i]); break; }
     }
 }
 
@@ -634,17 +632,12 @@ void sst_rig_remote_receive(uint16_t id, uint32_t presence, const uint8_t *body,
             SstRigFrame *prev = r->count ? &r->frames[r->head] : NULL;
             unsigned next = (r->head + 1) % RING;
             SstRigFrame *slot = &r->frames[next];
-            // Keep the previous head/face/hands/parts until this tick's second segment arrives,
-            // unless they came from a segment 1 too old to match this body (SST_RIG_AUX_TICKS).
+            // Keep the previous head/face/hands/parts until this tick's second segment arrives;
+            // remote_resolved() drops the ones too old for this body when it is drawn.
             if (prev) {
                 *slot = *prev;
                 memcpy(r->aux_tick[next], r->aux_tick[r->head], sizeof r->aux_tick[next]);
-                for (unsigned c = 0; c <= SST_RIG_CLASSES; c++) {
-                    if (c == SST_RIG_BODY || (int32_t)(f.tick - r->aux_tick[next][c]) <= SST_RIG_AUX_TICKS) continue;
-                    if (c == SST_RIG_CLASSES) slot->part_count = 0;
-                    else { slot->classes &= (uint8_t)~(1u << c); slot->joint_count[c] = 0; }
-                }
-            } else memset(slot, 0, sizeof *slot);
+            } else { memset(slot, 0, sizeof *slot); memset(r->aux_tick[next], 0, sizeof r->aux_tick[next]); }
             slot->tick = f.tick;
             memcpy(slot->joints[SST_RIG_BODY], f.joints[SST_RIG_BODY], sizeof slot->joints[SST_RIG_BODY]);
             slot->joint_count[SST_RIG_BODY] = f.joint_count[SST_RIG_BODY];
@@ -686,6 +679,25 @@ void sst_rig_remote_reset(void) {
     pthread_mutex_unlock(&remote_mu);
 }
 
+// Frame i as drawn: head/face/hands/parts from a segment 1 more than SST_RIG_AUX_TICKS older than the
+// body are dropped (the sender stopped streaming them), except on the newest frame while its own
+// segment 1 is still on its way and the frame before it got its own: classes that segment 1 carried
+// stay until the new one lands, so a long gap never shows a body without head or hands for a frame.
+// A sender whose segment 1 stopped arriving gets no such grace.
+static void remote_resolved(const Remote *r, unsigned i, SstRigFrame *out) {
+    *out = r->frames[i];
+    const uint32_t *aux = r->aux_tick[i];
+    unsigned before = (r->head + RING - 1) % RING;
+    bool pending = i == r->head && r->count > 1 && aux[SST_RIG_CLASSES] != out->tick &&
+        aux[SST_RIG_CLASSES] == r->frames[before].tick;
+    for (unsigned c = 0; c <= SST_RIG_CLASSES; c++) {
+        if (c == SST_RIG_BODY || (int32_t)(out->tick - aux[c]) <= SST_RIG_AUX_TICKS) continue;
+        if (pending && aux[c] == aux[SST_RIG_CLASSES]) continue;
+        if (c == SST_RIG_CLASSES) out->part_count = 0;
+        else { out->classes &= (uint8_t)~(1u << c); out->joint_count[c] = 0; }
+    }
+}
+
 bool sst_rig_remote_frame(uint16_t id, uint32_t presence, uint32_t tick_a, uint32_t tick_c, float t,
                           uint64_t now, SstRigFrame *out) {
     bool ok = false;
@@ -710,9 +722,13 @@ bool sst_rig_remote_frame(uint16_t id, uint32_t presence, uint32_t tick_a, uint3
             if (o <= target) { if (a < 0 || o > oa) { a = (int)i; oa = o; } }
             else if (c < 0 || o < oc) { c = (int)i; oc = o; }
         }
-        if (a < 0) *out = r->frames[c];      // displayed tick older than history: oldest
-        else if (c < 0) *out = r->frames[a]; // at or after the newest: hold
-        else sst_rig_blend(&r->frames[a], &r->frames[c], (float)((target - oa) / (oc - oa)), out);
+        if (a < 0) remote_resolved(r, (unsigned)c, out);      // displayed tick older than history: oldest
+        else if (c < 0) remote_resolved(r, (unsigned)a, out); // at or after the newest: hold
+        else {
+            static SstRigFrame fa, fc; // remote_mu held: one caller at a time
+            remote_resolved(r, (unsigned)a, &fa); remote_resolved(r, (unsigned)c, &fc);
+            sst_rig_blend(&fa, &fc, (float)((target - oa) / (oc - oa)), out);
+        }
         ok = (out->classes & (1u << SST_RIG_BODY)) != 0;
     }
 done:

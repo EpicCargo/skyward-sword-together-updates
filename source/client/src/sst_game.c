@@ -529,7 +529,7 @@ void sst_frame(uint64_t frame) {
         // Old-area events must precede SCENE on the reliable stream, including a same-area reload.
         if (leave) leave(sst_game_scene_leave_next(&before, &l));
         sst_net_send_scene(&l.scene);
-        g_rig_floor = l.pose.tick;
+        if (l.valid) g_rig_floor = l.pose.tick; // unreadable player: no pose tick, keep the last floor
     }
     if (l.valid) {
         sst_net_send_pose(&l.pose);

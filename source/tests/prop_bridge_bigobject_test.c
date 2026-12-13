@@ -114,10 +114,24 @@ static void invalid_throw_places(const SstPropNativeDescriptor *d) {
     printf("profile%u: out-of-reach flight sample falls back to PLACE PASS\n", d->profile);
 }
 
+// 6: a released barrel that rolls out of range and is unloaded (gone from the tree far from Link)
+// did not break: one resting PLACE at its last observed pose, no BREAK, so teammates keep it.
+static void far_unload_places(const SstPropNativeDescriptor *d) {
+    local_carry(d);
+    float x = 30; release_moving(x,1.5f,20,10); now_ms = 1050; execute();
+    for (now_ms = 1084; x < SST_PROP_UNLOAD_REACH + 600; now_ms += 34) { x += 40; actual_pose(x,1.5f,20); execute(); }
+    unsigned places = sends, events = event_sends;
+    unlink_actor(); now_ms += 100; tick();
+    assert(!sst_prop_lifecycle_stats.breaks_sent && event_sends == events);
+    assert(sends == places + 1 && captured.phase == SST_PROP_PLACE && fabsf(captured.pos[0] - x) < .01f);
+    now_ms += 600; tick(); assert(sends == places + 1 && !sst_prop_lifecycle_stats.breaks_sent);
+    printf("profile%u: released object unloaded far from Link sends PLACE, not BREAK PASS\n", d->profile);
+}
+
 int main(int argc, char **argv) {
     unsigned mode = argc > 1 ? (unsigned)atoi(argv[1]) : 0;
     void (*cases[])(const SstPropNativeDescriptor *) = {quest_barrel_excluded, throw_stream_then_place,
-        thrown_object_breaks, long_roll, invalid_throw_places};
+        thrown_object_breaks, long_roll, invalid_throw_places, far_unload_places};
     const unsigned count = sizeof cases / sizeof cases[0];
     for (unsigned c = 1; c <= count; c++) {
         if (mode && mode != c) continue;

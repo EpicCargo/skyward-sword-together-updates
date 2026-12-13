@@ -22,7 +22,8 @@ extern "C" {
 #define SST_RIG_FRESH_TICKS 18
 // Head/face/hands joints and model-only parts are carried forward from older segment-1 data until a
 // newer one replaces them, but never from data older than this many ticks (about 1 s): a class the
-// sender stopped streaming is dropped instead of being drawn frozen on a moving body.
+// sender stopped streaming is dropped instead of being drawn frozen on a moving body. Exception: the
+// newest frame keeps them while its own segment 1 is still due (the previous frame got its own).
 #define SST_RIG_AUX_TICKS 30
 #define SST_RIG_PALETTE 400u
 enum { SST_RIG_BODY, SST_RIG_HEAD, SST_RIG_FACE, SST_RIG_HANDS, SST_RIG_CLASSES };
@@ -69,7 +70,8 @@ typedef struct {
 } SstRigFrame;
 size_t sst_rig_encode(const SstRigFrame *frame, unsigned segment, uint8_t *out, size_t capacity);
 bool sst_rig_decode(const uint8_t *in, size_t bytes, SstRigFrame *out, unsigned *segment);
-// Joint-wise slerp/lerp of two frames (classes present in both; parts from the nearer frame).
+// Joint-wise slerp/lerp of two frames. Head/face/hands and parts follow c (the newer frame): present in
+// both, blended; only in c, taken from c; only in a, dropped. The body blends when in both.
 void sst_rig_blend(const SstRigFrame *a, const SstRigFrame *c, float t, SstRigFrame *out);
 
 // ---- Remote (network thread receives, render thread prepares).
