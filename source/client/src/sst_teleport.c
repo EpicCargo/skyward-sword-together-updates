@@ -173,7 +173,7 @@ const char *sst_teleport_reason_text(SstTeleportReason reason) {
     case SST_TELEPORT_REASON_LOCAL_INSTANCE:return "Local area changed during teleport";
     case SST_TELEPORT_REASON_DEAD:return "Player is defeated";
     case SST_TELEPORT_REASON_INVALID:return "Player position is unavailable or invalid";
-    case SST_TELEPORT_REASON_BOSS:return "Player is in a boss encounter";
+    case SST_TELEPORT_REASON_BOSS:return "Player is in a boss fight";
     case SST_TELEPORT_REASON_TIMEOUT:return "Teleport timed out; try again after loading";
     case SST_TELEPORT_REASON_CANCELLED:return "Teleport cancelled";
     case SST_TELEPORT_REASON_DONE:return "Teleported to player";

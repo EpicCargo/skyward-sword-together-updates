@@ -1,0 +1,30 @@
+From 701ed33627d21090acbebd8c1bded78056e069fd Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Sun, 13 Dec 2026 17:13:42 -0500
+Subject: [PATCH] Multiplayer tab: name the Sync and catch up button in the
+ recovery help
+
+The recovery help line called the per-teammate button "Catch up"; the
+button is labelled "Sync and catch up". Text only.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/ui/multiplayer_tab.mm | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/runtime/ui/multiplayer_tab.mm b/runtime/ui/multiplayer_tab.mm
+index 511cbf6..a4f84bf 100644
+--- a/runtime/ui/multiplayer_tab.mm
++++ b/runtime/ui/multiplayer_tab.mm
+@@ -227,7 +227,7 @@ void tab_multiplayer(float scale) {
+     ImGui::SameLine();
+     if (ImGui::Button("Resync and reload area")) sst_world_request(SST_RECOVER_RELOAD, 0);
+     ImGui::EndDisabled();
+-    ImGui::TextWrapped("Stuck? Resync and reload area requests shared progress and waits for the host's cached state before refreshing doors and puzzles. Full-pouch, shop and choice rewards stay queued. Recovery waits for normal gameplay and cancels if the connection changes. Catch up loads a teammate's area entrance. Saves are backed up before remote progress is applied.");
++    ImGui::TextWrapped("Stuck? Resync and reload area requests shared progress and waits for the host's cached state before refreshing doors and puzzles. Full-pouch, shop and choice rewards stay queued. Recovery waits for normal gameplay and cancels if the connection changes. Sync and catch up loads a teammate's area entrance. Saves are backed up before remote progress is applied.");
+ 
+     SstPlayer ps[SST_MAX_PLAYERS];
+     int n = sst_net_players(ps, SST_MAX_PLAYERS);
+-- 
+2.43.0
+

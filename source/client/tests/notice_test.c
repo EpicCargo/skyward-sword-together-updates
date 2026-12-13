@@ -423,7 +423,7 @@ static void test_save_bind_notice(void) {
     sst_notice_observe(&st, &on, 100); CHECK(visible(&st, 100, v) == 0); // default: never mentioned
     on.save_paused = true; sst_notice_observe(&st, &on, 200);
     CHECK(has(&st, 200, SST_NOTICE_SAVE_PAUSED, "not the save file you joined with"));
-    CHECK(has(&st, 200, SST_NOTICE_SAVE_PAUSED, "Load that file again, or disconnect and join again"));
+    CHECK(has(&st, 200, SST_NOTICE_SAVE_PAUSED, "Load it or rejoin."));
     sst_notice_observe(&st, &on, 6000); CHECK(visible(&st, 6000, v) == 0); // once, not every frame
     // A link drop says nothing about the save ("resumed" would be wrong); the link notices keep
     // their own slot, and a pause still on when the link returns is said again.

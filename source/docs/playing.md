@@ -191,6 +191,32 @@ quest barrels excluded), 7a (catalogued vs uncatalogued chests); docs/world-sync
 controls" (catch-up rejects defeated players); docs/beedle-purchases.md (recipients keep rupees,
 wait until leaving the shop). -->
 
+## Multiplayer tab settings
+
+Every box in **ESC -> Multiplayer**, as it is labelled there. Each choice is saved.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| **Reconnect automatically** | on | Retries after a dropped link or a full session. |
+| **Use UDP for movement** | on | Smoother movement; falls back to TCP. Applies on the next connection. |
+| **Lock session to new players** | off | Host only, not saved. Refuses newcomers; players already in can reconnect. |
+| **Show player names** | on | Name tags above teammates. |
+| **Show remote characters** | on | Draws teammates in your game. |
+| **Hide teammates during my cutscenes** | off | See [below](#hiding-teammates-during-your-cutscenes). |
+| **Show connection notices** | on | The [in-game notices](#in-game-notices). |
+| **Share carried pots and barrels** | on | Pots and barrels row above. |
+| **Sync collected pickups** | on | Pickups row above. |
+| **Share story and permanent world progress** | on | Story, chests, rewards, songs and shop rows above. |
+| **Only share progress with the save file I joined with** | off | See [Save safety](#save-safety). |
+| **Share regular enemy damage and defeats** | on | Enemies row above. |
+| **Share regular enemy movement** | on | One player drives each area's enemies. |
+| **Sync enemy animations (experimental)** | off | See [below](#enemy-animation-sync-experimental). |
+| **Also match animation speed** | off | Only while animation sync is on. |
+
+<!-- Sources: engine/runtime/ui/multiplayer_tab.mm (Checkbox labels and tooltips; Lock is
+sst_host_lock, not in settings_save); client/src/sst_game.c g_sst defaults and settings keys.
+scripts/check-ui-strings.py fails when a tab checkbox is missing here or worded differently. -->
+
 ## In-game notices
 
 Short messages appear on screen for about 4 seconds during gameplay. They wait while a menu,
@@ -209,10 +235,10 @@ You can turn them off with **Show connection notices** in **ESC -> Multiplayer**
 | `Co-op join failed: REASON. HINT Retrying...` | Your first join didn't work yet and is retrying. The hint suggests a fix, such as `Check the address and the host's TCP port forward.` |
 | `Co-op join rejected: REASON.` | The host refused you for good, for example a wrong Room or Team, or a different build. |
 | `Co-op connected.` | You got in after an earlier failed attempt. |
-| `Co-op movement uses TCP: the host never answered UDP. Host: allow and forward UDP on the game port.` | You are playing fine, but movement may be less smooth. The host can forward UDP 7623. |
+| `Co-op movement uses TCP: the host never answered UDP. Host: forward UDP on the game port.` | You are playing fine, but movement may be less smooth. The host can forward UDP 7623. |
 | `Catching up with your team...` | After a join or reconnect, the team's progress is still arriving after 1.5 seconds of gameplay. It stays up until the catch-up ends. |
 | `Caught up (N story flags, M chests).` | That catch-up finished: the counts are what the host replayed, not only what was new to you. |
-| `Co-op progress paused: this is not the save file you joined with. ...` | Only with the save-file option on (see [Save safety](#save-safety)). Load that file again, or disconnect and join again. |
+| `Co-op progress paused: this is not the save file you joined with. Load it or rejoin.` | Only with the save-file option on (see [Save safety](#save-safety)). Load that file again, or disconnect and join again. |
 | `Co-op progress sharing resumed.` | Sharing is back after that pause. |
 
 A quick catch-up, or one that finishes on the title screen, shows nothing. If the link drops during a
