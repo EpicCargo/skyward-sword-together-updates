@@ -191,7 +191,7 @@ class SectionState(unittest.TestCase):
 HARNESS=r'''
 const fs=require('fs'),vm=require('vm');
 const input=JSON.parse(fs.readFileSync(0,'utf8'));
-const htmlWrites=[];const calls=[];const storage=Object.assign({},input.storage||{});
+const htmlWrites=[];const calls=[];const confirms=[];const storage=Object.assign({},input.storage||{});
 class El{
   constructor(tag,attrs){this.tagName=tag.toUpperCase();this.attrs=Object.assign({},attrs||{});this.children=[];this.parent=null;this._text='';this.listeners={};
     this.dataset={};for(const[k,v]of Object.entries(this.attrs))if(k.startsWith('data-'))this.dataset[k.slice(5).replace(/-([a-z])/g,(_,c)=>c.toUpperCase())]=v;
@@ -225,7 +225,7 @@ async function fetchStub(url,opts){const path=url.replace('/api/','');const b=op
   let r=path==='status'?[200,input.statuses[Math.min(statusCalls++,input.statuses.length-1)]]:responses[path]||[200,{ok:true}];return{ok:r[0]<400,status:r[0],json:async()=>r[1]}}
 const ctx={document:doc,fetch:fetchStub,location:{hash:'#token=T0K'},URLSearchParams,JSON,Object,Math,Error,String,Promise,
   localStorage:{getItem:k=>k in storage?storage[k]:null,setItem:(k,v)=>{storage[k]=String(v)}},
-  setTimeout:()=>0,setInterval:()=>0,confirm:()=>true,console};
+  setTimeout:()=>0,setInterval:()=>0,confirm:t=>{confirms.push(t);return input.confirm!==false},console};
 vm.createContext(ctx);
 const flush=async()=>{for(let i=0;i<20;i++)await new Promise(r=>setImmediate(r))};
 (async()=>{let thrown=null;try{vm.runInContext(input.script,ctx)}catch(e){thrown=String(e)}await flush();
@@ -234,7 +234,7 @@ const flush=async()=>{for(let i=0;i<20;i++)await new Promise(r=>setImmediate(r))
   const out={};for(const e of body.all()){const k=e.id||(e.attrs['data-action']&&'action:'+e.attrs['data-action'])||(e.attrs['data-online']&&'online:'+e.attrs['data-online']);
     if(k)out[k]={text:e.textContent,hidden:e.hidden,disabled:e.disabled,title:e.title,cls:e.className,open:e.open,value:e.value,attrs:e.attrs}}
   const rows=id=>{const t=doc.getElementById(id);return t?t.tBodies[0].children.map(tr=>tr.children.map(td=>({text:td.textContent,buttons:td.children.filter(c=>c instanceof El).map(b=>({text:b.textContent,disabled:b.disabled,title:b.title}))}))):[]};
-  process.stdout.write(JSON.stringify({els:out,calls,storage,htmlWrites,thrown,active:doc.activeElement&&doc.activeElement.id,recent:rows('recent'),backups:rows('backups'),body:body.children.map(c=>c.textContent)}))})();
+  process.stdout.write(JSON.stringify({els:out,calls,confirms,storage,htmlWrites,thrown,active:doc.activeElement&&doc.activeElement.id,recent:rows('recent'),backups:rows('backups'),body:body.children.map(c=>c.textContent)}))})();
 '''
 
 EVIL='<img src=x onerror=alert(1)>'
@@ -263,8 +263,8 @@ class PageScript(unittest.TestCase):
         cls.tmp=tempfile.TemporaryDirectory();cls.harness=Path(cls.tmp.name)/'harness.js';cls.harness.write_text(HARNESS)
     @classmethod
     def tearDownClass(cls):cls.tmp.cleanup()
-    def run_page(self,st,steps=(),responses=None,storage=None):
-        payload=json.dumps({'nodes':self.nodes,'script':self.script,'statuses':st if isinstance(st,list) else [st],'steps':list(steps),'responses':responses or {},'storage':storage or {}})
+    def run_page(self,st,steps=(),responses=None,storage=None,confirm=True):
+        payload=json.dumps({'nodes':self.nodes,'script':self.script,'statuses':st if isinstance(st,list) else [st],'steps':list(steps),'responses':responses or {},'storage':storage or {},'confirm':confirm})
         p=subprocess.run([shutil.which('node'),str(self.harness)],input=payload,capture_output=True,text=True,timeout=60)
         self.assertEqual(p.returncode,0,p.stderr);r=json.loads(p.stdout)
         self.assertIsNone(r['thrown']);self.assertEqual(r['htmlWrites'],[]);return r
@@ -364,5 +364,20 @@ class PageScript(unittest.TestCase):
     def test_quit_replaces_page_with_text(self):
         r=self.run_page(status(),steps=[{'id':'quit','click':True}])
         self.assertEqual(r['body'],['Launcher closed.','You can close this tab.']);self.assertEqual(r['calls'][-1]['path'],'quit')
+        self.assertEqual(r['confirms'],[])
+
+    def test_quit_asks_first_while_a_room_is_open(self):
+        hosting=status(online={'state':'online','code':'K7QM3X','role':'host','message':'Room open'})
+        r=self.run_page(hosting,steps=[{'id':'quit','click':True}],confirm=False)
+        self.assertEqual(len(r['confirms']),1);self.assertIn('closes your online room',r['confirms'][0])
+        self.assertNotIn('quit',[c['path'] for c in r['calls']])
+        r=self.run_page(hosting,steps=[{'id':'quit','click':True}]);self.assertEqual(r['calls'][-1]['path'],'quit')
+
+    def test_game_folder_problem_shows_under_the_field_and_opens_settings(self):
+        r=self.run_page(status(game_dir_problem=EVIL));e=r['els']
+        self.assertEqual(e['game-dir-problem']['text'],EVIL);self.assertFalse(e['game-dir-problem']['hidden'])
+        self.assertTrue(e['settings']['open']);self.assertEqual(e['game_dir']['attrs'].get('aria-invalid'),'true')
+        r=self.run_page(status(game_dir_problem=''));e=r['els']
+        self.assertTrue(e['game-dir-problem']['hidden']);self.assertFalse(e['settings']['open'])
 
 if __name__=='__main__':unittest.main()

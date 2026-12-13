@@ -12,11 +12,13 @@ is not validated for this session. Small pots replicate: peers see pickup, carry
 put-down, throws and breaks. A normal barrel's remote carry was seen live once; big pots use the same path but
 have not been tested live yet. Quest barrels stay local on purpose.
 
-1. Launch `scripts/play.sh` and open Multiplayer in the settings menu.
-2. Enter your name. In the built-in host, a blank Room and `public` select the same default room.
+1. Start SST from the launcher (**Update & Play**; from a source build, `scripts/play.sh`) and open
+   **ESC -> Multiplayer**.
+2. Enter your **Name**. In the built-in host, a blank Room and `public` select the same default room.
    Other room names remain case-sensitive and must match exactly. Team values must also match.
 3. The host presses **Host game**. The default port is **7623** (TCP, with optional UDP movement).
-4. Friends enter the host's reachable IPv4 address, such as `192.168.1.50:7623`, and press **Join game**.
+4. Friends enter the host's reachable IPv4 address, such as `192.168.1.50:7623`, in **Host address**
+   and press **Join game**.
 5. Load your own saves and enter the same stage, room and scene layer to see each other.
 
 For LAN play, use the host PC's LAN address. Across the internet, the host address must be reachable
@@ -65,8 +67,8 @@ Host, before inviting anyone:
    | Public, but different from the website | Carrier-grade NAT, or a VPN on this PC: turn the VPN off and compare again. |
    | No IPv4 at all (IPv6 only, DS-Lite) | The in-game host listens on IPv4 only. Use Plan B. |
 
-3. Close the game, then run `node server/relay.js --selftest --wan WAN-IP --public WEBSITE-IP` on the
-   host PC (needs Node 18+). It binds TCP and UDP 7623, completes a local handshake, answers a UDP
+3. Optional, for players with the SST source and Node 18+: close the game, then run
+   `node server/relay.js --selftest --wan WAN-IP --public WEBSITE-IP` on the host PC. It binds TCP and UDP 7623, completes a local handshake, answers a UDP
    movement probe, labels this PC's addresses (home network, VPN, public) and gives the router verdict
    from the table above. Nothing leaves the PC. `RESULT: PASS` means this PC can host on that port.
    `RESULT: FAIL` after a `FAIL ROUTER:` line means direct hosting cannot work: use Plan B.
@@ -158,7 +160,7 @@ simulated delay and loss. Separate-PC internet play remains unverified. See
 ## Launcher room codes
 
 **Host & Play** in the launcher creates an online room and shows a six-character code such as `K7QM3X`.
-Friends type it under **Join & Play**. Codes use letters and the digits 2-9, never 0, 1, I or O.
+Friends type it into **Room code from a friend** and click **Join & Play**. Codes use letters and the digits 2-9, never 0, 1, I or O.
 Case, spaces and dashes are ignored, and so are full-width (IME) letters and the invisible characters
 some chat apps add when you copy a code. No router setup is needed. The host PC still runs the game's host.
 A room ends when the host leaves or 6 hours after it was created; then the host creates a new one.
@@ -177,6 +179,7 @@ never launches the game:
 | `Too many room connections from this network...` | The service's rate limit. Wait a minute. |
 | `The host left the room...` / `The room expired (rooms last 6 hours)...` | Shown after joining when the room ends. Create a new room. The host's own launcher words each room closure for the host and always ends with creating a new room. |
 | `The online room service uses a different room version...` | Update SST through the launcher. |
+| `The SST room server could not be reached...` / `The SST room server refused...` | No internet, or a firewall, proxy or antivirus web filter blocks it (a refused room code can also be full, closed or expired). Nothing was started. Fix the connection and click the button again, or play by address (**Connect by address**). |
 
 ## Optional standalone relay
 
