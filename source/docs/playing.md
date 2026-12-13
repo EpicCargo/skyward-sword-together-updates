@@ -161,11 +161,14 @@ stays local. Each kind of sharing can be switched off in **ESC -> Multiplayer**.
 | Chests and rewards | Supported rewards reach everyone: heart pieces, small keys, dungeon maps, boss keys, most tools and traversal items, medals, pouch upgrades, Gratitude Crystals and NPC crystal rewards. A chest never pays twice. Dungeon items arrive when you enter that dungeon. Rupees and materials from chests stay with the player who opened it; teammates only see it as opened. Boss heart containers and unsupported chests stay personal. |
 | Pickups | Supported items lying in the world (rupees, hearts, arrows, bombs, materials and similar) go only to the player who picks them up and disappear for teammates. Dropped items are still being added. |
 | Pots and barrels | Small pots are shared: teammates see you pick up, carry, put down, throw and break them. If two players grab the same pot, the host gives it to one and the other puts it down. Barrels use the same path and were checked once live; big pots are not verified yet. Quest barrels stay local. |
-| Enemies | Regular enemies share damage and defeats. In each area one player drives enemy movement and the others follow; this passes to someone else when that player leaves. Bosses, minibosses and Silent Realm trials stay separate: each player does their own. |
+| Enemies | Regular enemies share damage and defeats. In each area one player drives enemy movement and the others follow; this passes to someone else when that player leaves. Bosses, minibosses and Silent Realm trials stay separate: each player plays their own. A finished trial still gives the whole team its reward and completion. |
 | Your death | Your death and Continue screen happen in your own game. A pot you were carrying is put down for teammates. You can't catch up to a teammate who is currently defeated. |
 | Songs and sword | Learned songs are shared. Sword progress keeps your strongest earned tier. Story cutscenes for them stay local. If your sword model looks old, reload the area. |
 | Shop | Beedle's Life Medal, heart piece and Bug Medal, pouch upgrades, extra wallets, and the first shield and spare-ammo pouch of each type are shared once. Everyone keeps their own rupees. Other purchases stay personal. Shared shop rewards arrive after you leave the shop or Bazaar. |
 | Looks | Remote players currently appear with your own outfit and equipment. |
+
+For the main quest in order, with what to watch out for in each part, see the
+[co-op playthrough guide](co-op-playthrough.md).
 
 Rewards wait while a menu, map, dialogue or cutscene is open, or while you are in a boss fight or
 Silent Realm. The Multiplayer tab shows what is waiting. If something looks stuck, use
