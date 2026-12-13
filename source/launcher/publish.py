@@ -16,7 +16,7 @@ def source_protocol(root:Path=Path(__file__).resolve().parents[1])->int:
 def zip_date()->tuple:
     """Fixed member time so the same inputs give the same ZIP bytes; SOURCE_DATE_EPOCH overrides 1980-01-01."""
     epoch=os.environ.get('SOURCE_DATE_EPOCH')
-    if epoch and epoch.isdigit():return max(time.gmtime(int(epoch))[:6],(1980,1,1,0,0,0))
+    if epoch and epoch.isdigit():return max(time.gmtime(min(int(epoch),4354819198))[:6],(1980,1,1,0,0,0))  # ZIP dates end 2107-12-31 23:59:58
     return (1980,1,1,0,0,0)
 
 def zip_add(z:zipfile.ZipFile,arcname:str,path:Path|None=None,data:bytes|None=None,executable:bool|None=None):
