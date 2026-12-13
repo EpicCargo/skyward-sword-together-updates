@@ -1,0 +1,158 @@
+# Debug, test and diagnostic switches
+
+Release-hardening inventory (2026-12-13, engine patches 0001-0125, protocol 47). It lists every
+switch that is not a normal player setting, how it can be turned on, what it can harm, and how a
+release build guards it.
+
+## How a switch can be turned on
+
+- **Environment variable only.** Nearly everything below. The Windows launcher starts the game
+  with the launcher's own environment plus `LARECOMP_DATA_ROOT`, `SST_BUILD_JOBS` and, for an
+  online room, `SST_AUTOCONNECT`, `SST_AUTOHOST` and the `SST_SESSION_*` values. It has no option,
+  config key or command line that adds a debug switch. A player gets one only by setting a variable
+  in Windows or in a shell before starting the launcher or `skyrecomp.exe`.
+- **Request file.** Dev commands are read from a file whose path comes from an environment
+  variable, so they need the variable first.
+- **Settings file (`skyrecomp.ini`).** Only the `sst_*` keys behind the Multiplayer tab, plus the
+  base engine's keys. None of them is a debug switch (see "Base engine" for the one that was).
+- **In-game menu.** ESC > Developer. Diagnostics are read-only. Movement and travel tools are now
+  gated (next section).
+
+## Release gate
+
+`sst_dev_tools_unlocked()` (`client/src/sst_dev_tools.c`) is true only when the process started
+with `LARECOMP_DEBUG_DATA` set (any value, the test-harness switch) or `SST_DEV_TOOLS=1`.
+
+| Tool | Normal play | Unlocked |
+| --- | --- | --- |
+| Moon jump, Noclip (Developer tab, `moon`/`noclip` dev commands) | hidden; `sst_dev_set_controls` and `sst_dev_controls` force both off | available |
+| Teleport anywhere (Developer tab, `warp` dev command) | hidden; `sst_dev_queue_destination` refuses, the game thread refuses again | available |
+| Teleport to player (Multiplayer tab) | available, a normal feature | available |
+| Developer diagnostics, Copy diagnostics | available | available |
+
+Why: free travel and noclip let one player reach story triggers out of order, and with progress
+sharing on those flags reach the whole team. Tests: `client/tests/dev_tools_test.c`,
+`scripts/tests/test_release_gate.py`.
+
+## Warning when a switch is active
+
+At start-up the client writes one line naming every active switch of the table in
+`sst_dev_tools.c`, for example:
+
+    [sst-debug] WARNING: 3 debug switches active, not a normal play session: LARECOMP_DEBUG_DATA SST_ENEMY_PROBE SST_TRACE | heavy probes can lower the frame rate | test commands can change this save and the team's shared progress
+
+The same line is shown at the top of ESC > Developer, a short form goes to `sst-netdiag.log`, Copy
+diagnostics includes the names, and the line repeats every ten minutes while a heavy probe is on.
+Nothing is printed in a clean session.
+
+## Dev commands (`SST_DEV_REQUEST_FILE`, engine `runtime/hle/sst_dev.c`)
+
+Needs `LARECOMP_DEBUG_DATA` **and** `SST_DEV_REQUEST_FILE=<path>`. The file holds one command and
+is deleted when read. No menu, launcher or settings path reaches these.
+
+| Command | Effect | Risk |
+| --- | --- | --- |
+| `storyflag <id> <0\|1>` | sets or clears a live story flag through the game's own setter, after a save backup | **changes this save; a rise is sampled and shared with the team like a played one** |
+| `warp <index>` | Teleport anywhere to a catalogue arrival | out-of-order story triggers, shared as above |
+| `peer <id>` | Teleport to player | same as the menu button |
+| `moon <0\|1>`, `noclip <0\|1>`, `speed <n>` | movement tools | sequence breaks |
+| `place <x> <z> [yaw]` | writes Link's position | can place Link out of bounds |
+| `kill`, `hp <n>` | writes current health | kills or heals the local player |
+| `throwpoke <n>`, `watchp <off> <len>` | throw-gesture override, write watch on the player | test plumbing; `watchp` is slow |
+| `rejoin` | joiner drops and reconnects | brief resync |
+
+`SST_RECOVERY_FILE=<path>` accepts `resync`, `reload` and `peer <id>` without the debug switch;
+these are the same recovery actions as the menu. Its fault injections (`shop-proof`, `bug-proof`,
+`ammo-proof`, `shield-proof`, `sword-proof`, `enemy-delay`, `enemy-zero`, `enemy-hold-health`,
+their `-resume` forms, `scene-history-reload`) need `LARECOMP_DEBUG_DATA` and deliberately corrupt
+local shop/ammo/enemy state to test repair. `SST_PICKUP_TEST_FILE=<path>` (with
+`LARECOMP_DEBUG_DATA`) spawns a real item pickup next to Link: free items, shared if picked up.
+
+## SST switches
+
+Gate: "debug" means the switch does nothing without `LARECOMP_DEBUG_DATA`. All are environment
+only. Classes: P changes save or shared progress, H heavy, L logging, T test plumbing.
+
+| Switch | Class | What it does | Gate | Risk |
+| --- | --- | --- | --- | --- |
+| `LARECOMP_DEBUG_DATA` | P T | master test switch: unlocks dev commands, fault injection, probes, developer tools | itself | everything below it |
+| `SST_DEV_TOOLS=1` | P | unlocks Moon jump, Noclip, Teleport anywhere in the Developer tab only | itself | sequence breaks shared with the team |
+| `SST_DEV_REQUEST_FILE` | P T | dev command mailbox (above) | debug | save and team progress |
+| `SST_STORY_TRIAL=<ids>` | P | adds up to 16 story IDs to the shared set (research) | debug | shares story flags the policy holds back; a teammate without the same list ignores them (`sst_world_flag_allowed` filters on receive) |
+| `SST_RECOVERY_FILE` | P T | recovery mailbox and fault injection (above) | faults: debug | local state faults |
+| `SST_PICKUP_TEST_FILE` | P T | spawns an item (above) | debug | free items |
+| `SST_ENEMY_PROBE=1`, `SST_ENEMY_PROBE_WINDOW` | H | enemy layout probe (engine patch 0060): scans actor memory every tick | debug | **about 0.2 fps** in the live harness; read-only |
+| `SST_MESH_CENSUS=1` | H | hashes and logs gameplay draw geometry (`sst_census.c`) | none | lower fps, large log; read-only |
+| `SST_POSE_PROBE=1`, `SST_POSE_PROBE_DIR`, `SST_POSE_CONTROLS` | H | native pose capture to a file (`sst_pose_probe.c`) | debug, absolute directory | disk writes per frame; read-only |
+| `SST_TEST_PEER_DEPTH_LOG`, `SST_TEST_PEER_DEPTH_CONTROL` | H T | per-draw CSV of peer depth state, depth override | debug | fps, wrong peer depth |
+| `SST_TRACE=1` | L | `[sst-*]` trace lines about once a second per subsystem | none | log growth only |
+| `SST_PERF=1` | L | `[sst-perf]` bridge timing every 2 s | none | none measurable |
+| `SST_PROP_TRACE`, `SST_THROW_TRACE` | L | carried-object and throw-gesture traces | none | log growth |
+| `SST_NO_PLAYER_READ` | T | disables every read of the player: no co-op pose, tools or sync | none | co-op silently inert |
+| `SST_PREVIEW_FILE` | T | one screenshot when the file appears | none | none |
+| `SST_SOURCE74_HIDE_SWITCH`, `SST_VIS71_METHODS`, `SST_VIS71_SEGMENT`, `SST_VIS72_MODEL_METHODS`, `SST_VIS73_QUEUE_MODELS`, `SST_VIS73_QUEUE_LOG`, `SST_VIS73_QUEUE_SWITCH` | T | first-person/source-model research hooks and logs | debug, except the hide switch file | can hide the local model; logs |
+| `SST_TEST_MODEL_BIRTH_LOG`, `SST_TEST_MODEL_RECOVERY`, `SST_TEST_SOURCE_GPU_DRAIN`, `SST_TEST_SOURCE_GPU_DEFER`, `SST_TEST_SOURCE_HARD_STOP`, `SST_TEST_DELAY_SOURCE_REQUEST`, `SST_TEST_DELAY_SOURCE_EXECUTE`, `SST_TEST_RECOVERY_OLD_RECORD`, `SST_TEST_AVATAR_REQUEST`, `SST_TEST_RIGID_DROP_FILE` | T | renderer and avatar fault injection for isolated verification | debug, except `SST_TEST_MODEL_RECOVERY` with `SST_TEST_SOURCE_GPU_DRAIN`, which turn on the first-person model recovery path alone | visual faults only |
+
+Not debug switches (session plumbing or opt-in features, listed so nothing is unexplained):
+`SST_AUTOCONNECT`, `SST_AUTOHOST`, `SST_HOST_BIND`, `SST_SESSION_SERVER`, `SST_SESSION_ROOM`,
+`SST_SESSION_ROLE`, `SST_SESSION_LEASE_FILE`, `SST_CONNECT_TIMEOUT_MS`,
+`SST_HANDSHAKE_TIMEOUT_MS`, `SST_BUILD_JOBS`, `SST_NETDIAG_LOG` (path, or `off`),
+`SST_NO_NOTICES`, `SST_HIDE_PEERS_IN_EVENTS`, `SST_FIRST_PERSON_AVATARS`, `SST_SAVE_BIND`,
+`SST_QUEST_HOLD`, `SST_PROP_REVOKE_PUTDOWN`, `SST_ENEMY_ANIM`, `SST_ENEMY_RATE`,
+`SST_ENEMY_ANIM_POLICY`, `SST_ENEMY_ANIM_DRYRUN` (logs frame writes instead of making them).
+`SST_QUEST_HOLD` and the enemy animation switches change what a team shares, so every player
+should use the same values; both print a boot line.
+
+## Base engine (`LARECOMP_*`)
+
+The engine carries about 200 `LARECOMP_*` variables from its Link's Awakening origin. All are
+environment only and unsupported in play. Those that matter for a co-op session:
+
+| Switches | Class | Risk |
+| --- | --- | --- |
+| `LARECOMP_INPUT`, `LARECOMP_INPUT_FILE`, `LARECOMP_HOST_INPUT`, `LARECOMP_NO_USER_INPUT`, `LARECOMP_BIND_TEST` | T | scripted input; the controller is ignored and the start screen is skipped |
+| `LARECOMP_GAME_LIB` | T | loads another game library |
+| `LARECOMP_VK_VALIDATION`, `LARECOMP_VK_TRACE`, `LARECOMP_VK_PROF`, `LARECOMP_FNPROF`, `LARECOMP_TRACE_SVC`, `LARECOMP_PROF_SVC`, `LARECOMP_SYNC_ALL`, `LARECOMP_SLOW_FRAME_MS`, `LARECOMP_SCREENSHOT_EVERY`, `LARECOMP_UNBUFFERED_LOG`, `LARECOMP_TEST_COUNTER_DELAY_MS` | H | lower frame rate |
+| `LARECOMP_TICK_SCALE` | H T | changes the game clock; a session desyncs in time |
+| `LARECOMP_WINDOW_SHOT`, `LARECOMP_EXIT_AFTER_SHOT`, `LARECOMP_HIDDEN`, `LARECOMP_NO_AUDIO` | T | hidden window, exit after a screenshot, no sound |
+| `LARECOMP_LOG_*`, `LARECOMP_AUDIO_*`, `LARECOMP_DUMP_*`, `LARECOMP_WATCH_*` | L | logs and dumps |
+
+Link's Awakening save hooks: `LARECOMP_GIVE_ITEM`, `LARECOMP_POKE`, the queued warps
+(`LARECOMP_WARP_AT`, `LARECOMP_WARP_ON_LOAD` queue for every game, but only that game applies
+them) and the chamber/dig hooks act only for that game (`g_is_las`). The save-editor and cheat hooks did not:
+`cheat_hearts`, `cheat_ammo`, `cheat_rupees` in the settings file (or `LARECOMP_CHEATS`) wrote
+Link's Awakening save offsets into Skyward Sword memory every frame, with no check of what is
+stored there. `LARECOMP_SAVE_MAX_AT`, `LARECOMP_POKE_SAVE` and `LARECOMP_SET_FLAGS` did the same
+whenever the bytes there happened to pass that game's save signature. The cheat keys were the one
+harmful switch found that a settings file alone could reach. Engine patch 0125 makes
+`save_editor_frame` and `cheats_frame` return unless the loaded game is Link's Awakening. The Cheats, Warp, Save Editor and Randomizer
+tabs are not in this build's menu.
+
+Not traced to the end, env only unless noted: `LARECOMP_SET8`, `LARECOMP_ADDF`,
+`LARECOMP_MEMDUMP`, `LARECOMP_DUMP_MEM` and the other Link's Awakening test hooks in
+`runtime/hle/warp.c` and `escape.c`. Still open: `rando_seed` in the settings file (or
+`LARECOMP_RANDO_SEED`) makes `rando_boot` apply a Link's Awakening seed's data patches to the
+loaded game when a `rando/<seed>` folder exists in the data folder. It is not gated by game. A
+Skyward Sword player has no such folder unless they copy one in.
+
+## Test harness
+
+`launch-client.ps1` always sets `LARECOMP_DEBUG_DATA=1`, `SST_DEV_REQUEST_FILE`, `SST_TRACE`,
+`SST_THROW_TRACE`, `SST_PERF` and `SST_PROP_TRACE`, so `storyflag`, `warp`, `moon`, `noclip` and
+the probes keep working there, and every harness log now starts with the `[sst-debug]` line. No
+existing log line changed.
+
+The Python test runners read their own variables (`SST_TEST_HOST_COMMAND`,
+`SST_TEST_CLIENT_COMMANDS`, `SST_UDP_*`, `SST_TEST_RELAY`, `SST_TEST_GAME`). The game never reads
+them.
+
+## Residual exposure
+
+- `rando_seed` (above) is the one settings-file path left ungated.
+
+- A player who sets `LARECOMP_DEBUG_DATA` or `SST_DEV_TOOLS=1` on their own machine can still
+  change story state that their client then shares. Teammates cannot tell: protocol 47 carries no
+  debug marker, and adding one needs a protocol bump. The sender's log, netdiag file and Developer
+  tab show the warning.
+- `SST_MESH_CENSUS`, `SST_TRACE`, `SST_PERF` and the trace switches are not behind the debug
+  switch; they are read-only and are named by the warning.

@@ -7,6 +7,8 @@
 #include "sst_animation.h"
 #include "sst_avatar.h"
 #include "sst_pose_probe.h"
+#include "sst_dev_tools.h"
+#include "sst_netdiag.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -476,12 +478,30 @@ void sst_game_reset(void) {
     g_avatar_instance = 0;
 }
 
+// A debug, test or diagnostic switch must never stay on unnoticed (docs/debug-switches.md): one
+// warning line at start-up, in sst-netdiag.log, and again every ten minutes while a heavy probe runs.
+static uint64_t g_debug_warned_ms;
+static void debug_switch_warning(bool start) {
+    uint64_t now = sst_now_ms();
+    if (!start && now - g_debug_warned_ms < 600000) return;
+    g_debug_warned_ms = now;
+    char line[768]; unsigned risk = 0;
+    unsigned count = sst_debug_switches_banner(line, sizeof line);
+    if (!count) return;
+    sst_debug_switches_active(NULL, 0, &risk);
+    if (!start && !(risk & SST_SWITCH_HEAVY)) return;
+    fprintf(stderr, "[sst-debug] %s\n", line);
+    if (start) sst_netdiag_event("debug switches active: %u%s%s (names in the game log)", count,
+        risk & SST_SWITCH_HEAVY ? ", heavy probe" : "", risk & SST_SWITCH_PROGRESS ? ", progress tools" : "");
+}
+
 void sst_frame(uint64_t frame) {
     sst_world_configure(g_sst.sync_progress, g_sst.sync_enemies);
     sst_motion_configure(g_sst.sync_enemy_motion && g_sst.sync_enemies);
     if (!g_initialized) {
         g_initialized = true;
         sst_pose_probe_start(read_probe_tracks,NULL);
+        debug_switch_warning(true);
         const char *connect = getenv("SST_AUTOCONNECT");
         const char *hosting = getenv("SST_AUTOHOST");
         if (hosting && !strcmp(hosting, "1")) {
@@ -490,6 +510,7 @@ void sst_frame(uint64_t frame) {
         } else if (connect && !strcmp(connect, "1") && !connect_launcher_session()) sst_connect();
     }
     uint64_t now = sst_now_ms();
+    debug_switch_warning(false);
     if (atomic_load(&g_session_active) && now - g_session_lease_check >= 250) {
         g_session_lease_check = now;
         const char *lease = getenv("SST_SESSION_LEASE_FILE");

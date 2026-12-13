@@ -1,0 +1,110 @@
+From 63d81ed23c1df6b50b38aaf8508dff04f41673b5 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Sun, 13 Dec 2026 17:12:56 -0500
+Subject: [PATCH] Release gate: developer travel needs a debug switch, LA save
+ hooks stay off SSHD
+
+The Developer tab showed Moon jump, Noclip and Teleport anywhere to every
+player. It now draws them only when sst_dev_tools_unlocked() (started with
+LARECOMP_DEBUG_DATA or SST_DEV_TOOLS=1); the game thread refuses a queued
+destination request the same way. Diagnostics and Teleport to player are
+unchanged. The tab and Copy diagnostics name any active debug switch.
+
+save_editor_frame and cheats_frame ran for Skyward Sword because
+game_in_play() is true for every game but Link's Awakening. cheat_hearts,
+cheat_ammo and cheat_rupees in the settings file (or LARECOMP_CHEATS) then
+wrote that game's live-save offsets into SSHD memory every frame; the
+SAVE_MAX_AT, POKE_SAVE and SET_FLAGS hooks did so whenever the bytes there
+passed the save signature. Both functions now return unless the loaded game
+is Link's Awakening.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ runtime/hle/sst_dev.c       |  2 ++
+ runtime/ui/cheats.mm        |  2 +-
+ runtime/ui/developer_tab.mm | 20 +++++++++++++++++---
+ runtime/ui/save_editor.mm   |  4 ++++
+ 4 files changed, 24 insertions(+), 4 deletions(-)
+
+diff --git a/runtime/hle/sst_dev.c b/runtime/hle/sst_dev.c
+index 2eae596..b47db40 100644
+--- a/runtime/hle/sst_dev.c
++++ b/runtime/hle/sst_dev.c
+@@ -246,6 +246,8 @@ static void dev_update(Cpu *c) {
+         pending=request;pending_since=request.queued_ms;clear_motion();
+         if(now<pending_since || now-pending_since>SST_TELEPORT_WAIT_TIMEOUT_MS){finish(false,"Teleport request expired");in_dev=false;return;}
+         if(!bindings){finish(false,"Developer tools require the supported SSHD 1.0.0 build");in_dev=false;return;}
++        // Release gate, second check: only Teleport to player is a normal feature (sst_dev_tools.h).
++        if(request.kind!=SST_DEV_PEER && !sst_dev_tools_unlocked()){finish(false,"Developer travel is off in normal play");in_dev=false;return;}
+         if(request.kind==SST_DEV_PEER) {
+             SstPlayer peers[SST_MAX_PLAYERS];int n=sst_net_players(peers,SST_MAX_PLAYERS);bool begun=false,present=false;
+             for(int i=0;i<n;i++)if(peers[i].active && peers[i].id==request.peer)present=true;
+diff --git a/runtime/ui/cheats.mm b/runtime/ui/cheats.mm
+index 44ab651..001f182 100644
+--- a/runtime/ui/cheats.mm
++++ b/runtime/ui/cheats.mm
+@@ -33,7 +33,7 @@ static void fill_ammo(uint32_t count_off, int item_bit, int up_bit, int base_cap
+ 
+ // Once per presented frame (render thread), from save_editor_frame.
+ extern "C" void cheats_frame(void) {
+-    if (!game_in_play()) return;
++    if (!g_is_las || !game_in_play()) return;  // LIVE_SAVE is the Link's Awakening layout only
+     static int env = -1;  // LARECOMP_CHEATS=hearts,ammo,rupees: force on for tests (not saved)
+     if (env < 0) {
+         const char *e = getenv("LARECOMP_CHEATS");
+diff --git a/runtime/ui/developer_tab.mm b/runtime/ui/developer_tab.mm
+index 701b514..f24ffe3 100644
+--- a/runtime/ui/developer_tab.mm
++++ b/runtime/ui/developer_tab.mm
+@@ -154,6 +154,9 @@ void build_report(const Diagnostics &d, Report &r) {
+         d.census.entries, d.census.unknown_entries, d.census.unknown_on_wrist,
+         (unsigned long long)d.census.lines, (unsigned long long)d.census.suppressed,
+         d.event_count, d.events_dropped);
++    char debug_names[640];unsigned debug_risk=0,debug_count=sst_debug_switches_active(debug_names,sizeof debug_names,&debug_risk);
++    r.add("Debug switches: %u%s%s%s%s\nDeveloper travel tools: %s\n",debug_count,debug_count?" (":"",debug_names,debug_count?")":"",
++        debug_risk&SST_SWITCH_HEAVY?" heavy":"",sst_dev_tools_unlocked()?"unlocked":"locked");
+     r.add("Target FPS: %d\nRemote characters: %s\nLocal gameplay sample: %s\n",
+         d.frame_rate, d.avatars ? "shown" : "hidden", d.local_valid ? "valid" : "unavailable");
+     if (d.local_valid) {
+@@ -348,9 +351,20 @@ void tab_developer(float scale) {
+         initialized = true;
+     }
+ 
+-    ImGui::TextUnformatted("Developer tools");
+-    draw_movement_tools(scale);
+-    draw_destination_tools(scale);
++    // Release gate (SST docs/debug-switches.md): movement and free travel are development tools.
++    // A normal session sees diagnostics only; sst_dev_tools.c refuses the requests as well.
++    char debug_banner[768];
++    if(sst_debug_switches_banner(debug_banner,sizeof debug_banner)) {
++        ImGui::PushStyleColor(ImGuiCol_Text,ImVec4(1.f,.72f,.25f,1.f));
++        ImGui::TextWrapped("%s",debug_banner);
++        ImGui::PopStyleColor();
++        ImGui::Separator();
++    }
++    if(sst_dev_tools_unlocked()) {
++        ImGui::TextUnformatted("Developer tools");
++        draw_movement_tools(scale);
++        draw_destination_tools(scale);
++    }
+     SstDevStatus tool_status=sst_dev_status();
+     if(tool_status.message[0])ImGui::TextWrapped("%s",tool_status.message);
+     ImGui::Separator();
+diff --git a/runtime/ui/save_editor.mm b/runtime/ui/save_editor.mm
+index 7685f01..30ffbfe 100644
+--- a/runtime/ui/save_editor.mm
++++ b/runtime/ui/save_editor.mm
+@@ -302,6 +302,10 @@ extern "C" void save_editor_file_read(const char *path, uint64_t addr, int64_t o
+ extern "C" void cheats_frame(void);      // cheats.mm
+ extern "C" void difficulty_frame(void);  // difficulty.mm
+ extern "C" void save_editor_frame(uint64_t frame) {
++    // Link's Awakening only: every hook below (the cheat_* settings keys, LARECOMP_CHEATS, SAVE_MAX_AT,
++    // POKE_SAVE, SET_FLAGS, WATCH_SAVE) writes or watches that game's live-save address. Skyward Sword
++    // has other data there, so a stray key or switch must not reach it (SST docs/debug-switches.md).
++    if (!g_is_las) return;
+     cheats_frame();
+     difficulty_frame();
+     static int watch = -1;  // LARECOMP_WATCH_SAVE=<lo>,<hi> (save offsets): log code touching that range
+-- 
+2.43.0
+

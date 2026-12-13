@@ -2,7 +2,9 @@
 #include "sst_destinations.h"
 #include <math.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static pthread_mutex_t mutex=PTHREAD_MUTEX_INITIALIZER;
@@ -10,8 +12,23 @@ static SstDevControls controls={.flight_speed=600};
 static SstDevRequest request;
 static SstDevStatus status;
 static uint32_t serial;
-SstDevControls sst_dev_controls(void) { pthread_mutex_lock(&mutex);SstDevControls out=controls;pthread_mutex_unlock(&mutex);return out; }
+static atomic_int unlocked_cache=-1;
+bool sst_dev_tools_gate(const char *debug_data,const char *dev_tools) {
+    // Any LARECOMP_DEBUG_DATA value counts, exactly as the dev request file reader treats it.
+    return debug_data || (dev_tools && dev_tools[0]=='1' && !dev_tools[1]);
+}
+bool sst_dev_tools_unlocked(void) {
+    int value=atomic_load(&unlocked_cache);
+    if(value<0){value=sst_dev_tools_gate(getenv("LARECOMP_DEBUG_DATA"),getenv("SST_DEV_TOOLS"));atomic_store(&unlocked_cache,value);}
+    return value!=0;
+}
+SstDevControls sst_dev_controls(void) {
+    pthread_mutex_lock(&mutex);SstDevControls out=controls;pthread_mutex_unlock(&mutex);
+    if(!sst_dev_tools_unlocked())out.moon_jump=out.noclip=false;
+    return out;
+}
 void sst_dev_set_controls(SstDevControls value) {
+    if(!sst_dev_tools_unlocked())value.moon_jump=value.noclip=false;
     if(!isfinite(value.flight_speed))value.flight_speed=600;
     value.flight_speed=fmaxf(50,fminf(3000,value.flight_speed));
     pthread_mutex_lock(&mutex);controls=value;pthread_mutex_unlock(&mutex);
@@ -23,7 +40,7 @@ static bool queue(SstDevRequest value) {
     pthread_mutex_unlock(&mutex);return accept;
 }
 bool sst_dev_queue_destination(size_t index) {
-    if(!sst_destination_at(index))return false;
+    if(!sst_dev_tools_unlocked() || !sst_destination_at(index))return false;
     return queue((SstDevRequest){.kind=SST_DEV_DESTINATION,.destination=index});
 }
 bool sst_dev_queue_peer(uint16_t peer) {
@@ -59,6 +76,56 @@ void sst_dev_finish(bool success,const char *text) {
 }
 void sst_dev_reset(void) {
     pthread_mutex_lock(&mutex);controls=(SstDevControls){.flight_speed=600};request=(SstDevRequest){0};status=(SstDevStatus){0};serial=0;pthread_mutex_unlock(&mutex);
+    atomic_store(&unlocked_cache,-1);
+}
+// docs/debug-switches.md holds the full inventory; this table is what the start-up warning names.
+static const SstDebugSwitch switches[]={
+    {"LARECOMP_DEBUG_DATA",SST_SWITCH_PROGRESS|SST_SWITCH_TEST},{"SST_DEV_TOOLS",SST_SWITCH_PROGRESS},
+    {"SST_DEV_REQUEST_FILE",SST_SWITCH_PROGRESS|SST_SWITCH_TEST},{"SST_STORY_TRIAL",SST_SWITCH_PROGRESS},
+    {"SST_PICKUP_TEST_FILE",SST_SWITCH_PROGRESS|SST_SWITCH_TEST},{"SST_RECOVERY_FILE",SST_SWITCH_PROGRESS|SST_SWITCH_TEST},
+    {"SST_ENEMY_PROBE",SST_SWITCH_HEAVY},{"SST_MESH_CENSUS",SST_SWITCH_HEAVY},{"SST_POSE_PROBE",SST_SWITCH_HEAVY},
+    {"SST_TEST_PEER_DEPTH_LOG",SST_SWITCH_HEAVY|SST_SWITCH_TEST},
+    {"LARECOMP_VK_VALIDATION",SST_SWITCH_HEAVY},{"LARECOMP_VK_TRACE",SST_SWITCH_HEAVY},{"LARECOMP_VK_PROF",SST_SWITCH_HEAVY},
+    {"LARECOMP_FNPROF",SST_SWITCH_HEAVY},{"LARECOMP_TRACE_SVC",SST_SWITCH_HEAVY},{"LARECOMP_PROF_SVC",SST_SWITCH_HEAVY},
+    {"LARECOMP_SYNC_ALL",SST_SWITCH_HEAVY},{"LARECOMP_SLOW_FRAME_MS",SST_SWITCH_HEAVY|SST_SWITCH_TEST},
+    {"LARECOMP_TICK_SCALE",SST_SWITCH_HEAVY|SST_SWITCH_TEST},{"LARECOMP_SCREENSHOT_EVERY",SST_SWITCH_HEAVY},
+    {"LARECOMP_UNBUFFERED_LOG",SST_SWITCH_HEAVY},{"LARECOMP_TEST_COUNTER_DELAY_MS",SST_SWITCH_HEAVY|SST_SWITCH_TEST},
+    {"SST_TRACE",SST_SWITCH_LOG},{"SST_PERF",SST_SWITCH_LOG},{"SST_PROP_TRACE",SST_SWITCH_LOG},{"SST_THROW_TRACE",SST_SWITCH_LOG},
+    {"SST_NO_PLAYER_READ",SST_SWITCH_TEST},{"SST_PREVIEW_FILE",SST_SWITCH_TEST},{"SST_SOURCE74_HIDE_SWITCH",SST_SWITCH_TEST},
+    {"SST_VIS71_METHODS",SST_SWITCH_TEST},{"SST_VIS72_MODEL_METHODS",SST_SWITCH_TEST},{"SST_VIS73_QUEUE_MODELS",SST_SWITCH_TEST},
+    {"SST_VIS73_QUEUE_LOG",SST_SWITCH_TEST},{"SST_TEST_MODEL_BIRTH_LOG",SST_SWITCH_TEST},{"SST_TEST_MODEL_RECOVERY",SST_SWITCH_TEST},
+    {"SST_TEST_SOURCE_GPU_DRAIN",SST_SWITCH_TEST},{"SST_TEST_SOURCE_GPU_DEFER",SST_SWITCH_TEST},
+    {"SST_TEST_SOURCE_HARD_STOP",SST_SWITCH_TEST},{"SST_TEST_DELAY_SOURCE_REQUEST",SST_SWITCH_TEST},
+    {"SST_TEST_DELAY_SOURCE_EXECUTE",SST_SWITCH_TEST},{"SST_TEST_RECOVERY_OLD_RECORD",SST_SWITCH_TEST},
+    {"SST_TEST_AVATAR_REQUEST",SST_SWITCH_TEST},{"SST_TEST_RIGID_DROP_FILE",SST_SWITCH_TEST},
+    {"LARECOMP_INPUT",SST_SWITCH_TEST},{"LARECOMP_INPUT_FILE",SST_SWITCH_TEST},{"LARECOMP_HOST_INPUT",SST_SWITCH_TEST},
+    {"LARECOMP_NO_USER_INPUT",SST_SWITCH_TEST},{"LARECOMP_GAME_LIB",SST_SWITCH_TEST},
+};
+size_t sst_debug_switch_count(void) {return sizeof switches/sizeof *switches;}
+const SstDebugSwitch *sst_debug_switch_at(size_t index) {return index<sst_debug_switch_count()?&switches[index]:NULL;}
+unsigned sst_debug_switches_active(char *names,size_t cap,unsigned *risk) {
+    unsigned count=0,classes=0;size_t used=0;
+    if(names && cap)names[0]=0;
+    for(size_t i=0;i<sst_debug_switch_count();i++) {
+        if(!getenv(switches[i].name))continue;
+        count++;classes|=switches[i].risk;
+        size_t length=strlen(switches[i].name);
+        if(names && used+length+2<=cap) {
+            if(used)names[used++]=' ';
+            memcpy(names+used,switches[i].name,length+1);used+=length;
+        }
+    }
+    if(risk)*risk=classes;
+    return count;
+}
+unsigned sst_debug_switches_banner(char *text,size_t cap) {
+    char names[640];unsigned risk=0,count=sst_debug_switches_active(names,sizeof names,&risk);
+    if(text && cap)text[0]=0;
+    if(count && text && cap)snprintf(text,cap,"WARNING: %u debug switch%s active, not a normal play session: %s%s%s",
+        count,count==1?"":"es",names,
+        risk&SST_SWITCH_HEAVY?" | heavy probes can lower the frame rate":"",
+        risk&SST_SWITCH_PROGRESS?" | test commands can change this save and the team's shared progress":"");
+    return count;
 }
 bool sst_dev_flight_delta(const float view[12],int32_t x,int32_t y,bool up,bool down,bool boost,float speed,double seconds,float out[3]) {
     if(!view || !out || !isfinite(speed) || speed<50 || speed>3000 || !isfinite(seconds) || seconds<0 || seconds>.1)return false;

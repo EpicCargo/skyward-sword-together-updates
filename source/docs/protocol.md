@@ -1133,6 +1133,11 @@ halfword-ID lookup behavior. This is not an invented PLY ID. Event/title-only
 variants are visible but disabled; story/layer behavior remains game-controlled.
 Metadata existence and unit tests do not prove every arrival works during play.
 
+Release gate (engine patch 0125, [debug-switches.md](debug-switches.md)): the destination
+browser, moon jump and noclip are development tools. They are hidden and refused unless the game
+was started with `SST_DEV_TOOLS=1` or `LARECOMP_DEBUG_DATA`. Teleport to player and the
+Developer diagnostics stay available to every player.
+
 Multiplayer's new Teleport to player action is separate from Sync and catch up.
 It captures connection/presence/scene identity at click time and uses only current
 position/rotation. Cross-area travel loads a verified arrival in the SAME target

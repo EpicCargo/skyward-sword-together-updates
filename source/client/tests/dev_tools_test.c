@@ -3,7 +3,61 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+static void near(float a,float b);
+static void env(const char *name,const char *value){
+#ifdef _WIN32
+ assert(!_putenv_s(name,value?value:""));
+#else
+ assert(!(value?setenv(name,value,1):unsetenv(name)));
+#endif
+}
+// Release gate (docs/debug-switches.md): with no debug switch a player cannot reach moon jump,
+// noclip or Teleport anywhere; Teleport to player stays a normal feature.
+static void release_gate(void){
+ assert(!sst_dev_tools_gate(NULL,NULL)&&!sst_dev_tools_gate(NULL,"")&&!sst_dev_tools_gate(NULL,"0")&&!sst_dev_tools_gate(NULL,"yes")&&!sst_dev_tools_gate(NULL,"11"));
+ assert(sst_dev_tools_gate(NULL,"1")&&sst_dev_tools_gate("1",NULL)&&sst_dev_tools_gate("1","0"));
+ env("LARECOMP_DEBUG_DATA",NULL);env("SST_DEV_TOOLS",NULL);sst_dev_reset();assert(!sst_dev_tools_unlocked());
+ SstDevControls c=sst_dev_controls();c.moon_jump=c.noclip=true;c.flight_speed=900;sst_dev_set_controls(c);
+ c=sst_dev_controls();assert(!c.moon_jump&&!c.noclip);near(c.flight_speed,900);
+ assert(!sst_dev_queue_destination(0));assert(!sst_dev_status().busy);
+ SstDevRequest q={0};assert(!sst_dev_take_request(&q));
+ assert(sst_dev_queue_peer(2));assert(sst_dev_take_request(&q)&&q.kind==SST_DEV_PEER);sst_dev_finish(true,"peer");
+ // The harness switch alone (launch-client.ps1 sets LARECOMP_DEBUG_DATA=1) keeps warp/moon/noclip.
+ env("LARECOMP_DEBUG_DATA","1");sst_dev_reset();assert(sst_dev_tools_unlocked());
+ c=sst_dev_controls();c.moon_jump=c.noclip=true;sst_dev_set_controls(c);c=sst_dev_controls();assert(c.moon_jump&&c.noclip);
+ assert(sst_dev_queue_destination(0));assert(sst_dev_take_request(&q)&&q.kind==SST_DEV_DESTINATION);
+ // Controls latched on do not survive losing the gate.
+ env("LARECOMP_DEBUG_DATA",NULL);sst_dev_reset();c=sst_dev_controls();assert(!c.moon_jump&&!c.noclip);
+}
+// Active-switch report: one table, heavy and progress classes flagged, nothing when clean.
+static void switch_report(void){
+ size_t n=sst_debug_switch_count();assert(n>20&&!sst_debug_switch_at(n));
+ bool probe=false,story=false,trace=false;
+ for(size_t i=0;i<n;i++){
+  const SstDebugSwitch *s=sst_debug_switch_at(i);assert(s&&s->name&&s->name[0]&&s->risk);env(s->name,NULL);
+  for(size_t j=0;j<i;j++)assert(strcmp(s->name,sst_debug_switch_at(j)->name));
+  if(!strcmp(s->name,"SST_ENEMY_PROBE"))probe=(s->risk&SST_SWITCH_HEAVY)!=0;
+  if(!strcmp(s->name,"SST_STORY_TRIAL"))story=(s->risk&SST_SWITCH_PROGRESS)!=0;
+  if(!strcmp(s->name,"SST_TRACE"))trace=s->risk==SST_SWITCH_LOG;
+ }
+ assert(probe&&story&&trace);
+ char text[512]="x";unsigned risk=9;assert(!sst_debug_switches_active(text,sizeof text,&risk)&&!text[0]&&!risk);
+ assert(!sst_debug_switches_banner(text,sizeof text)&&!text[0]);
+ env("SST_TRACE","1");assert(sst_debug_switches_active(text,sizeof text,&risk)==1&&!strcmp(text,"SST_TRACE")&&risk==SST_SWITCH_LOG);
+ env("SST_ENEMY_PROBE","1");env("LARECOMP_DEBUG_DATA","1");env("SST_STORY_TRIAL","476");
+ assert(sst_debug_switches_active(text,sizeof text,&risk)==4);
+ assert(strstr(text,"LARECOMP_DEBUG_DATA")&&strstr(text,"SST_ENEMY_PROBE")&&strstr(text,"SST_STORY_TRIAL")&&strstr(text,"SST_TRACE"));
+ assert((risk&SST_SWITCH_HEAVY)&&(risk&SST_SWITCH_PROGRESS)&&(risk&SST_SWITCH_LOG));
+ assert(sst_debug_switches_active(NULL,0,NULL)==4);
+ char tiny[12];assert(sst_debug_switches_active(tiny,sizeof tiny,&risk)==4&&strlen(tiny)<sizeof tiny); // bounded, still counted
+ char banner[768];assert(sst_debug_switches_banner(banner,sizeof banner)==4);
+ assert(strstr(banner,"4 debug switches active")&&strstr(banner,"frame rate")&&strstr(banner,"shared progress"));
+ env("SST_ENEMY_PROBE",NULL);env("LARECOMP_DEBUG_DATA",NULL);env("SST_STORY_TRIAL",NULL);
+ assert(sst_debug_switches_banner(banner,sizeof banner)==1&&!strstr(banner,"frame rate")&&!strstr(banner,"shared progress"));
+ env("SST_TRACE",NULL);
+}
 uint16_t sst_net_my_id(void){return 7;}
 uint64_t sst_now_ms(void){return 1000;}
 uint32_t sst_net_generation(void){return 23;}
@@ -15,6 +69,7 @@ int sst_net_players(SstPlayer *out,int capacity){
 }
 static void near(float a,float b){assert(fabsf(a-b)<.001f);}
 int main(void){
+ release_gate();switch_report();env("SST_DEV_TOOLS","1");
  sst_dev_reset();SstDevControls c=sst_dev_controls();assert(!c.moon_jump&&!c.noclip);near(c.flight_speed,600);
  c.moon_jump=c.noclip=true;c.flight_speed=NAN;sst_dev_set_controls(c);near(sst_dev_controls().flight_speed,600);
  c.flight_speed=-1;sst_dev_set_controls(c);near(sst_dev_controls().flight_speed,50);
