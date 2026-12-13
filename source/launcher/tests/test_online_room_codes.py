@@ -140,8 +140,18 @@ class HandshakeRefusals(unittest.TestCase):
         self.assertIn("internet connection", message); self.assertIn("rejoin", message)
         host = self.closed(1001, b"Host backpressure")
         self.assertIn("host", transport.close_message(host, "Online room disconnected"))
-        self.assertEqual(transport.close_message(host, "Room relay disconnected", guest=False),
-                         transport.CLOSE_REASONS["Host backpressure"])
+        # The host's own socket closes with a reason only when its room is gone: the host is told
+        # to create a new room, never to rejoin or to ask the host.
+        told = transport.close_message(host, "Room relay disconnected", guest=False)
+        self.assertIn("internet connection", told); self.assertIn("reate a new room", told)
+
+    def test_host_socket_close_texts_address_the_host(self):
+        for reason in transport.CLOSE_REASONS:
+            told = transport.close_message(self.closed(1001, reason.encode()), "Room relay disconnected", guest=False)
+            self.assertNotEqual(told, "Room relay disconnected", reason)
+            self.assertIn("reate a new room", told, reason)
+            self.assertNotIn("Ask the host", told, reason); self.assertNotIn("ejoin", told, reason)
+            self.assertNotIn("dropped you", told, reason)
 
     def test_reasonless_host_channel_close_uses_its_code_for_guests_only(self):
         busy = self.closed(1013)

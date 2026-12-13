@@ -29,8 +29,10 @@ Disconnecting the host ends the session. Guests can reconnect while the host is 
 **Host controls.** While hosting, the Multiplayer tab lists the players. **Remove** disconnects a
 player, stops their automatic reconnect and refuses them (same name and team) for 3 minutes; they
 see `Removed by the host`. **Lock session to new players** refuses newcomers with `Session locked by
-the host`; players already in the session can still reconnect or join again. The standalone relay
-has no host controls.
+the host`; players already in the session can still reconnect or join again. Players who share a
+name (everyone without one is `Player`) stay separate: removing one does not refuse the others,
+and under lock a newcomer cannot enter under the name of a player who is connected. The standalone
+relay has no host controls.
 
 ## First internet session checklist
 
@@ -169,7 +171,7 @@ never launches the game:
 | `This room is full (the host plus 3 guests).` | Four players are already in. Wait for someone to leave. |
 | `The host has not finished opening this room...` | The host's launcher is still connecting. Try again in a moment. |
 | `Too many room connections from this network...` | The service's rate limit. Wait a minute. |
-| `The host left the room...` / `The room expired (rooms last 6 hours)...` | Shown after joining when the room ends. Create a new room. |
+| `The host left the room...` / `The room expired (rooms last 6 hours)...` | Shown after joining when the room ends. Create a new room. The host's own launcher words each room closure for the host and always ends with creating a new room. |
 | `The online room service uses a different room version...` | Update SST through the launcher. |
 
 ## Optional standalone relay

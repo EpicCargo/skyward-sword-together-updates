@@ -66,8 +66,8 @@ typedef struct {
     uint8_t session[16];
     uint16_t id;
 } Identity;
-// Who a host control applies to. The session id is new on every manual Join, so a player is also
-// matched by name + team from HELLO (no account exists; a non-empty name is required to match).
+// Who a host control applies to. The session id is new on every manual Join, so a session the
+// host has never seen is also matched by name + team from HELLO (no account exists; see hello()).
 typedef struct {
     uint8_t session[16];
     char name[SST_STR], team[SST_STR];
@@ -433,8 +433,31 @@ static void player_of(Player *w, const Peer *p) {
     snprintf(w->name, sizeof w->name, "%s", p->name);
     snprintf(w->team, sizeof w->team, "%s", p->team);
 }
-static bool same_player(const Player *w, const uint8_t *session, const char *name, const char *team) {
-    return !memcmp(w->session, session, 16) || (name[0] && !strcmp(w->name, name) && !strcmp(w->team, team));
+static bool same_name(const Player *w, const char *name, const char *team) {
+    return name[0] && !strcmp(w->name, name) && !strcmp(w->team, team);
+}
+// The name is only evidence for a session the host has never seen (a manual Join). Every client
+// without a name joins as "Player", so a session known as a connected player or a rejoin record is
+// that player, whatever name it shares with a removed or admitted one.
+static bool session_known(const Host *h, const Peer *self, const uint8_t *session) {
+    for (int i = 0; i < CONNECTIONS; i++) {
+        const Peer *o = &h->peer[i];
+        if (o != self && o->id && o->fd != SST_INVALID_SOCKET && !memcmp(o->session, session, 16)) return true;
+    }
+    for (int i = 0; i < HISTORY; i++)
+        if (h->history[i].id && !memcmp(h->history[i].session, session, 16)) return true;
+    return false;
+}
+// The player of this session is connected and was heard from lately (clients ping every 5 s), so
+// a new session under the same name is somebody else, not that player joining again.
+#define PLAYER_LIVE_MS 8000
+static bool session_live(const Host *h, const Peer *self, const uint8_t *session, uint64_t now) {
+    for (int i = 0; i < CONNECTIONS; i++) {
+        const Peer *o = &h->peer[i];
+        if (o != self && o->id && o->fd != SST_INVALID_SOCKET && !o->closing && !memcmp(o->session, session, 16) &&
+            now - o->last_rx < PLAYER_LIVE_MS) return true;
+    }
+    return false;
 }
 static void hello(Host *h, Peer *p, const uint8_t *b, size_t n) {
     char room[SST_STR];
@@ -461,14 +484,23 @@ static void hello(Host *h, Peer *p, const uint8_t *b, size_t n) {
     }
     // Host controls come before the same-session replacement below, which drops the old socket.
     uint64_t now = sst_now_ms();
+    bool fresh = !session_known(h, p, b + off);
     for (int i = 0; i < REMOVED; i++)
-        if (h->removed[i].at && now - h->removed[i].at < SST_HOST_KICK_HOLD_MS && same_player(&h->removed[i].who, b + off, p->name, p->team)) {
+        if (h->removed[i].at && now - h->removed[i].at < SST_HOST_KICK_HOLD_MS &&
+            (!memcmp(h->removed[i].who.session, b + off, 16) || (fresh && same_name(&h->removed[i].who, p->name, p->team)))) {
             fail(p, SST_HOST_KICK_TEXT);
             return;
         }
     if (h->locked) {
         bool admitted = false;
-        for (unsigned i = 0; i < h->admitted_n && !admitted; i++) admitted = same_player(&h->admitted[i], b + off, p->name, p->team);
+        for (unsigned i = 0; i < h->admitted_n && !admitted; i++) admitted = !memcmp(h->admitted[i].session, b + off, 16);
+        // A manual Join again: a new session takes the place of an admitted player of its name who
+        // is not here (each admitted player once), and the entry follows the new session.
+        for (unsigned i = 0; fresh && i < h->admitted_n && !admitted; i++)
+            if (same_name(&h->admitted[i], p->name, p->team) && !session_live(h, p, h->admitted[i].session, now)) {
+                memcpy(h->admitted[i].session, b + off, 16);
+                admitted = true;
+            }
         if (!admitted) { fail(p, SST_HOST_LOCKED_TEXT); return; }
     }
     memcpy(p->session, b + off, 16);
@@ -870,9 +902,9 @@ static void apply_controls(Host *h) {
         player_of(&h->removed[h->next_removed].who, p);
         h->removed[h->next_removed].at = now ? now : 1;
         h->next_removed = (h->next_removed + 1) % REMOVED;
-        for (unsigned i = 0; i < h->admitted_n;)
-            if (same_player(&h->admitted[i], p->session, p->name, p->team)) h->admitted[i] = h->admitted[--h->admitted_n];
-            else i++;
+        // Only this player's entry (it follows a manual rejoin's session): same-named players stay admitted.
+        for (unsigned i = 0; i < h->admitted_n; i++)
+            if (!memcmp(h->admitted[i].session, p->session, 16)) { h->admitted[i] = h->admitted[--h->admitted_n]; break; }
     }
 }
 static void publish_roster(Host *h) {
