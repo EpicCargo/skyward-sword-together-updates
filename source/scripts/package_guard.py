@@ -301,9 +301,11 @@ def utf16_codec(head):
 
 
 # BOM-less UTF-16 runs anywhere in a file (text appended by PowerShell 5 to a UTF-8 log, or text whose
-# start defeats utf16_codec): ASCII/Latin-1 code units, long enough to hold a home path.
-WIDE_RUN = {'utf-16-le': re.compile(rb'(?:[\t\n\r\x20-\x7e\xa0-\xff]\x00){8,}'),
-            'utf-16-be': re.compile(rb'(?:\x00[\t\n\r\x20-\x7e\xa0-\xff]){8,}')}
+# start defeats utf16_codec): 8+ ASCII/Latin-1 code units (a home path prefix), then up to 64 more
+# code units of any script, up to a NUL unit, so a Cyrillic or CJK user name is kept.
+_WIDE_TAIL = rb'(?:(?!\x00\x00)..){0,64}'
+WIDE_RUN = {'utf-16-le': re.compile(rb'(?:[\t\n\r\x20-\x7e\xa0-\xff]\x00){8,}' + _WIDE_TAIL, re.S),
+            'utf-16-be': re.compile(rb'(?:\x00[\t\n\r\x20-\x7e\xa0-\xff]){8,}' + _WIDE_TAIL, re.S)}
 # Bytes per file searched for such runs; whole-file decoding (BOM or detected UTF-16) has no cap.
 WIDE_SCAN_LIMIT = 256 * 1024 * 1024
 

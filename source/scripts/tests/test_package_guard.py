@@ -283,8 +283,13 @@ class PersonalInfoTests(Fixture):
                 # Leading non-ASCII text defeats the head heuristic.
                 data = ('\u4e2d\u6587 ' * 300 + late).encode(encoding)
                 self.assertBlocked(self.put('pii/cjk-' + encoding + '.txt', data), 'quinn')
+                # A non-Latin-1 name after the ASCII prefix (Cyrillic here).
+                wide_name = 'log ' + home('\u0416\u0430\u043d\u043d\u0430', 'win').decode() + '\\x\r\n'
+                data = b'plain ascii line\r\n' * 2000 + wide_name.encode(encoding)
+                self.assertBlocked(self.put('pii/cyr-' + encoding + '.log', data), '\u0416')
         with mock.patch.object(guard, 'CHUNK', 64):
             self.assertBlocked(self.put('pii/split16.log', b'x' * 0x5000 + late.encode('utf-16-le')), 'quinn')
+            self.assertBlocked(self.put('pii/split16c.log', b'x' * 0x5000 + wide_name.encode('utf-16-be')), '\u0416')
         self.assertClean(self.put('pii/ok-late.log', b'ascii\r\n' * 2000 + ('ok ' + home('runner', 'win').decode()).encode('utf-16-le')))
 
     def test_utf16_text_home_paths_and_addresses_are_blocked(self):
