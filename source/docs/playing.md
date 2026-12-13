@@ -35,8 +35,8 @@ must contain exactly these two things side by side:
 Choose that folder itself, not the `exefs` folder and not the folder above it. The launcher does
 not accept an `.nsp` or `.xci` file or an extracted `romfs` folder in its place. SST does not
 provide or download game files: prepare the folder from your own copy of the game as the
-SkyRecomp README describes (https://github.com/Apolinario-coder/SkyRecomp, "No game files are
-included" and the setup steps). First setup writes the game code library (`skygame.dll` on
+SkyRecomp engine README bundled with the runtime describes ("No game files are included" and the
+setup steps; the upstream repository has been offline since 2026-12-10). First setup writes the game code library (`skygame.dll` on
 Windows, `skygame.so` on Linux) into this folder.
 
 ### If the first start fails
