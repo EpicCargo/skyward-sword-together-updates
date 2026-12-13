@@ -115,7 +115,8 @@ HOME_PATH = re.compile(rb'(?:(?:/|%2F)(?:home|Users)(?:/|%2F)'
                        # A WSL home seen from Windows: \\\\wsl.localhost\\<distro>\\home\\name (or \\\\wsl$\\...).
                        rb'|(?:\\{2,}|(?:%5C){2})wsl(?:\.localhost|\$|%24)' + _SEP + rb'[A-Za-z0-9._-]{1,64}' + _SEP + rb'home' + _SEP +
                        rb'|(?:[A-Za-z](?::|%3A|\$|%24)|\\\\+[A-Za-z0-9][A-Za-z0-9._-]{0,62}|(?<![:/])//[A-Za-z0-9][A-Za-z0-9._-]{0,62}|(?:%5C){2}[A-Za-z0-9][A-Za-z0-9._-]{0,62})' + _SEP + rb'Users' + _SEP + rb')'
-                       rb'([A-Za-z0-9][A-Za-z0-9._-]{0,63})(?![A-Za-z0-9._-])', re.I)
+                       # A name may start with or contain non-ASCII letters (UTF-8 bytes): C:\\Users\\<accented or CJK name>.
+                       rb'([A-Za-z0-9\x80-\xff][A-Za-z0-9._\x80-\xff-]{0,63})(?![A-Za-z0-9._-])', re.I)
 GENERIC_USERS = {
     'runner', 'runneradmin', 'user', 'username', 'users', 'builder', 'build', 'builduser', 'abuild',
     'mockbuild', 'buildbot', 'jenkins', 'travis', 'circleci', 'appveyor', 'vsts', 'cloudtest',

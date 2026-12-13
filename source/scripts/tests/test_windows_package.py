@@ -59,6 +59,7 @@ class PackagePreservationTests(unittest.TestCase):
                 self.assertEqual(z.read(prefix+'sst-session-host.exe'),b'accepted helper')
                 self.assertEqual(z.read(prefix+'gamelib-src/cpu.h'),b'matching ABI header')
                 self.assertEqual(z.read(prefix+'co-op-source.zip'),source.read_bytes())
+                self.assertFalse(any(name.endswith(('skygame.dll','romfs.bin','save.sav')) for name in z.namelist()))
                 # Reproducible: no build-machine file times or umask-dependent modes.
                 for info in z.infolist():
                     self.assertEqual(info.date_time,(1980,1,1,0,0,0),info.filename)

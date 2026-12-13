@@ -251,6 +251,27 @@ static void same_name_players_stay_distinct(void) {
     sst_host_stop();
 }
 
+// A join the host refuses after the lock check (session full) must not take an admitted player's
+// place: that player's own session still reconnects.
+static void refused_join_leaves_admitted_players_alone(void) {
+    char why[160], text[160] = "";
+    CHECK(sst_host_start(0, "room", why, sizeof why));
+    uint16_t port = sst_host_port();
+    RawPeer a, b, c, d;
+    uint16_t ida = join(&a, port, "Player", 1), idb = join(&b, port, "Player", 2);
+    uint16_t idc = join(&c, port, "Player", 3), idd = join(&d, port, "Player", 4);
+    CHECK(ida && idb && idc && idd);
+    SstHostPlayer r[8];
+    CHECK(WAIT_UNTIL(roster(r) == 4, 2000));
+    sst_host_lock(true);
+    sleep_ms(8300); // every admitted player silent past the 8 s "not here" limit, sockets still open
+    CHECK(answer(port, "Player", 0x55, text, sizeof text) && !strcmp(text, "Session full (4 players)"));
+    raw_close(&a);
+    RawPeer a2; CHECK(join(&a2, port, "Player", 1) == ida);
+    raw_close(&a2); raw_close(&b); raw_close(&c); raw_close(&d);
+    sst_host_stop();
+}
+
 int main(void) {
     setvbuf(stderr, NULL, _IONBF, 0);
     setenv("SST_HOST_BIND", "127.0.0.1", 1);
@@ -258,5 +279,6 @@ int main(void) {
     RUN(lock_refuses_new_joins_and_unlock_admits);
     RUN(controls_survive_a_manual_rejoin);
     RUN(same_name_players_stay_distinct);
+    RUN(refused_join_leaves_admitted_players_alone);
     TEST_EXIT();
 }

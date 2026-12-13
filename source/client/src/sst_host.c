@@ -491,6 +491,7 @@ static void hello(Host *h, Peer *p, const uint8_t *b, size_t n) {
             fail(p, SST_HOST_KICK_TEXT);
             return;
         }
+    Player *takes = NULL; // admitted entry this new session replaces, once the join is accepted
     if (h->locked) {
         bool admitted = false;
         for (unsigned i = 0; i < h->admitted_n && !admitted; i++) admitted = !memcmp(h->admitted[i].session, b + off, 16);
@@ -498,7 +499,7 @@ static void hello(Host *h, Peer *p, const uint8_t *b, size_t n) {
         // is not here (each admitted player once), and the entry follows the new session.
         for (unsigned i = 0; fresh && i < h->admitted_n && !admitted; i++)
             if (same_name(&h->admitted[i], p->name, p->team) && !session_live(h, p, h->admitted[i].session, now)) {
-                memcpy(h->admitted[i].session, b + off, 16);
+                takes = &h->admitted[i];
                 admitted = true;
             }
         if (!admitted) { fail(p, SST_HOST_LOCKED_TEXT); return; }
@@ -525,6 +526,9 @@ static void hello(Host *h, Peer *p, const uint8_t *b, size_t n) {
         fail(p, "Session full (4 players)");
         return;
     }
+    // Only an accepted join moves the entry: a refused one (team, session full) leaves the admitted
+    // player's own session able to reconnect.
+    if (takes) memcpy(takes->session, p->session, 16);
     if (!p->id)
         for (int i = 0; i < HISTORY; i++)
             if (h->history[i].id && !memcmp(h->history[i].session, p->session, 16)) {

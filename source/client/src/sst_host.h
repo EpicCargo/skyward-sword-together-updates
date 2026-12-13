@@ -44,6 +44,7 @@ bool sst_host_kick(uint16_t id, const char *reason);
 // lock was set may still reconnect (a dropped link, the host's own client: matched by session),
 // except removed ones. A manual Join again (a new session) is matched by name + team and admitted
 // in place of an admitted player who is not connected (or silent for 8 s), each one once.
+// A join refused for another reason (session full) takes nobody's place.
 void sst_host_lock(bool locked);
 bool sst_host_locked(void);
 
