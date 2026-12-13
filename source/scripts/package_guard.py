@@ -13,7 +13,8 @@ Scans folders and ZIP files (nested ZIPs included) for:
   * personal info: home folders such as /home/<name>/ or C:\\Users\\<name>\\ (also behind
     \\\\PC\\c$ admin shares, UNC hosts, \\\\wsl.localhost\\<distro>\\home, WSL drive mounts
     (\\\\wsl$\\<distro>\\mnt\\c\\Users, /mnt/c/Users), URL-encoded or in UTF-16 text, BOM-less
-    UTF-16 runs anywhere in a file included), and email addresses in first-party text files.
+    UTF-16 runs anywhere in a file included), and email addresses in first-party text files (a file
+    whose only NUL bytes are such UTF-16 runs still counts as text).
 
 Encrypted NCA files carry no readable header; they are refused by name only, as are
 the types in NAME_ONLY (no reliable signature, or a generic format). A Linux game
@@ -329,6 +330,15 @@ def wide_runs(window, emails=False):
     return views
 
 
+def binary_head(sample):
+    """True when sample holds a NUL byte outside BOM-less UTF-16 runs (text with such a run stays text)."""
+    for pattern in WIDE_RUN.values():
+        if b'\0' not in sample:
+            break
+        sample = pattern.sub(b'', sample)
+    return b'\0' in sample
+
+
 def is_notice(relative):
     parts = PurePosixPath(relative.replace('\\', '/')).parts
     return bool(NOTICE_NAME.search(parts[-1])) or any(part.lower() in THIRD_PARTY_DIRS for part in parts[:-1])
@@ -373,7 +383,7 @@ class Scanner:
                 self.scan_zip_file(nested, location + '!', depth + 1)
             return
         wide = utf16_codec(head)
-        text_like = PurePosixPath(relative).suffix.lower() in TEXT_SUFFIXES and (wide or b'\0' not in head[:8192])
+        text_like = PurePosixPath(relative).suffix.lower() in TEXT_SUFFIXES and (wide or not binary_head(head[:8192]))
         check_email = self.pii != 'off' and text_like and not is_notice(relative)
         users, emails = set(), set()
         key_buffer = bytearray() if size <= KEY_SCAN_LIMIT else None

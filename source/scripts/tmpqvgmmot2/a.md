@@ -1,0 +1,1 @@
+Saves live in C:\Users\<you>\AppData or /home/<name>/.local

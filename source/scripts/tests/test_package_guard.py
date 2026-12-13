@@ -292,6 +292,17 @@ class PersonalInfoTests(Fixture):
             self.assertBlocked(self.put('pii/split16c.log', b'x' * 0x5000 + wide_name.encode('utf-16-be')), '\u0416')
         self.assertClean(self.put('pii/ok-late.log', b'ascii\r\n' * 2000 + ('ok ' + home('runner', 'win').decode()).encode('utf-16-le')))
 
+    def test_bomless_utf16_address_early_in_a_short_text_file_is_blocked(self):
+        # A short UTF-8 note with a PowerShell 5 ">>" line: the UTF-16 run sits in the first 8 KiB,
+        # so its NUL bytes must not make the file look binary and skip the address check.
+        line = 'sent by ' + mail('quinn', 'gmail.com').decode() + '\r\n'
+        for encoding in ('utf-16-le', 'utf-16-be'):
+            with self.subTest(encoding=encoding):
+                found = self.assertBlocked(self.put('pii/early-' + encoding + '.txt', b'plain ascii line\r\n' + line.encode(encoding)), 'email')
+                self.assertTrue(any('quinn' in f.reason for f in found), [str(f) for f in found])
+        # Real binary content under a text suffix still skips the address check.
+        self.assertClean(self.put('pii/binary.txt', b'\x00\x01\x02\x00' * 64 + mail('quinn', 'gmail.com') + b'\x00\x00' + line.encode('utf-16-le')))
+
     def test_utf16_text_home_paths_and_addresses_are_blocked(self):
         # Windows PowerShell 5 writes UTF-16 text by default (Out-File, >).
         text = 'log ' + home('quinn', 'win').decode() + '\\x ' + mail('quinn', 'gmail.com').decode() + '\r\n'
