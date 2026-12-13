@@ -20,6 +20,10 @@ DRIFTS = [
     ('engine/runtime/ui/multiplayer_tab.mm', '"Show connection notices"', '"Show co-op notices"', 'doc.label.undocumented'),
     ('docs/playing.md', '"Only share progress with\nthe save file I joined with"', '"Only share progress with\nmy joined save"',
      'doc.label.quote'),
+    # A tab button or launcher label renamed under a doc that still names the old one.
+    ('engine/runtime/ui/multiplayer_tab.mm', 'ImGui::Button("Resync and reload area")', 'ImGui::Button("Reload area")',
+     'doc.label.bold'),
+    ('docs/playing.md', '**Show backups**', '**List backups**', 'doc.label.bold'),
     # A notice quoted in the doc that the code no longer says, or a teammate status.
     ('client/src/sst_notice.c', '"Co-op link restored."', '"Co-op link is back."', 'doc.text.notice'),
     ('docs/playing.md', '| `Co-op connected.` |', '| `Co-op joined.` |', 'doc.text.notice'),
@@ -38,6 +42,8 @@ DRIFTS = [
      'term.boss_fight'),
     ('docs/playing.md', 'during your cutscenes and NPC dialogue', 'during your cut-scenes and NPC dialogue', 'term.cutscene'),
     ('client/src/sst_teammate.c', '"In another area"', '"In another area area"', 'spell.doubled'),
+    ('client/src/sst_world.c', 'return "Boss fight";', 'return "Boss encounter";', 'term.boss_fight'),
+    ('docs/playing.md', '| Looks | Teammates currently', '| Looks | Remote players currently', 'term.teammates'),
     ('server/relay.js', "'Invalid resync request'", "'Invalid resync reqeust recieved'", 'spell.word'),
 ]
 

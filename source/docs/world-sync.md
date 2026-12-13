@@ -444,10 +444,10 @@ progress with the save file I joined with" (`sst_save_bind = 1` in the settings 
   teammate's collected pickup is not removed (its receipt is not written). Enemy damage and
   carried props keep syncing; they write no progress. Teammates are not affected.
 - **Notice.** The in-game notice says "Co-op progress paused: this is not the save file you joined
-  with. Load it or rejoin." The Multiplayer tab keeps the longer line up: "Co-op progress paused:
-  this is not the save file you joined with. Load that file again, or disconnect and join again to
-  share with this one." "Co-op progress sharing resumed." follows
-  when sharing returns. The notice only shows while connected and repeats after a link drop if the
+  with. Load it or rejoin." The Multiplayer tab keeps the longer line up, worded like its other
+  world-sync lines: "World sync paused: this is not the save file you joined with. Load that file
+  again, or disconnect and join again to share with this one." "Co-op progress sharing resumed."
+  follows when sharing returns. The notice only shows while connected and repeats after a link drop if the
   pause is still on.
 - **Resume.** Load the bound file again (the team state is requested again), or disconnect and
   join again, which binds to the file now in play. Turning the option off also lifts the pause.

@@ -75,7 +75,7 @@ uint32_t sst_save_locate(const uint8_t *mem, size_t n, const uint8_t *disk, size
 // Guest thread -> render/UI thread (Multiplayer tab line and the in-game notice).
 void sst_world_save_guard_set(SstBindState state);
 SstBindState sst_world_save_guard(void);
-#define SST_SAVE_BIND_PAUSED_TEXT "Co-op progress paused: this is not the save file you joined with. " \
+#define SST_SAVE_BIND_PAUSED_TEXT "World sync paused: this is not the save file you joined with. " \
     "Load that file again, or disconnect and join again to share with this one."
 typedef enum {
     SST_CATCHUP_READY, SST_CATCHUP_UNAVAILABLE, SST_CATCHUP_OTHER_TEAM,

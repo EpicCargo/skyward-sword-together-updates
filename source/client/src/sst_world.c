@@ -276,7 +276,7 @@ const char *sst_world_catchup_text(SstCatchupStatus status) {
     case SST_CATCHUP_READY: return "Ready";
     case SST_CATCHUP_OTHER_TEAM: return "Different team";
     case SST_CATCHUP_NO_AREA: return "Not in a playable area";
-    case SST_CATCHUP_BOSS: return "Boss encounter";
+    case SST_CATCHUP_BOSS: return "Boss fight";
     case SST_CATCHUP_STALE: return "Needs fresh teammate state";
     case SST_CATCHUP_DEFEATED: return "Defeated";
     case SST_CATCHUP_INVALID_HEALTH: return "Invalid teammate health";

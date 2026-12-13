@@ -28,6 +28,7 @@ import argparse
 import ast
 import difflib
 import functools
+import html
 import re
 import shutil
 import subprocess
@@ -46,6 +47,10 @@ FILES = {
     'host_h': 'client/src/sst_host.h',
     'world_h': 'client/src/sst_world.h',
     'net': 'client/src/sst_net.c',
+    'udp_h': 'client/src/sst_udp.h',
+    'world_c': 'client/src/sst_world.c',
+    'dev': 'client/src/sst_dev_tools.c',
+    'world_engine': 'engine/runtime/hle/sst_world.c',
     'tab': 'engine/runtime/ui/multiplayer_tab.mm',
     'relay': 'server/relay.js',
     'transport': 'launcher/sst_online_transport.py',
@@ -59,12 +64,14 @@ S = namedtuple('S', 'group text src line')
 # Fewest strings each group must yield; fewer means a pattern stopped matching.
 MINIMUM = {'notice': 15, 'hint': 5, 'teammate': 10, 'overlay': 1, 'teleport': 20, 'refusal': 20,
            'host_message': 2, 'net': 8, 'room_error': 15, 'checkbox': 12, 'button': 6, 'tooltip': 10, 'column': 8, 'field': 4,
-           'status': 40, 'relay': 12, 'room': 30}
+           'status': 40, 'relay': 12, 'room': 30,
+           'diag_hint': 12, 'udp_state': 7, 'catchup': 10, 'world_status': 30}
 
 # Longest template (format specifiers count as written) per group; None: no limit.
 MAX_LEN = {'notice': 90, 'hint': 60, 'teammate': 40, 'overlay': 20, 'teleport': 90, 'refusal': 64,
            'relay': 60, 'net': 64, 'checkbox': 60, 'button': 30, 'column': 20, 'field': 24, 'tooltip': 240,
-           'host_message': 160, 'room': 170, 'room_error': 170, 'status': None}
+           'host_message': 160, 'room': 170, 'room_error': 170, 'status': None,
+           'diag_hint': 200, 'udp_state': 140, 'catchup': 40, 'world_status': 120}
 
 # Named exceptions to MAX_LEN: (group, start of text) -> why it may be longer.
 LONG_OK = {('net', '%.*s (this game: protocol'): 'wraps the host\'s mismatch text with the local protocol and the fix'}
@@ -84,6 +91,9 @@ ENDINGS = {
     'net': (lambda t: not t.endswith('.') or t.endswith('SST build.'), 'not end with "."'),
     'teleport': (lambda t: not t.endswith('.'), 'not end with "."'),
     'teammate': (lambda t: not t.endswith('.'), 'not end with "."'),
+    'catchup': (lambda t: not t.endswith('.'), 'not end with "."'),
+    'diag_hint': (lambda t: t.endswith('.'), 'end with "."'),
+    'udp_state': (lambda t: bool(FULL_STOP.search(t)), 'end with "." or "..."'),
     'checkbox': (lambda t: not t.endswith('.'), 'not end with "."'),
     'button': (lambda t: not t.endswith('.'), 'not end with "."'),
     'column': (lambda t: not t.endswith('.'), 'not end with "."'),
@@ -92,20 +102,19 @@ ENDINGS = {
 # One name for one thing: (pattern, preferred wording). Applied to every extracted string and to the
 # prose of docs/playing.md (code spans, links and source comments excluded).
 TERMS = [
-    (r'\bcut[- ]scenes?\b', 'cutscene'),
-    (r'\bteam[- ]mates?\b', 'teammate'),
-    (r'\b[Cc]oop\b', 'co-op'),
-    (r'\b[Cc]o-op connection\b', 'co-op link'),
-    (r'\bboss encounters?\b', 'boss fight'),
-    (r'\bmini-boss', 'miniboss'),
-    (r'\bre-connect', 'reconnect'),
+    (r'(?i)\bcut[- ]scenes?\b', 'cutscene'),
+    (r'(?i)\bteam[- ]mates?\b', 'teammate'),
+    (r'(?i)\bcoop\b', 'co-op'),
+    (r'(?i)\bco-op connection\b', 'co-op link'),
+    (r'(?i)\bboss encounters?\b', 'boss fight'),
+    (r'(?i)\bmini-boss', 'miniboss'),
+    (r'(?i)\bre-connect', 'reconnect'),
     (r'\bSilent realm\b|\bsilent Realm\b', 'Silent Realm'),
     (r'\b[Aa]dventure pouch\b', 'Adventure Pouch'),
     (r'\bUpdate and Play\b(?!\.exe)', 'Update & Play'),
-    (r'\bWorld sync paused\b', 'Co-op progress paused'),
-    (r'\bremote players?\b', 'teammates'),
-    (r'\bport-forward', 'port forward'),
-    (r'\bon-line\b', 'online'),
+    (r'(?i)\bremote players?\b', 'teammates'),
+    (r'(?i)\bport-forward', 'port forward'),
+    (r'(?i)\bon-line\b', 'online'),
 ]
 DOC_TERM_SKIP = {'boss fight'}  # the docs may say "boss encounter" when describing the game flag
 
@@ -242,6 +251,31 @@ def extract_net(src, rel):
     return [s for s in out if not re.match(r'(socket|poll|send|recv|connect): ', s.text) or 'connect %s' in s.text]
 
 
+def extract_returns(src, rel, case_prefix, group):
+    return strings_after(src, r'case ' + case_prefix + r'\w+:\s*(?:case \w+:\s*)?return', group, rel, no_words)
+
+
+def extract_diag_hint(src, rel):
+    out = extract_returns(src, rel, 'SST_FAIL_', 'diag_hint')
+    body = re.search(r'const char \*sst_net_diag_hint\(.*?\n\}', src, re.S)
+    if body:
+        for m in re.finditer(r'(?:return|\?|:)\s*(?="[A-Z])', body[0]):
+            text, _ = c_string_at(body[0], m.end())
+            if text:
+                out.append(S('diag_hint', text, rel, line_of(src, body.start() + m.start())))
+    return out
+
+
+def extract_world_engine(src, rel):
+    return strings_after(src, r'\bnotify\(', 'world_status', rel, no_words)
+
+
+def extract_dev(src, rel):
+    return strings_after(src, r'snprintf\(status\.message,\s*sizeof status\.message,', 'teleport', rel, no_words) + \
+        [S('teleport', m[1], rel, line_of(src, m.start())) for m in re.finditer(r'success\?"([^"]+)":"([^"]+)"', src)] + \
+        [S('teleport', m[2], rel, line_of(src, m.start())) for m in re.finditer(r'success\?"([^"]+)":"([^"]+)"', src)]
+
+
 TAB_CALLS = {'Checkbox': 'checkbox', 'Button': 'button', 'SmallButton': 'button', 'SetTooltip': 'tooltip',
              'TableSetupColumn': 'column', 'Text': 'status', 'TextWrapped': 'status', 'TextDisabled': 'status',
              'TextUnformatted': 'status', 'InputInt': 'field'}
@@ -332,10 +366,23 @@ def launcher_strings(src):
     return found
 
 
+def launcher_labels(texts):
+    """Whole labels in the launcher: each literal, each element text and each quoted string of its page."""
+    labels = set()
+    for t in texts:
+        labels.add(norm(t))
+        for m in re.finditer(r'>([^<>]+)<', t):
+            labels.add(norm(html.unescape(m[1])))
+        for m in re.finditer(r'''(["'`])([^"'`<>\n]{2,80})\1''', t):
+            labels.add(norm(html.unescape(m[2])))
+    labels.update(re.split(r' \(', l)[0] for l in list(labels))  # "Connect by address (advanced)"
+    return labels
+
+
 def read(root, key):
     path = Path(root) / FILES[key]
     if not path.exists():
-        hint = ' (run scripts/restore-engine.py first)' if key == 'tab' else ''
+        hint = ' (run scripts/restore-engine.py first)' if FILES[key].startswith('engine/') else ''
         raise ExtractionError(f'{FILES[key]} is missing{hint}')
     return path.read_text(encoding='utf-8')
 
@@ -350,6 +397,12 @@ def extract(root):
     out += extract_define(read(root, 'host_h'), FILES['host_h'], 'SST_HOST_KICK_TEXT', 'refusal')
     out += extract_define(read(root, 'world_h'), FILES['world_h'], 'SST_SAVE_BIND_PAUSED_TEXT', 'status')
     out += extract_net(read(root, 'net'), FILES['net'])
+    out += extract_diag_hint(read(root, 'net'), FILES['net'])
+    out += extract_define(read(root, 'host_h'), FILES['host_h'], 'SST_HOST_LOCKED_TEXT', 'refusal')
+    out += extract_returns(read(root, 'udp_h'), FILES['udp_h'], 'SST_UDP_STATE_', 'udp_state')
+    out += extract_returns(read(root, 'world_c'), FILES['world_c'], 'SST_CATCHUP_', 'catchup')
+    out += extract_dev(read(root, 'dev'), FILES['dev'])
+    out += extract_world_engine(read(root, 'world_engine'), FILES['world_engine'])
     out += extract_tab(read(root, 'tab'), FILES['tab'])
     out += extract_relay(read(root, 'relay'), FILES['relay'])
     out += extract_transport(read(root, 'transport'), FILES['transport'])
@@ -435,6 +488,7 @@ SPAN_ALLOW = {'Knight Academy, Skyloft', 'F001r room 200', 'Start SST.sh', 'C:\\
 def check_docs(root, strings, findings):
     md = strip_comments(read(root, 'playing'))
     launcher = launcher_strings(read(root, 'launcher'))
+    launcher_names = launcher_labels(launcher)
     tab = [s for s in strings if s.src == FILES['tab']]
     labels = [s.text for s in tab if s.group in ('checkbox', 'button', 'column', 'field', 'status')]
     every = [s.text for s in strings]
@@ -455,7 +509,7 @@ def check_docs(root, strings, findings):
         named.add(name)
         if name in BOLD_ALLOW or re.search(r'[.:]$', name):
             continue  # run-in heading
-        if is_label(name) or in_launcher(name):
+        if is_label(name) or name in launcher_names:
             continue
         close = difflib.get_close_matches(name, labels, n=1, cutoff=0.75)
         why = f'closest tab label {close[0]!r}' if close else 'no tab or launcher label'
@@ -616,8 +670,9 @@ def main(argv=None):
     if unknown is None:
         print('check-ui-strings: spelling dictionary skipped (no aspell or hunspell); built-in checks ran')
     elif unknown:
-        for w in unknown:
-            findings.append(('spell.dictionary', f'unknown word "{w}" (add it to VOCABULARY if it is right)'))
+        # Advisory: dictionaries differ between machines, so unknown words never fail the check.
+        print('check-ui-strings: words the dictionary does not know (advisory; add real words to VOCABULARY): ' +
+              ', '.join(unknown))
     counts = Counter(s.group for s in strings)
     print(f'check-ui-strings: {len(strings)} player-visible strings (' +
           ', '.join(f'{g} {n}' for g, n in sorted(counts.items())) + f'), {quoted} doc quotes')

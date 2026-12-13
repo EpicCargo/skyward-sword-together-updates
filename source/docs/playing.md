@@ -165,7 +165,7 @@ stays local. Each kind of sharing can be switched off in **ESC -> Multiplayer**.
 | Your death | Your death and Continue screen happen in your own game. A pot you were carrying is put down for teammates. You can't catch up to a teammate who is currently defeated. |
 | Songs and sword | Learned songs are shared. Sword progress keeps your strongest earned tier. Story cutscenes for them stay local. If your sword model looks old, reload the area. |
 | Shop | Beedle's Life Medal, heart piece and Bug Medal, pouch upgrades, extra wallets, and the first shield and spare-ammo pouch of each type are shared once. Everyone keeps their own rupees. Other purchases stay personal. Shared shop rewards arrive after you leave the shop or Bazaar. |
-| Looks | Remote players currently appear with your own outfit and equipment. |
+| Looks | Teammates currently appear with your own outfit and equipment. |
 
 For the main quest in order, with what to watch out for in each part, see the
 [co-op playthrough guide](co-op-playthrough.md).
@@ -326,7 +326,7 @@ To restore a backup, use the launcher:
 
 1. Close the game. The launcher refuses to restore while SST is running.
 2. Open **Restore a save backup** and click **Show backups**. Each backup shows its time, size and save
-   files. The one the game never prunes (normally the oldest) is marked **pre-co-op baseline**.
+   files. The one the game never prunes (normally the oldest) is marked **before co-op**.
 3. Click **Restore** on the backup you want. The launcher lists every save file it will replace or
    add, then asks you to confirm.
 4. The launcher first copies your current `save/save_0/` into a new backup in the same folder, so
