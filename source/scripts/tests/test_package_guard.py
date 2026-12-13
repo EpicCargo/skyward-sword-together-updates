@@ -407,6 +407,21 @@ class ZipMetadataTests(Fixture):
                     z.writestr('Users' + chr(47) + user + '/Desktop/x.txt', b'public')
                 self.assertBlocked(spaced, 'home folder')
 
+    def test_user_folder_starting_with_a_non_ascii_letter_is_refused(self):
+        user = chr(201) + 'lodie'
+        named = self.root / 'named.zip'
+        with zipfile.ZipFile(named, 'w') as z:
+            z.writestr('home' + chr(47) + user + '/notes.txt', b'public')
+        self.assertBlocked(named, 'home folder')
+        for index, text in enumerate(('C:' + chr(92) + 'Users' + chr(92) + user + chr(92) + 'x',
+                                      chr(47) + 'home' + chr(47) + user + '/x')):
+            with self.subTest(text=index):
+                inside = self.root / ('inside-%d.zip' % index)
+                with zipfile.ZipFile(inside, 'w') as z:
+                    z.writestr('SST/log.txt', text.encode('utf-8'))
+                    z.writestr('SST/wide.txt', text.encode('utf-16'))
+                self.assertBlocked(inside, 'home folder')
+
     def test_guard_and_its_tests_pass_their_own_scan(self):
         # Both ship inside co-op-source.zip, which the Windows package guard scans.
         self.assertClean(SCRIPTS / 'package_guard.py')
