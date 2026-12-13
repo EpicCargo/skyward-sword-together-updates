@@ -94,6 +94,24 @@ CLOSE_REASONS = {
     "Invalid close reason": _ROOM_PROTOCOL,
     "Invalid close code": _ROOM_PROTOCOL,
 }
+# The same reasons on the host's own relay socket. It only closes with a reason when the room is
+# gone (revoked, expired, or the host socket itself refused), so every text sends the host to a
+# new room; a reason listed above and not here gets _HOST_ROOM_FAILED.
+_HOST_ROOM_FAILED = "The room service hit an internal problem and closed the room. Create a new room."
+_HOST_ROOM_PROTOCOL = "The room service rejected this launcher's data and closed the room. Update SST, then create a new room."
+HOST_CLOSE_REASONS = {
+    "Room expired": "The room expired (rooms last 6 hours). Create a new room.",
+    "Host disconnected": "Your connection to the room service dropped, so the room closed. Create a new room.",
+    "Room closed": "This room was closed. Create a new room.",
+    "Room replaced": "This room was replaced by a newer one. Create a new room if your friends cannot join.",
+    "Host backpressure": "Your connection could not keep up with the room, so the room closed. "
+                         "Check your internet connection, then create a new room.",
+    "Rate limit": "Your game sent data faster than the room service allows, so the room closed. Create a new room.",
+    "Channel limit reached": "This room has had too many joins. Create a new room.",
+    "Peer transport error": "The room connection failed, so the room closed. Check your internet connection, "
+                            "then create a new room.",
+}
+HOST_CLOSE_REASONS.update({reason: _HOST_ROOM_PROTOCOL for reason, text in CLOSE_REASONS.items() if text is _ROOM_PROTOCOL})
 CLOSE_CODES = {
     1011: "The host could not open a game connection for you. Rejoin the room.",
     1013: _RELAY_BUSY,
@@ -104,11 +122,11 @@ def close_message(ws, default, guest=True):
     """Fixed player text for how the relay closed ``ws``: its reason first, then (guests) its code.
 
     Only a guest socket carries the host's reasonless channel closes, so codes are not
-    interpreted for the host's own relay socket.
+    interpreted for the host's own relay socket, which gets host-facing text (HOST_CLOSE_REASONS).
     """
     reason = getattr(ws, "close_reason", "")
     if reason in CLOSE_REASONS:
-        return CLOSE_REASONS[reason]
+        return CLOSE_REASONS[reason] if guest else HOST_CLOSE_REASONS.get(reason, _HOST_ROOM_FAILED)
     return CLOSE_CODES.get(getattr(ws, "close_code", None), default) if guest else default
 _ERROR_FIELD = re.compile(rb'"error"\s*:\s*"([a-z_]{1,40})"')
 

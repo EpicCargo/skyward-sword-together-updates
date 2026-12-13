@@ -171,7 +171,7 @@ never launches the game:
 | `This room is full (the host plus 3 guests).` | Four players are already in. Wait for someone to leave. |
 | `The host has not finished opening this room...` | The host's launcher is still connecting. Try again in a moment. |
 | `Too many room connections from this network...` | The service's rate limit. Wait a minute. |
-| `The host left the room...` / `The room expired (rooms last 6 hours)...` | Shown after joining when the room ends. Create a new room. |
+| `The host left the room...` / `The room expired (rooms last 6 hours)...` | Shown after joining when the room ends. Create a new room. The host's own launcher words each room closure for the host and always ends with creating a new room. |
 | `The online room service uses a different room version...` | Update SST through the launcher. |
 
 ## Optional standalone relay
