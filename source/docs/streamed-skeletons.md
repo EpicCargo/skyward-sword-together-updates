@@ -156,6 +156,57 @@ needs a body draw receipt within 250 ms (`remote_frame_test` body receipts, `ove
 body, `avatar_events_test` tag follows body). The `exec.c` call site has no CPU test. Tags are also hidden
 during the viewer's own cutscene, dialogue, menu and death (`sst_overlay_suppressed`).
 
+### Event words: cutscene or dialogue? (trace 2026-12-13)
+
+The opt-in hide (`SST_HIDE_PEERS_IN_EVENTS`) is on while the event word `e+0x248` is not 0. With
+`SST_TRACE` the engine logs `[sst-event] e+0x240: w0 w1 [state] w3 w4 w5 w6 w7` each time that word
+changes. One two-client run recorded the opening scenes, a first-person look, a hall reload and a
+first walk outside.
+
+Answer: **no reliable cutscene-only signal yet, so no cutscene-only option was built.** Evidence
+quality: weak. The run contains no NPC conversation at all (the harness cannot walk to an NPC), so
+there is no dialogue row to compare against.
+
+| Value | Seen with | Count | Meaning, as far as seen |
+| --- | --- | --- | --- |
+| state 0 | normal play, first-person view | every event ends in it | No event. |
+| state 2 | from the start of every event to just before its end | 6 host, 8 guest | Event running. Covers scripted scenes, area arrivals and the first-time camera sweep outside. |
+| state 7 | the tick before 0 | 5 host, 6 guest | Ending. Not logged for 1 host event and 2 guest events. |
+| state 4 | once, host only, end of the first scene | 1 | Passing value; the guest missed it in the same scene. Unknown. |
+| w4 = `ffff00NN` at state 2 | the four opening scenes: NN = 16, 11, 12, 13, same on both clients | 4 per client | A scene number for scripted scenes. |
+| w4 = `ffffffff` at state 2 | arrival after a dev warp (about 3 s; once on the host, twice on the guest), a one-tick event when the last opening scene hands over to play (both clients), and the letterboxed sweep over Skyloft on the guest's first arrival outside (about 17 s with the load, `event-guest-outside.png`) | 2 host, 4 guest | No scene number. |
+
+Limits of each candidate signal:
+
+- **w4 scene number.** It separates the four opening scenes from area arrivals. It does not mean
+  "cutscene": the Skyloft sweep is a cutscene to the eye and has no number. Whether dialogue has a
+  number is unknown.
+- **w3, w5, w7 and the state 7 row.** Not stable. For the same scene the host logged
+  `[7] 00010004 00120012` and the guest `[7] 00010000 ffff0012`. These rows are single-tick samples.
+- **Mid-event changes.** A line is written only when the state word changes, so a w3 or w4 change
+  during state 2 is not recorded.
+- **Player action.** 123 was reported in two of the four opening scenes and 0 in the other two, so
+  it does not mark cutscenes either.
+
+Side effect now known: the event word was 2 for about 3 s after each of the three dev-warp
+arrivals recorded, so the opt-in hide also hides teammates then. Walking through a door was not
+recorded. Read from the values; not yet watched on screen.
+
+How a cutscene-only option could work, if a later capture supports it: hide only while the state is
+not 0 and the low half of w4 (`e+0x250`) is not `ffff`, read every tick, not only on a state
+change. It would stay opt-in, and it would knowingly skip unnumbered camera scenes. It needs first:
+
+1. One trace of talking to an ordinary NPC and one of a story NPC. If either shows a scene number,
+   this signal is dead.
+2. One trace of a scene outside the opening (item get, boss intro, a door or chest).
+3. The trace extended to log w3-w7 changes during an event (a small engine change).
+
+<!-- Sources: live-queue-results/20261213T163518/15-event_trace (host-stderr.log and
+guest-stderr.log "[sst-event]" lines with the "[sst]" status lines around them;
+guest-shots/event-guest-outside.png; summary.json item 15 evidence, which states NPC dialogue is
+not automated); engine-patches/0112 (event_known_active, event_trace logs on state change only);
+run-windows-pair.py event_trace. -->
+
 ### Live checklist
 
 Two clients, same room, streamed skeletons on. For each step, watch the teammate from the other client
