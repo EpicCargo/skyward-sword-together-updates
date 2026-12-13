@@ -130,10 +130,11 @@ tabs are not in this build's menu.
 
 Not traced to the end, env only unless noted: `LARECOMP_SET8`, `LARECOMP_ADDF`,
 `LARECOMP_MEMDUMP`, `LARECOMP_DUMP_MEM` and the other Link's Awakening test hooks in
-`runtime/hle/warp.c` and `escape.c`. Still open: `rando_seed` in the settings file (or
-`LARECOMP_RANDO_SEED`) makes `rando_boot` apply a Link's Awakening seed's data patches to the
-loaded game when a `rando/<seed>` folder exists in the data folder. It is not gated by game. A
-Skyward Sword player has no such folder unless they copy one in.
+`runtime/hle/warp.c` and `escape.c`. `rando_seed` in the settings file (or
+`LARECOMP_RANDO_SEED`) made `rando_boot` apply a Link's Awakening seed's data patches to any
+loaded game when a `rando/<seed>` folder existed in the data folder. Engine patch 0127 loads a seed
+only for Link's Awakening; for Skyward Sword it logs one `[rando] rando_seed "<seed>" ignored`
+line at boot and plays vanilla.
 
 ## Test harness
 
@@ -147,8 +148,6 @@ The Python test runners read their own variables (`SST_TEST_HOST_COMMAND`,
 them.
 
 ## Residual exposure
-
-- `rando_seed` (above) is the one settings-file path left ungated.
 
 - A player who sets `LARECOMP_DEBUG_DATA` or `SST_DEV_TOOLS=1` on their own machine can still
   change story state that their client then shares. Teammates cannot tell: protocol 47 carries no

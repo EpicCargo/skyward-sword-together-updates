@@ -1,0 +1,40 @@
+From 31c69aed3351e6417cbda54ab4bfe52a4911ef58 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Sun, 13 Dec 2026 17:21:24 -0500
+Subject: [PATCH] Release gate: randomizer seeds load for Link's Awakening only
+
+rando_seed in the settings file (or LARECOMP_RANDO_SEED) made init()
+apply a Link's Awakening seed's pchtxt data patches into the loaded
+main module, and point romfs overrides and save slots at rando/<seed>,
+for any game, Skyward Sword included, whenever that folder existed.
+init() now stays vanilla unless the loaded game is Link's Awakening and
+logs one line when it ignores a seed for another game. Before the main
+module loads the game is not known yet; rando_boot decides after the
+load, as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/rando.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/runtime/rando.c b/runtime/rando.c
+index 58a0bca..d412245 100644
+--- a/runtime/rando.c
++++ b/runtime/rando.c
+@@ -93,6 +93,13 @@ static void init(void) {
+     settings_load();
+     const char *seed = getenv("LARECOMP_RANDO_SEED") ? getenv("LARECOMP_RANDO_SEED") : g_settings.rando_seed;
+     if (!seed || !seed[0]) return;
++    // Link's Awakening only: a seed's pchtxt, romfs and save slots are that game's layout. Skyward Sword keeps
++    // other data at those offsets, so a stray rando_seed key must not reach it (SST docs/debug-switches.md).
++    // Before the main module loads g_is_las is not known yet; stay vanilla, rando_boot decides after the load.
++    if (!g_is_las) {
++        if (g_nmodules) LOG("[rando] rando_seed \"%s\" ignored: randomizer seeds are for Link's Awakening only\n", seed);
++        return;
++    }
+     snprintf(g_seed_dir, sizeof g_seed_dir, "rando/%s", seed);
+     struct stat sb;
+     if (stat(g_seed_dir, &sb) || !S_ISDIR(sb.st_mode)) { LOG("[rando] seed folder %s missing; playing vanilla\n", g_seed_dir); return; }
+-- 
+2.43.0
+
