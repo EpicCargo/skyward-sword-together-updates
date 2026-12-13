@@ -8,7 +8,8 @@ does alone, and where to be careful. For install, joining and the general rules 
 **Read this first: nobody has played the mod start to finish yet.** All live testing used two
 clients on one PC. Each segment ends with a **Checked** line:
 
-- *live* = seen in a live two-client run on one PC;
+- *live* = seen in a live two-client run on one PC. So far these runs set the step with a test
+  command; nobody played the trial or dungeon itself;
 - *code* = follows from the code and CPU tests, not seen in a live run;
 - *open* = nobody knows yet. Treat it as a possible blocker and keep a save backup.
 
@@ -31,8 +32,8 @@ docs/world-sync.md intro ("not verified support for a complete four-player playt
   trial. When one player finishes it, everyone gets the reward item and the completion.
 - **Rupees, treasures, bottle contents, ammo and carried quest items are yours.** Chest rupees and
   materials stay with the opener.
-- **Puzzles are only partly shared.** Permanent switches are; movable blocks, timeshift state and
-  other resettable puzzle state are not. Expect to solve some rooms yourself.
+- **Puzzles are only partly shared.** Permanent switches are; movable blocks and other resettable
+  puzzle state are not. Expect to solve some rooms yourself.
 - **Play the same campaign.** Start from saves at the same point, stay together for big story
   steps, and let whoever starts a multi-part quest step finish it.
 
@@ -49,8 +50,8 @@ client/src/sst_chest.c (collector-only items, sst_chest_trial_item); engine patc
   Sailcloth), the Practice Sword chest, Sailcloth, Adventure Pouch and Goddess Sword.
 - Yours: the cutscenes and tutorials, the ceremony flight itself if you are the one flying it.
 - Risk: a teammate who is still in the opening when another player rescues the Loftwing gets
-  those steps set mid-sequence. Safe way: do the opening side by side, or have everyone finish it
-  alone first and join after the Goddess Sword.
+  those steps set mid-sequence. Safe way: everyone finishes the opening alone and joins after
+  the Goddess Sword.
 - Checked: *code*. A fresh save joining a far-ahead team here is *open* (world-sync live check 1).
 
 <!-- Sources: TSV 3, 23, 25, 27, 28, 29, 30, 38, 40, 204; docs/world-sync.md "Checked sword
@@ -87,7 +88,7 @@ progression" (Practice Sword receipt 2/item 10), "Late joiner story application"
 
 - Shared: the Mining Facility rising, its small keys, map, boss key, the Hook
   Beetle and Gust Bellows, and the Harp.
-- Yours: the boss and heart container. Timeshift stones and minecart puzzles run in your own game.
+- Yours: the boss and heart container, and resettable puzzle state in your own game.
 - Note: the Lanayru light pillar is not on the shared list. Everyone owns the Amber Tablet, so
   each player may have to place it themselves. That is a repeated step, not a blocker.
 - Checked: *code*; the Lanayru pillar is *open*.
@@ -101,8 +102,8 @@ sst_world_flag_allowed (Harp 16, tablets 177-179). -->
   the windmill repair, the Light Tower and the Thunderhead opening.
 - Yours: the Imprisoned fight.
 - Risk (Gate of Time): the mod does not know which flag raises the gate, so it may not be shared.
-  See segment 7. Safe way for now: every player is present in the Sealed Temple and plays the
-  harp scene themselves.
+  See segment 7. No safe way is known. Untested precaution: all players are in the Sealed
+  Temple together for the harp scene, with save backups.
 - Risk (propeller): if the player who had Scrapper pick up the propeller quits before the
   windmill is fixed, teammates have the "picked up" step without having done it. Whoever picks it
   up should fly it home and finish with Jakamar in the same sitting.
@@ -130,7 +131,8 @@ Sandship, Eldin trial -> Volcano Summit -> Fire Sanctuary.
 - Risk (water basin): Scrapper carries it for the player who collected it. That player should
   finish the escort and water the frog without quitting in between.
 - If your sword looks like the old tier, reload the area.
-- Checked: *code*. A trial reward reaching a teammate was seen *live* for the Hylia trial only.
+- Checked: *code*. A trial reward reaching a teammate was seen *live* for the Hylia trial only
+  (test command).
   The full song-teaching routes, the basin escort and the Sacred Water hand-over are *open*.
 
 <!-- Sources: docs/world-sync.md "Silent Realm completion" row and trial paragraph, "Permanent song
@@ -146,9 +148,10 @@ grant_trial; validation/windows-live-20261212.json story_gate_22. -->
 - Yours: the Imprisoned fight. Every player must walk through the gate themselves.
 - Risk: this is the least certain point of the whole quest. If the gate's open state is stored
   in a flag the mod does not share, a teammate who received the later steps without opening the
-  gate could be stuck. There is no confirmed workaround. Safe way: all players stand in the
-  Sealed Temple, each raises and strikes the gate in their own game, and each walks through
-  before anyone continues. Back up saves before this segment.
+  gate could be stuck. No safe way is known and there is no workaround. Untested precaution:
+  back up saves first, be in the Sealed Temple together, and have each player try to open and
+  enter the gate in their own game before anyone continues. If a player cannot, stop and report
+  it.
 - Checked: *open*.
 
 <!-- Sources: docs/world-sync.md "Main quest walk" risk 1 and "Gate of Time: what is known"; TSV
@@ -158,9 +161,9 @@ grant_trial; validation/windows-live-20261212.json story_gate_22. -->
 
 - Shared: all three dragon parts and the finished song, the Tadtone quest start and its
   completion, the Life Tree steps.
-- Yours: the Thunderhead boss, the Tadtone count, the Life Tree seedling and fruit, your items in
-  the Bokoblin Base. The soup delivery to the rainbow island is per player, but once one player
-  has the finished song nobody else needs it.
+- Yours: the Thunderhead boss and any Imprisoned fight, the Tadtone count, the Life Tree seedling and fruit, your items in
+  the Bokoblin Base. The soup delivery to the rainbow island is not shared either; whether a
+  teammate who received the finished song still has to do it is not known.
 - Risk (Tadtones): the count is personal, the result is shared. If two players each collect some
   groups, it is possible that neither can reach the full count. **One player collects all of
   them**; the others wait.
@@ -170,14 +173,15 @@ grant_trial; validation/windows-live-20261212.json story_gate_22. -->
 - Risk (Bokoblin Base): while your items are taken away, a teammate's story steps are held and
   arrive when you have your gear back. This hold has not been seen live; to be careful, teammates
   wait with other big steps until you are out.
-- Thunder Dragon's Lightning Round: its heart piece is per player. The Hylian Shield is shared
-  as a first shield of its type.
+- Thunder Dragon's Lightning Round: its heart piece is per player. The Hylian Shield is covered by
+  the shared first-shield reward; that route has not been seen live.
 - Checked: *code*. Tadtones split between players, the Life Tree hand-over and the Bokoblin Base
   hold are *open*.
 
 <!-- Sources: docs/world-sync.md "Main quest walk" risks 2 and 4, "Tadtones recipe", "Carried quest
 items: per case" (750/794) and live check 5; TSV 16, 18, 19, 21, 80, 81, 170, 368 (local), 369,
-462, 511 (local), 512, 750, 794; "Protocol 34" shield receipts (items 116-125). -->
+462, 511 (local), 512, 750, 794; "Protocol 34" shield receipts (items 116-125); docs/beedle-purchases.md (Hylian Shield 125,
+receipt 5378). -->
 
 ## 9. Hylia's trial, Sky Keep and the Triforce
 
@@ -187,7 +191,7 @@ items: per case" (750/794) and live check 5; TSV 16, 18, 19, 21, 80, 81, 170, 36
 - Note: after one player finishes the trial, everyone receives the Stone of Trials, and Sky Keep
   opens for each player once they hold it. That is by design.
 - Checked: the Stone reaching a teammate, and Sky Keep not opening for a team without it:
-  *live*. The check on the receiving player's side is *code*. Six of seven
+  *live* (test command). The check on the receiving player's side is *code*. Six of seven
   room-entry steps reached a teammate *live*; one (the Fire Sanctuary room) did not arrive in
   that run. The Triforce pieces and the room-moving puzzle with two players are *open*.
 
