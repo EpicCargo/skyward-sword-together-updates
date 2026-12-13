@@ -898,6 +898,51 @@ static void replay_uniform_path(SstRigPose *pose, unsigned peers, uint32_t tick,
     free(ring); ring = NULL;
 }
 
+// Rig aux expiry: 3 peers send the body segment every tick, but their head/parts segment lags
+// (peer 2: every tick, peer 3: every 20 ticks, peer 4: every 45 ticks, beyond SST_RIG_AUX_TICKS).
+// Times SKEL receive with the expiry pass live, and hashes what the blend shows (classes, counts).
+static void aux_expiry_path(void) {
+    sst_rig_remote_reset();
+    static SstRigFrame f;
+    memset(&f, 0, sizeof f);
+    f.classes = (1u << SST_RIG_BODY) | (1u << SST_RIG_HEAD);
+    f.joint_count[SST_RIG_BODY] = 35; f.joint_count[SST_RIG_HEAD] = 10;
+    for (unsigned c = 0; c < 2; c++) for (unsigned j = 0; j < f.joint_count[c]; j++) { f.joints[c][j][0] = 1; f.joints[c][j][5] = 1; f.joints[c][j][10] = 1; f.joints[c][j][3] = (float)j; }
+    f.part_count = 1; f.part_mesh[0] = SWORD_MESH; f.part[0][0] = f.part[0][5] = f.part[0][10] = 1;
+    static uint8_t seg[2][SST_RIG_SEGMENT_MAX]; size_t seg_n[2];
+    seg_n[0] = sst_rig_encode(&f, 0, seg[0], SST_RIG_SEGMENT_MAX); seg_n[1] = sst_rig_encode(&f, 1, seg[1], SST_RIG_SEGMENT_MAX);
+    CHECK(seg_n[0] && seg_n[1]);
+    static const unsigned every[3] = {1, 20, 45};
+    uint64_t hash = 0xcbf29ce484222325ull; double t_rx = 0; unsigned with_head = 0, without_head = 0;
+    for (unsigned k = 0; k < 600; k++) {
+        uint32_t tick = 100 + k; uint64_t now = 2000000 + k * 33;
+        double t0 = now_s();
+        for (unsigned p = 0; p < 3; p++)
+            for (unsigned s2 = 0; s2 < 2; s2++) {
+                if (s2 == 1 && tick % every[p]) continue;
+                uint8_t b[SST_RIG_SEGMENT_MAX];
+                memcpy(b, seg[s2], seg_n[s2]);
+                b[1] = (uint8_t)tick; b[2] = (uint8_t)(tick >> 8); b[3] = (uint8_t)(tick >> 16); b[4] = (uint8_t)(tick >> 24);
+                sst_rig_remote_receive((uint16_t)(2 + p), 7, b, seg_n[s2], now);
+            }
+        t_rx += now_s() - t0;
+        for (unsigned p = 0; p < 3; p++) {
+            static SstRigFrame out;
+            bool ok = sst_rig_remote_frame((uint16_t)(2 + p), 7, tick - 1, tick, 0.5f, now, &out);
+            hash = fnv(hash, &ok, 1);
+            if (!ok) continue;
+            hash = fnv(hash, &out.tick, 4); hash = fnv(hash, &out.classes, 1); hash = fnv(hash, out.joint_count, sizeof out.joint_count);
+            hash = fnv(hash, &out.part_count, 1);
+            if (out.classes & (1u << SST_RIG_HEAD)) with_head++; else without_head++;
+        }
+    }
+    CHECK(with_head > 600 && without_head > 100); // the lagging peers really lose their stale head
+    printf("rig_bench: aux expiry, 3 peers with lagging head segments: SKEL receive %.2f us per 30 Hz tick, "
+           "%u/%u shown frames without a stale head, hash %016llx\n", t_rx / 600 * 1e6, without_head, with_head + without_head,
+           (unsigned long long)hash);
+    sst_rig_remote_reset();
+}
+
 int main(int argc, char **argv) {
     unsigned rounds = argc > 1 ? (unsigned)atoi(argv[1]) : 200;
     build_brres();
@@ -912,6 +957,7 @@ int main(int argc, char **argv) {
     }
     sender_path();
     receiver_path();
+    aux_expiry_path();
     printf("rig_bench_test: %u checks, %u failures\n", checks, failures);
     return failures != 0;
 }

@@ -457,7 +457,10 @@ load the bridge reads that file (read-only) and finds where the current file's i
 position is the identity: saving rewrites a slot in place, so the same slot always gives the same
 position. At least 85% of the chunks that are not one repeated byte must match. The lookup runs
 once per load, never on the title screen, is retried every five seconds while the file is not
-identified, and logs a `[sst-save-bind]` line with the match counts.
+identified, and logs a `[sst-save-bind]` line with the match counts. On synthetic sparse images the
+lookup itself (both buffers) takes about 0.3 ms for a 64 KiB file and 1 ms for 1 MiB on the game
+thread (`frame_bench` "save identity check"); reading the file is not included and the real file
+size is not yet checked live.
 
 Limits:
 

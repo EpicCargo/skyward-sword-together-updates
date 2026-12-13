@@ -9,7 +9,11 @@
 #include "../src/sst_notice.h"
 #include "../src/sst_props.h"
 #include "../src/sst_remote.h"
+#include "../src/sst_enemy_anim.h"
+#include "../src/sst_teammate.h"
+#include "../src/sst_destinations.h"
 #include <assert.h>
+#include <stddef.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -466,7 +470,408 @@ static void pending_equivalence(void) {
     printf("frame_bench: pending MOTION/ANIM index equals the scan: %u/%u frames (%u new, %u replaced, %u stale, %u queue full)\n",
            same, ops, accepted, replaced, refused, full);
 }
+
+#ifdef SST_ANIM_HINTS
+// ---- enemy animation hints: the hinted twin must match a twin whose hint table is wiped before
+// every operation (the original first-match scans) in every output, track and counter.
+static SstAnimSender atx_a, atx_b;
+static SstAnimState arx_a, arx_b;
+static void anim_equivalence(void) {
+    SstScene areas[2] = {{.stage = "F100", .room = 1}, {.stage = "D200", .room = 3}};
+    memset(&atx_a, 0, sizeof atx_a); memset(&atx_b, 0, sizeof atx_b);
+    memset(&arx_a, 0, sizeof arx_a); memset(&arx_b, 0, sizeof arx_b);
+    unsigned ops = 0, same = 0, sent = 0, accepted = 0, steered = 0, frames = 0, rates = 0, unapplied = 0;
+    static SstEnemyAnim pending[64]; unsigned pending_n = 0;
+    for (unsigned step = 0; step < 160000; step++) {
+        uint64_t now = 60000 + step / 8;
+        unsigned op = rnd() % 100, i = rnd() % 3 ? rnd() % 24 : rnd() % 300; // a busy few, and 300 keys for 256 tracks
+        uint64_t key = actor_key(i);
+        uint32_t instance = 1000 + i + (rnd() % 300 == 0); // occasional respawn
+        uint16_t profile = rnd() % 40 ? actor_profile(i) : 0x156;
+        // Mostly the actor's own clip and state, sometimes another (a clip change or local AI).
+        SstAnimNative n = {.state = 0x5000 + (rnd() % 16 ? i % 3 : rnd() % 3), .clip = 0x1000 + (rnd() % 16 ? i % 3 : rnd() % 3) * 0x40,
+                           .mode = (uint8_t)(i % 5 == 0),
+                           .length = 40, .rate = 1.0f + (float)(rnd() % 3) * 0.25f};
+        n.frame = (float)(rnd() % 40);
+        bool ra = false, rb = false; SstEnemyAnim ma = {0}, mb = {0}; SstAnimCommand ca = {0}, cb = {0};
+        float fa = 0, fb = 0;
+        memset(atx_b.hint, 0, sizeof atx_b.hint); memset(arx_b.hint, 0, sizeof arx_b.hint);
+        if (op < 2 && rnd() % 100 == 0) { // an area change (or an owner handoff) every second or so
+            const SstScene *area = &areas[rnd() % 2]; uint32_t load = 1 + rnd() % 2; uint16_t owner = (uint16_t)(2 + rnd() % 2);
+            sst_anim_sender_begin(&atx_a, area, load); sst_anim_sender_begin(&atx_b, area, load);
+            sst_anim_begin_at(&arx_a, area, load, owner, now); sst_anim_begin_at(&arx_b, area, load, owner, now);
+        } else if (op < 3 && rnd() % 50 == 0) { // a menu pause, or rate mirroring switched off
+            if (rnd() % 2) { sst_anim_sender_pause(&atx_a); sst_anim_sender_pause(&atx_b); }
+            else { sst_anim_rate_forget(&arx_a); sst_anim_rate_forget(&arx_b); }
+        } else if (op < 25) {
+            if (rnd() % 64) { n.clip = 0x1000 + (i % 3) * 0x40; n.state = 0x5000 + i % 3; } // owners change clips rarely
+            ra = sst_anim_sender_observe(&atx_a, key, instance, profile, &n, now, &ma);
+            rb = sst_anim_sender_observe(&atx_b, key, instance, profile, &n, now, &mb);
+            if (ra) {
+                SstEnemyAnim m = ma;
+                sent++;
+                m.from = (uint16_t)(rnd() % 8 ? arx_a.owner : 2 + rnd() % 3); m.presence_generation = 1 + (rnd() % 30 == 0);
+                m.received_ms = now - rnd() % 400; m.scene = rnd() % 10 ? arx_a.scene : areas[rnd() % 2];
+                if (pending_n < 64) pending[pending_n++] = m;
+                else pending[rnd() % 64] = m;
+            }
+        } else if (op < 45) {
+            sst_anim_observe(&arx_a, key, instance, profile); sst_anim_observe(&arx_b, key, instance, profile);
+        } else if (op < 65) {
+            if (pending_n) {
+                SstEnemyAnim m = pending[rnd() % pending_n];
+                if (rnd() % 4 == 0) { unsigned k = rnd() % pending_n; pending_n--; pending[k] = pending[pending_n]; }
+                ra = sst_anim_receive(&arx_a, &m, now); rb = sst_anim_receive(&arx_b, &m, now);
+                accepted += ra;
+            }
+        } else {
+            ca = sst_anim_steer(&arx_a, key, instance, &n, now); cb = sst_anim_steer(&arx_b, key, instance, &n, now);
+            steered += ca.action != SST_ANIM_NONE;
+            float native_rate = (rnd() % 4) ? n.rate : 1.5f;
+            bool wa = sst_anim_rate_to_write(&arx_a, key, instance, &ca, &n, native_rate, now, &fa);
+            bool wb = sst_anim_rate_to_write(&arx_b, key, instance, &cb, &n, native_rate, now, &fb);
+            rates += wa; ra = wa; rb = wb;
+            if (wa && rnd() % 2) { sst_anim_rate_unapply(&arx_a, key, instance, now); sst_anim_rate_unapply(&arx_b, key, instance, now); unapplied++; }
+            else if (rnd() % 16 == 0) { sst_anim_rate_unapply(&arx_a, key, instance, now); sst_anim_rate_unapply(&arx_b, key, instance, now); }
+            float ga = 0, gb = 0;
+            bool xa = sst_anim_frame_to_write(&ca, &n, &ga), xb = sst_anim_frame_to_write(&cb, &n, &gb);
+            frames += xa;
+            if (xa != xb || memcmp(&ga, &gb, sizeof ga)) rb = !ra;
+        }
+        ops++;
+        if (ra == rb && !memcmp(&ma, &mb, sizeof ma) && !memcmp(&ca, &cb, sizeof ca) && !memcmp(&fa, &fb, sizeof fa) &&
+            !memcmp(atx_a.actors, atx_b.actors, sizeof atx_a.actors) && !memcmp(arx_a.actors, arx_b.actors, sizeof arx_a.actors) &&
+            !memcmp(&arx_a, &arx_b, offsetof(SstAnimState, actors))) same++;
+    }
+    CHECK(same == ops);
+    CHECK(sent > 1000 && accepted > 1000 && steered > 1000 && frames > 100 && rates > 30 && unapplied > 5);
+    printf("frame_bench: enemy anim hints equal the full scans: %u/%u operations (%u sent, %u accepted, %u steered, %u frame and %u rate writes)\n",
+           same, ops, sent, accepted, steered, frames, rates);
+}
 #endif
+#endif
+
+// ---- 4-player busy room: the per-frame / per-tick paths added for the Multiplayer tab, notices,
+// save binding, quest holds, event hide, enemy animation sync and big-object streams, all at once.
+// Render frames at 60 Hz; the world tick (anim, flags, save bind) runs on every second frame.
+// Each component reports its own cost and output hash, so a change that alters any result shows.
+// Half the actors are Bokoblins (0x17e), the profile with a confirmed native layout row.
+static uint16_t busy_profile(unsigned i) { return i % 2 ? 0x17e : actor_profile(i); }
+static uint64_t busy_key(unsigned i) { return (uint64_t)busy_profile(i) << 16 | (uint64_t)(i + 1) << 32 | (i & 0xff); }
+static SstAnimSender busy_tx;
+static SstAnimState busy_rx;
+static SstAnimNative busy_native(unsigned i, unsigned tick, bool follower) {
+    unsigned phase = (tick + i * 13) / 90; // each actor changes state/clip about every 3 s
+    SstAnimNative n = {.state = 0x5000 + (phase % 3) * 0x10, .clip = 0x1000 + ((i + phase) % 5) * 0x40,
+                       .mode = (uint8_t)(i % 4 == 3 ? 1 : 0), .length = 40.0f + (float)(i % 20), .rate = 1.0f};
+    float f = (float)((tick + i * 7) % 90) * (follower ? 1.0f + (float)(i % 7) * 0.01f : 1.0f) + (follower ? (float)(i % 5) * 0.8f : 0);
+    n.frame = n.mode & 1 ? (f < n.length - 1 ? f : n.length - 1) : fmodf(f, n.length);
+    if (follower && i % 11 == 5 && phase % 2) n.clip += 0x40; // local AI plays another clip
+    return n;
+}
+static void anim_owner_ticks(double *per_tick, uint64_t *hash) {
+    SstScene area = {.stage = "F100", .room = 1, .layer = 0};
+    memset(&busy_tx, 0, sizeof busy_tx);
+    uint64_t h = FNV0; double total = 0; unsigned sent = 0;
+    for (unsigned t = 0; t < FRAMES / 2; t++) {
+        uint64_t now = 500000 + t * 33;
+        double t0 = now_s();
+        sst_anim_sender_begin(&busy_tx, &area, 1);
+        for (unsigned i = 0; i < ACTORS; i++) {
+            SstAnimNative n = busy_native(i, t, false); SstEnemyAnim m;
+            h = fnv(h, &(bool){sst_anim_layout(busy_profile(i)) != NULL}, 1); // the bridge's per-actor gate
+            if (sst_anim_sender_observe(&busy_tx, busy_key(i), 1000 + i, busy_profile(i), &n, now, &m)) {
+                sent++; h = fnv(h, &m.sequence, 4); h = fnv(h, &m.frame, 4); h = fnv(h, &m.speed, 4); h = fnv(h, &m.state_serial, 2);
+            }
+        }
+        total += now_s() - t0;
+    }
+    h = fnv(h, &sent, sizeof sent);
+    CHECK(sent > ACTORS * 4);
+    *per_tick = total / (FRAMES / 2); *hash = h;
+}
+static void anim_follower_ticks(double *per_tick, uint64_t *hash) {
+    SstScene area = {.stage = "F100", .room = 1, .layer = 0};
+    memset(&busy_tx, 0, sizeof busy_tx);
+    memset(&busy_rx, 0, sizeof busy_rx);
+    busy_rx.policy = SST_ANIM_POLICY_FRAMES; busy_rx.latency_ms = 20;
+    static SstEnemyAnim inbox[ACTORS]; unsigned inbox_n = 0;
+    uint64_t h = FNV0; double total = 0; unsigned writes = 0, rates = 0;
+    for (unsigned t = 0; t < FRAMES / 2; t++) {
+        uint64_t now = 500000 + t * 33;
+        // The owner (peer 2) generates last tick's packets; they arrive this tick.
+        unsigned n_in = inbox_n; inbox_n = 0;
+        static SstEnemyAnim arrived[ACTORS]; memcpy(arrived, inbox, n_in * sizeof *inbox);
+        sst_anim_sender_begin(&busy_tx, &area, 1);
+        for (unsigned i = 0; i < ACTORS; i++) {
+            SstAnimNative n = busy_native(i, t, false); SstEnemyAnim m;
+            if (sst_anim_sender_observe(&busy_tx, busy_key(i), 1000 + i, busy_profile(i), &n, now, &m)) {
+                m.from = 2; m.presence_generation = 1; m.received_ms = now + 33; inbox[inbox_n++] = m;
+            }
+        }
+        double t0 = now_s();
+        sst_anim_begin_at(&busy_rx, &area, 1, 2, now);
+        for (unsigned k = 0; k < n_in; k++) h = fnv(h, &(bool){sst_anim_receive(&busy_rx, &arrived[k], now)}, 1);
+        for (unsigned i = 0; i < ACTORS; i++) {
+            h = fnv(h, &(bool){sst_anim_layout(busy_profile(i)) != NULL}, 1);
+            sst_anim_observe(&busy_rx, busy_key(i), 1000 + i, busy_profile(i));
+            SstAnimNative n = busy_native(i, t, true);
+            SstAnimCommand c = sst_anim_steer(&busy_rx, busy_key(i), 1000 + i, &n, now);
+            float rate, f;
+            if (sst_anim_rate_to_write(&busy_rx, busy_key(i), 1000 + i, &c, &n, 1.0f + (float)(i % 3) * 0.2f, now, &rate)) {
+                rates++; h = fnv(h, &rate, 4);
+                if (i % 2) sst_anim_rate_unapply(&busy_rx, busy_key(i), 1000 + i, now); // a skipped write
+            }
+            if (sst_anim_frame_to_write(&c, &n, &f)) { writes++; h = fnv(h, &f, 4); }
+            h = fnv(h, &c.action, sizeof c.action);
+        }
+        total += now_s() - t0;
+    }
+    h = fnv(h, &busy_rx.accepted, sizeof busy_rx.accepted); h = fnv(h, &busy_rx.rejected, sizeof busy_rx.rejected);
+    h = fnv(h, &busy_rx.frame_nudges, sizeof busy_rx.frame_nudges); h = fnv(h, &busy_rx.frame_snaps, sizeof busy_rx.frame_snaps);
+    h = fnv(h, &busy_rx.rate_writes, sizeof busy_rx.rate_writes); h = fnv(h, &busy_rx.rate_overrides, sizeof busy_rx.rate_overrides);
+    h = fnv(h, &busy_rx.oneshot_skips, sizeof busy_rx.oneshot_skips);
+    for (unsigned i = 0; i < SST_ENEMIES; i++) { // every field by name: struct padding is not state
+        const SstAnimTrack *a = &busy_rx.actors[i]; const SstEnemyAnim *t = &a->target;
+        bool flags[8] = {a->used, a->has_target, a->has_applied_clip, a->has_applied_state, a->has_applied_rate, a->correcting, a->has_frame_cmd};
+        h = fnv(h, flags, sizeof flags); h = fnv(h, &a->key, 8); h = fnv(h, &a->instance, 4); h = fnv(h, &a->presence_generation, 4);
+        h = fnv(h, &a->profile, 2); h = fnv(h, &a->state_since_ms, 8); h = fnv(h, &a->applied_clip_ms, 8); h = fnv(h, &a->applied_state_ms, 8);
+        h = fnv(h, &a->applied_clip_serial, 1); h = fnv(h, &a->applied_state_serial, 1); h = fnv(h, &a->applied_clip, 4); h = fnv(h, &a->applied_state, 4);
+        h = fnv(h, &a->rate_clip_serial, 1); h = fnv(h, &a->rate_clip, 4); h = fnv(h, &a->applied_rate, 4); h = fnv(h, &a->applied_rate_ms, 8);
+        h = fnv(h, &a->rate_hold_until_ms, 8); h = fnv(h, &a->frame_cmd, 4); h = fnv(h, &a->frame_cmd_ms, 8);
+        h = fnv(h, t->scene.stage, strnlen(t->scene.stage, sizeof t->scene.stage)); h = fnv(h, &t->scene.room, 1); h = fnv(h, &t->scene.layer, 1); h = fnv(h, &t->scene.entrance, 1);
+        h = fnv(h, &t->key, 8); h = fnv(h, &t->sequence, 4); h = fnv(h, &t->profile, 2); h = fnv(h, &t->from, 2); h = fnv(h, &t->state, 4);
+        h = fnv(h, &t->clip, 4); h = fnv(h, &t->state_serial, 1); h = fnv(h, &t->clip_serial, 1); h = fnv(h, &t->mode, 1); h = fnv(h, &t->frame, 4);
+        h = fnv(h, &t->length, 4); h = fnv(h, &t->speed, 4); h = fnv(h, &t->rate, 4); h = fnv(h, &t->received_ms, 8); h = fnv(h, &t->presence_generation, 4);
+    }
+    CHECK(busy_rx.accepted > ACTORS * 4 && writes > 100 && rates > 10);
+    *per_tick = total / (FRAMES / 2); *hash = h;
+}
+// Teammates: peer 2 here, peer 3 in a boss arena, peer 4 in a Silent Realm, roster churn, a link
+// that drops every 300 frames (offline for 40), save binding pausing for a while, a slow catch-up.
+static void busy_peers(SstPlayer ps[PEERS], unsigned f, uint64_t now) {
+    static const SstScene where[PEERS] = {{.stage = "F100", .room = 1}, {.stage = "B100", .room = 0}, {.stage = "S100", .room = 0}};
+    for (unsigned p = 0; p < PEERS; p++) {
+        ps[p] = (SstPlayer){.active = true, .id = (uint16_t)(2 + p), .presence_generation = 1 + f / 250, .has_pose = true,
+                            .pose_time_ms = now - (p == 0 && f % 200 > 180 ? 4000 : 16), .scene = where[p]};
+        snprintf(ps[p].name, sizeof ps[p].name, "Teammate %u", p + 1); snprintf(ps[p].team, sizeof ps[p].team, "team");
+        ps[p].pose.max_health = 24; ps[p].pose.health = (uint16_t)(f % 150 < 140 ? 24 : 0);
+        ps[p].pose.pos[0] = 100.0f * p + (float)f; ps[p].pose.pos[2] = 50.0f;
+        ps[p].pose.equip_flags = (uint8_t)(f % 120 < 20 ? 0x40 : f % 120 < 40 ? 1 : 0);
+    }
+}
+static SstNoticeState busy_notices;
+static void busy_notice_frames(double *per_frame, uint64_t *hash) {
+    sst_notice_init(&busy_notices);
+    uint64_t h = FNV0; double total = 0;
+    SstPlayer ps[PEERS];
+    for (unsigned f = 0; f < FRAMES * 2; f++) {
+        uint64_t now = 600000 + f * 16;
+        busy_peers(ps, f, now); // stands in for the sst_net_players snapshot (not timed)
+        // Timed from here: the engine's sst_notice_frame builds this sample (reason and name copies)
+        // on every render frame, then observes and asks for the visible list twice.
+        double t0 = now_s();
+        SstNoticeSample in = {.generation = 1 + f / 300, .roster_valid = true};
+        bool down = f % 300 >= 260;
+        in.status = down ? (f % 600 >= 560 ? SST_OFFLINE : SST_CONNECTING) : SST_ONLINE;
+        in.failure = down ? SST_FAIL_CONNECT_TIMEOUT : SST_FAIL_NONE;
+        snprintf(in.why, sizeof in.why, "%s", down ? "Connection to 203.0.113.7:7777 timed out after 5 seconds." : "");
+        in.udp_state = f > 900 ? SST_UDP_STATE_BLOCKED : SST_UDP_STATE_ACTIVE;
+        in.catchup = (SstNetCatchup){.serial = 1 + f / 300, .active = f % 300 < 200, .marker = f % 300 > 150,
+                                     .complete = f % 300 >= 200, .story_flags = 12, .chests = 3};
+        in.save_paused = f % 700 > 500;
+        if (in.status == SST_ONLINE) {
+            unsigned count = PEERS - (f / 170) % 2;
+            for (unsigned p = 0; p < count; p++) { in.peers[in.peer_count].id = ps[p].id; snprintf(in.peers[in.peer_count].name, SST_STR, "%s", ps[p].name); in.peer_count++; }
+        }
+        in.in_game = true; in.drawable = f % 400 < 380; in.held = f % 120 < 20;
+        sst_notice_observe(&busy_notices, &in, now);
+        SstNotice shown[SST_NOTICE_MAX];
+        int n = sst_notice_visible(&busy_notices, now, shown, SST_NOTICE_MAX); // frame: overlay pass needed?
+        int m = sst_notice_visible(&busy_notices, now, shown, SST_NOTICE_MAX); // draw
+        float alpha = 0;
+        for (int i = 0; i < m; i++) alpha += sst_notice_alpha(&shown[i], now);
+        total += now_s() - t0;
+        h = fnv(h, &n, sizeof n); h = fnv(h, &alpha, sizeof alpha);
+        for (int i = 0; i < m; i++) { h = fnv(h, &shown[i].kind, sizeof shown[i].kind); h = fnv(h, shown[i].text, strlen(shown[i].text)); }
+    }
+    *per_frame = total / (FRAMES * 2); *hash = h;
+}
+// Multiplayer tab open: one teammate row per peer (status, distance, area name) and the host row.
+static void busy_tab_frames(double *per_frame, uint64_t *hash) {
+    SstScene local = {.stage = "F100", .room = 1};
+    float here[3] = {0, 0, 0};
+    uint64_t h = FNV0; double total = 0;
+    SstPlayer ps[PEERS];
+    for (unsigned f = 0; f < FRAMES; f++) {
+        uint64_t now = 700000 + f * 16;
+        busy_peers(ps, f, now);
+        double t0 = now_s();
+        for (unsigned p = 0; p < PEERS; p++) {
+            SstTeammateView v = sst_teammate_view(&ps[p], f % 300 < 280, &local, here, now);
+            const char *status = sst_teammate_status_text(v.status);
+            char area[96];
+            size_t n = sst_destination_area_name(area, sizeof area, ps[p].scene.stage, ps[p].scene.room);
+            h = fnv(h, &v, sizeof v); h = fnv(h, status, strlen(status)); h = fnv(h, area, n < sizeof area ? n : sizeof area - 1);
+        }
+        char host_area[96];
+        size_t n = sst_destination_area_name(host_area, sizeof host_area, "D100", 2);
+        total += now_s() - t0;
+        h = fnv(h, host_area, n);
+    }
+    *per_frame = total / FRAMES; *hash = h;
+}
+// World tick bookkeeping: the story-flag walk with every quest hold on, save binding.
+static void busy_world_ticks(double *per_tick, uint64_t *hash) {
+    sst_world_quest_hold("all");
+    SstSaveBind bind = {0};
+    uint64_t h = FNV0; double total = 0;
+    for (unsigned t = 0; t < FRAMES / 2; t++) {
+        if (t == FRAMES / 4) sst_world_quest_hold(NULL); // second half: holds off (the default)
+        double t0 = now_s();
+        unsigned shared = 0, held = 0;
+        for (unsigned id = 0; id < 1202; id++) {
+            if (!sst_world_flag_allowed(SST_WORLD_STORY, id)) continue;
+            shared++;
+            if (sst_world_quest_release(id, 0)) {
+                held++;
+                for (unsigned slot = 0, flag; slot < SST_QUEST_HOLD_DONE && (flag = sst_world_quest_release(id, slot)); slot++) h = fnv(h, &flag, 4);
+            }
+        }
+        for (unsigned id = 0; id < 510; id++) shared += sst_world_flag_allowed(SST_WORLD_ITEM, id) && !sst_world_song(id);
+        SstBindState st = sst_save_bind_update(&bind, true, t % 200 < 190, 1 + t / 150, t % 50 != 0, t % 100 < 70 ? 0x40 : 0x2000);
+        total += now_s() - t0;
+        h = fnv(h, &shared, 4); h = fnv(h, &held, 4); h = fnv(h, &st, sizeof st);
+    }
+    sst_world_quest_hold(NULL);
+    *per_tick = total / (FRAMES / 2); *hash = h;
+}
+// Remote players with event hide toggling (my cutscene), 3 peers, plus 32 props of which 8 are
+// big objects in a THROW stream, looked up every render frame.
+static SstPropState busy_props;
+static void busy_props_frames(double *per_frame, uint64_t *hash) {
+    SstScene area = {.stage = "F100", .room = 1, .layer = 0};
+    sst_props_reset(&busy_props);
+    sst_props_begin(&busy_props, &area, 1);
+    SstPropPresence roster[PEERS + 1] = {{1, 1}, {2, 1}, {3, 1}, {4, 1}};
+    CHECK(sst_props_roster(&busy_props, roster, PEERS + 1));
+    uint64_t h = FNV0; double total = 0; unsigned got_n = 0;
+    for (unsigned f = 0; f < FRAMES; f++) {
+        uint64_t now = 800000 + f * 16;
+        double t0 = now_s();
+        for (unsigned i = 0; i < SST_PROPS; i++) {
+            bool big = i < 8;
+            SstPropKey key = {.placed_id = (uint16_t)(i + 1), .profile = big ? SST_PROP_BIG_PROFILE : SST_PROP_PROFILE, .params = big ? 0 : i, .room = 1};
+            if (f % 2 == 0 && (big || i % 8 == 0)) { // owners stream at 30 Hz
+                SstProp p = {.scene = area, .key = key, .sequence = 1 + f / 2, .pose_tick = f / 2,
+                             .phase = big ? (f % 120 < 60 ? SST_PROP_CARRY : SST_PROP_THROW) : SST_PROP_CARRY};
+                p.origin[0] = (float)i * 50; p.pos[0] = p.origin[0] + 20; p.pos[1] = 40; p.matrix[0] = p.matrix[5] = p.matrix[10] = 1;
+                p.matrix[3] = p.pos[0]; p.matrix[7] = p.pos[1];
+                if (p.phase == SST_PROP_THROW) { p.velocity[0] = 200; p.velocity[1] = 100; }
+                p.received_ms = now;
+                h = fnv(h, &(bool){sst_props_update(&busy_props, (uint16_t)(2 + i % PEERS), 1, &p, now)}, 1);
+            }
+            SstProp out;
+            if (sst_props_get_any(&busy_props, &key, now, &out)) {
+                got_n++;
+                float fp[3];
+                if (out.phase == SST_PROP_THROW && sst_prop_flight_position(&out, now, -980.0f, fp)) h = fnv(h, fp, sizeof fp);
+                h = fnv(h, &out.phase, sizeof out.phase); h = fnv(h, out.pos, sizeof out.pos);
+            }
+        }
+        total += now_s() - t0;
+    }
+    h = fnv(h, &got_n, 4);
+    CHECK(got_n > 1000);
+    *per_frame = total / FRAMES; *hash = h;
+}
+static void busy_remote_frames(double *per_frame, uint64_t *hash) {
+    SstScene area = {.stage = "F100", .room = 1, .layer = 0};
+    SstPlayer ps[PEERS];
+    sst_remote_reset();
+    uint64_t h = FNV0; double total = 0;
+    for (unsigned f = 0; f < FRAMES; f++) {
+        double now = 900000 + f * 16.0;
+        busy_peers(ps, f, (uint64_t)now);
+        for (unsigned p = 0; p < PEERS; p++) { ps[p].scene = area; ps[p].pose.tick = 10 + f / 2; ps[p].pose_time_ms = (uint64_t)now - (f % 2) * 16; }
+        SstRemote out[SST_MAX_PLAYERS];
+        double t0 = now_s();
+        sst_remote_set_event_hide(f % 200 >= 150);
+        int n = sst_remote_sample(&area, ps, PEERS, now, out, SST_MAX_PLAYERS);
+        bool hidden = sst_remote_event_hidden();
+        total += now_s() - t0;
+        h = fnv(h, &n, sizeof n); h = fnv(h, &hidden, 1);
+        for (int i = 0; i < n; i++) { h = fnv(h, &out[i].pose, sizeof out[i].pose); h = fnv(h, &out[i].tick_a, 12); }
+    }
+    sst_remote_set_event_hide(false);
+    *per_frame = total / FRAMES; *hash = h;
+}
+// Save binding's identity check (sst_save_locate, twice: both world buffers) runs on the game
+// thread once per load and every 5 s while the save is unidentified (a new game before its first
+// save). Sparse synthetic slots, as in save_bind_test; the save in play is on no slot.
+static uint8_t save_disk[1 << 20], save_mem[2][21440];
+static void save_fill(uint8_t *slot, uint32_t seed, unsigned words) {
+    memset(slot, 0, 21440);
+    for (unsigned i = 0; i < words; i++) { seed = seed * 1664525u + 1013904223u; slot[(seed >> 8) % 21440] = (uint8_t)(seed >> 24 | 1); }
+}
+static void save_identity(size_t m, double *ms, uint64_t *hash) {
+    memset(save_disk, 0, sizeof save_disk);
+    for (unsigned k = 0; k < 3 && 32 + (k + 1) * 21440u <= m; k++) save_fill(save_disk + 32 + k * 21440, 11 + k, 900 + 800 * k);
+    save_fill(save_mem[0], 99, 1500); save_fill(save_mem[1], 98, 1500);
+    uint64_t h = FNV0;
+    double t0 = now_s();
+    for (unsigned b = 0; b < 2; b++) {
+        unsigned matched = 0, distinct = 0;
+        uint32_t id = sst_save_locate(save_mem[b], 21440, save_disk, m, 85, 0, &matched, &distinct);
+        h = fnv(h, &id, 4); h = fnv(h, &matched, 4); h = fnv(h, &distinct, 4);
+    }
+    // And a loaded slot: found.
+    memcpy(save_mem[0], save_disk + 32 + 21440, 21440);
+    unsigned matched = 0, distinct = 0;
+    uint32_t id = sst_save_locate(save_mem[0], 21440, save_disk, m, 85, 0, &matched, &distinct);
+    *ms = (now_s() - t0) * 1e3;
+    CHECK(id == 32 + 21440 + 1);
+    h = fnv(h, &id, 4); h = fnv(h, &matched, 4); h = fnv(h, &distinct, 4);
+    *hash = h;
+}
+static void busy_room(unsigned repeat) {
+    double best[7]; uint64_t hashes[7] = {0};
+    for (unsigned i = 0; i < 7; i++) best[i] = 1e30;
+    for (unsigned r = 0; r < repeat; r++) {
+        double v[7]; uint64_t hs[7];
+        anim_owner_ticks(&v[0], &hs[0]);
+        anim_follower_ticks(&v[1], &hs[1]);
+        busy_world_ticks(&v[2], &hs[2]);
+        busy_notice_frames(&v[3], &hs[3]);
+        busy_tab_frames(&v[4], &hs[4]);
+        busy_props_frames(&v[5], &hs[5]);
+        busy_remote_frames(&v[6], &hs[6]);
+        for (unsigned i = 0; i < 7; i++) {
+            v[i] *= 1e6; if (v[i] < best[i]) best[i] = v[i];
+            if (r && hashes[i] != hs[i]) { failures++; fprintf(stderr, "FAIL busy-room hash %u differs between repeats\n", i); }
+            checks++; hashes[i] = hs[i];
+        }
+    }
+    double save_ms[2] = {1e30, 1e30}; uint64_t save_hash[2] = {0};
+    for (unsigned r = 0; r < repeat; r++)
+        for (unsigned k = 0; k < 2; k++) {
+            double v; uint64_t hs;
+            save_identity(k ? sizeof save_disk : 32 + 3 * 21440 + 160, &v, &hs);
+            if (v < save_ms[k]) save_ms[k] = v;
+            if (r && hs != save_hash[k]) { failures++; fprintf(stderr, "FAIL save identity hash differs between repeats\n"); }
+            checks++; save_hash[k] = hs;
+        }
+    printf("frame_bench: 4-player busy room, %u actors (best of %u):\n", ACTORS, repeat);
+    printf("frame_bench:   world tick: enemy anim owner observe (%u actors)          %8.2f us  hash %016llx\n", ACTORS, best[0], (unsigned long long)hashes[0]);
+    printf("frame_bench:   world tick: enemy anim follower receive+steer+writes      %8.2f us  hash %016llx\n", best[1], (unsigned long long)hashes[1]);
+    printf("frame_bench:   world tick: flag walk with quest holds + save bind        %8.2f us  hash %016llx\n", best[2], (unsigned long long)hashes[2]);
+    printf("frame_bench:   render frame: notice sample+observe+2x visible (flapping)  %8.2f us  hash %016llx\n", best[3], (unsigned long long)hashes[3]);
+    printf("frame_bench:   render frame: Multiplayer tab teammate rows + area names  %8.2f us  hash %016llx\n", best[4], (unsigned long long)hashes[4]);
+    printf("frame_bench:   render frame: props, 8 big objects streaming               %8.2f us  hash %016llx\n", best[5], (unsigned long long)hashes[5]);
+    printf("frame_bench:   render frame: remote sample with event hide               %8.2f us  hash %016llx\n", best[6], (unsigned long long)hashes[6]);
+    printf("frame_bench:   save identity check (3 lookups), 64 KiB save image        %8.3f ms  hash %016llx\n", save_ms[0], (unsigned long long)save_hash[0]);
+    printf("frame_bench:   save identity check (3 lookups), 1 MiB save image         %8.3f ms  hash %016llx\n", save_ms[1], (unsigned long long)save_hash[1]);
+}
 
 int main(int argc, char **argv) {
     unsigned repeat = argc > 1 ? (unsigned)atoi(argv[1]) : 1;
@@ -477,6 +882,9 @@ int main(int argc, char **argv) {
 #ifdef SST_FRAME_BENCH_EQUIVALENCE
     equivalence();
     pending_equivalence();
+#ifdef SST_ANIM_HINTS
+    anim_equivalence();
+#endif
 #endif
     for (unsigned r = 0; r < repeat; r++) {
         double v[10]; uint64_t hs[8];
@@ -503,6 +911,7 @@ int main(int argc, char **argv) {
     printf("frame_bench:   game thread: 256 motion sends + pose (100 ms burst)     %8.2f us\n", best[5]);
     printf("frame_bench:   net thread udp_tick duration per poll (avg / worst)     %8.2f / %.2f us\n", best[6], best[7]);
     printf("frame_bench:   net thread 256 MOTION frames dispatched under mu        %8.2f us\n", best[8]);
+    busy_room(repeat);
     printf("frame_bench_test: %u checks, %u failures\n", checks, failures);
     return failures != 0;
 }

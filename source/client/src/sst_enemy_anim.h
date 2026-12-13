@@ -68,10 +68,14 @@ typedef struct {
     uint8_t state_serial, clip_serial;
     float speed;
 } SstAnimSource;
+// Lookup hints: key hash -> actors[] index + 1 (0 = none), as SstMotionState. Every hit is checked
+// against actors[] and a miss falls back to the full scan, so a zeroed or stale table is valid.
+#define SST_ANIM_HINTS 1024u // power of two, 4x SST_ENEMIES
 typedef struct {
     SstScene scene;
     uint32_t load;
     SstAnimSource actors[SST_ENEMIES];
+    uint16_t hint[SST_ANIM_HINTS];
 } SstAnimSender;
 void sst_anim_sender_begin(SstAnimSender *s, const SstScene *scene, uint32_t load);
 // Menu/event pause: forget observations and rates but keep each actor's sequence and serials, so
@@ -124,6 +128,7 @@ typedef struct {
     unsigned frame_nudges, oneshot_skips;                                    // diagnostics
     unsigned rate_writes, rate_overrides;                                    // diagnostics
     SstAnimTrack actors[SST_ENEMIES];
+    uint16_t hint[SST_ANIM_HINTS]; // see SstAnimSender
 } SstAnimState;
 // Same lifetime rules as SstMotionState: a new load/area wipes tracks, an owner change keeps them.
 void sst_anim_begin_at(SstAnimState *s, const SstScene *scene, uint32_t load, uint16_t owner, uint64_t now);
