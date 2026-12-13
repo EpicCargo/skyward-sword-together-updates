@@ -13,16 +13,20 @@ const MAX_GUESTS = 3; // the host plus 3 guests: SST_COOP_PLAYERS in the client
 // Unacknowledged Worker -> client frames. A guest socket carries one channel: 256 KiB and 512
 // frames. The host socket carries every guest's channel. There each guest may use those same
 // limits for its own channel, and is guaranteed 256 KiB and 248 frames whatever the other guests
-// do (absent guests included, so a later joiner has room). A guest over its share is closed
-// alone instead of revoking the room. OPEN/CLOSE have a reserve beyond the data shares: only a
-// host that stops acknowledging altogether exhausts it. Every limit is fixed: memory is bounded.
+// do. Shares belong to the host's three guest slots, not to channels: frames a departed guest left
+// unacknowledged stay charged to its slot, and the next guest to take that slot inherits them, so
+// leave/rejoin churn spends only its own slot. A guest over its share is closed alone instead of
+// revoking the room. OPEN/CLOSE have a reserve beyond the data shares and never take a slot's
+// unused guaranteed share: only a host that stops acknowledging altogether exhausts it. Every
+// limit is fixed: memory is bounded.
 const MAX_PENDING = 256 * 1024, MAX_CREDITS = 512;
 const HOST_GUEST_PENDING = MAX_PENDING, HOST_GUEST_CREDITS = 248; // guaranteed per guest
 const HOST_DATA_PENDING = MAX_PENDING + (MAX_GUESTS - 1) * HOST_GUEST_PENDING; // 768 KiB
 const HOST_DATA_CREDITS = MAX_CREDITS + (MAX_GUESTS - 1) * HOST_GUEST_CREDITS; // 1008
 const CONTROL_CREDITS = 16, CONTROL_BYTES = 8 + 5 + 2 + 96; // nonce + mux header + close code/reason
 const HOST_PENDING = HOST_DATA_PENDING + CONTROL_CREDITS * CONTROL_BYTES, HOST_CREDITS = HOST_DATA_CREDITS + CONTROL_CREDITS;
-// Credit entry: 8-byte nonce, u16 frame size, u32 channel. Raw bytes in the attachment: the
+// Credit entry: 8-byte nonce, u16 frame size, u32 owner (the guest channel of a DATA frame, 0 for
+// OPEN/CLOSE and guest sockets). Raw bytes in the attachment: the
 // host's 1024 entries are 14336 bytes, under Cloudflare's 16 KiB attachment limit.
 const ENTRY = 14;
 // Per-socket rate limit per second. The host socket multiplexes every guest's channel (data and
@@ -235,7 +239,7 @@ export class RoomRelay extends DurableObject {
         }
         // Assignment is part of admission too. A failed attachment write cannot
         // escape the concurrency callback and reset the other players' sockets.
-        state.next_channel++; setState(host, state);
+        state.next_channel++; this.takeSlot(state, channel); setState(host, state);
       }
       const tags = [role === "host" ? "host" : "guest", `channel:${channel}`];
       const attachment = { role: role === "host" ? "host" : "guest", channel, next_channel: 1,
@@ -280,36 +284,61 @@ export class RoomRelay extends DurableObject {
     }
     return result;
   }
-  // Whether the host socket has room for one more frame of a guest channel. Data stays within
-  // the guest's own limits and leaves every other guest slot (open or not yet joined) its
-  // guaranteed share; control frames (data === false) may also use the reserve.
-  hostRoom(list, channel, size, data) {
-    const view = new DataView(list.buffer, list.byteOffset, list.byteLength), others = data ? this.otherGuests(channel) : [];
-    const bytes = others.map(() => 0), frames = others.map(() => 0);
-    let total = 0, ownBytes = 0, ownFrames = 0;
+  // The host's guest slots: the channel that holds (or last held) each one, 0 when never used. A
+  // host attachment written before slots existed derives them from the open guests.
+  slots(state) {
+    const value = state.slots;
+    if (Array.isArray(value) && value.length === MAX_GUESTS && value.every(Number.isInteger)) return value;
+    const open = this.otherGuests(0).slice(0, MAX_GUESTS);
+    while (open.length < MAX_GUESTS) open.push(0);
+    return open;
+  }
+  // Admission: give a new channel the free slot with the fewest unacknowledged frames and charge
+  // that slot's leftover frames (from the guests that held it before) to the new channel.
+  takeSlot(state, channel) {
+    const slots = this.slots(state), open = this.otherGuests(0), list = credits(state);
+    const view = new DataView(list.buffer, list.byteOffset, list.byteLength), load = slots.map(() => 0);
+    for (let at = 0; at < list.length; at += ENTRY) {
+      const owner = view.getUint32(at + 10, true), index = owner ? slots.indexOf(owner) : -1;
+      if (index >= 0) load[index]++;
+    }
+    let best = -1;
+    for (let i = 0; i < slots.length; i++)
+      if (!open.includes(slots[i]) && (best < 0 || load[i] < load[best])) best = i;
+    if (best < 0) for (let i = 0; i < slots.length; i++) if (best < 0 || load[i] < load[best]) best = i;
+    const previous = slots[best];
+    if (previous) for (let at = 0; at < list.length; at += ENTRY)
+      if (view.getUint32(at + 10, true) === previous) view.setUint32(at + 10, channel >>> 0, true);
+    slots[best] = channel; state.slots = slots; state.credits = list;
+  }
+  // Whether the host socket has room for one more frame. Data stays within its slot's own limits;
+  // data and control both leave every slot (open or free) its unused guaranteed share, data also
+  // leaves the control reserve. Inside its guaranteed share a guest is refused only by the fixed
+  // totals, which that invariant keeps free for it.
+  hostRoom(state, list, channel, size, data) {
+    const view = new DataView(list.buffer, list.byteOffset, list.byteLength);
+    let slots = this.slots(state);
+    if (data && !slots.includes(channel)) { const derived = this.slots({}); if (derived.includes(channel)) slots = derived; else return false; }
+    const bytes = slots.map(() => 0), frames = slots.map(() => 0);
+    let total = 0;
     for (let at = 0; at < list.length; at += ENTRY) {
       const used = view.getUint16(at + 8, true), owner = view.getUint32(at + 10, true);
       total += used;
-      if (owner === channel) { ownBytes += used; ownFrames++; continue; }
-      const index = others.indexOf(owner); if (index >= 0) { bytes[index] += used; frames[index]++; }
+      const index = owner ? slots.indexOf(owner) : -1; if (index >= 0) { bytes[index] += used; frames[index]++; }
     }
-    if (!data) return total + size <= HOST_PENDING && list.length / ENTRY < HOST_CREDITS;
-    if (ownBytes + size > MAX_PENDING || ownFrames >= MAX_CREDITS) return false;
-    // Inside its guaranteed share a guest answers only to the fixed totals. Frames a departed
-    // guest left unacknowledged can exceed the free slots' shares (it was closed over its own
-    // limit and joined again, so no slot is free): they must not be charged to its teammates,
-    // who would each be closed on their next frame.
-    if (ownBytes + size <= HOST_GUEST_PENDING && ownFrames < HOST_GUEST_CREDITS)
-      return total + size <= HOST_DATA_PENDING && list.length / ENTRY < HOST_DATA_CREDITS;
-    // Frames of departed guests (still awaiting late ACKs) already occupy the free slots' shares.
-    const absent = Math.max(0, MAX_GUESTS - 1 - others.length);
-    let goneBytes = total - ownBytes, goneFrames = list.length / ENTRY - ownFrames;
-    for (let i = 0; i < others.length; i++) { goneBytes -= bytes[i]; goneFrames -= frames[i]; }
-    let reservedBytes = Math.max(0, absent * HOST_GUEST_PENDING - goneBytes), reservedFrames = Math.max(0, absent * HOST_GUEST_CREDITS - goneFrames);
-    for (let i = 0; i < others.length; i++) {
+    const own = data ? slots.indexOf(channel) : -1, count = list.length / ENTRY;
+    if (own >= 0 && (bytes[own] + size > MAX_PENDING || frames[own] >= MAX_CREDITS)) return false;
+    const inside = own >= 0 && bytes[own] + size <= HOST_GUEST_PENDING && frames[own] < HOST_GUEST_CREDITS;
+    if (own >= 0) { bytes[own] += size; frames[own]++; }
+    // Unused guaranteed shares of every slot once this frame is sent. Each check keeps total +
+    // unused shares within the fixed totals, so a frame inside its slot's share always fits.
+    let reservedBytes = 0, reservedFrames = 0;
+    for (let i = 0; i < slots.length; i++) {
       reservedBytes += Math.max(0, HOST_GUEST_PENDING - bytes[i]); reservedFrames += Math.max(0, HOST_GUEST_CREDITS - frames[i]);
     }
-    return total + size + reservedBytes <= HOST_DATA_PENDING && list.length / ENTRY + 1 + reservedFrames <= HOST_DATA_CREDITS;
+    const reserve = !data || inside; // control frames and guaranteed shares may use the control reserve
+    return total + size + reservedBytes <= (reserve ? HOST_PENDING : HOST_DATA_PENDING) &&
+      count + 1 + reservedFrames <= (reserve ? HOST_CREDITS : HOST_DATA_CREDITS);
   }
   // channel: the guest channel a frame belongs to; data: a guest's DATA bound for the host.
   send(ws, payload, channel, data = false) {
@@ -317,14 +346,14 @@ export class RoomRelay extends DurableObject {
       if (ws.readyState !== 1) return false;
       const state = ws.deserializeAttachment(), previous = credits(state), size = payload.length + 8;
       if (state.closed) return false;
-      if (state.role === "host" ? !this.hostRoom(previous, channel, size, data)
+      if (state.role === "host" ? !this.hostRoom(state, previous, channel, size, data)
         : state.pending + size > MAX_PENDING || previous.length / ENTRY >= MAX_CREDITS) return false;
       let nonce;
       for (let tries = 0; tries < 8; tries++) { const candidate = random(8); if (nonceAt(previous, candidate) < 0) { nonce = candidate; break; } }
       if (!nonce) return false;
       const list = new Uint8Array(previous.length + ENTRY); list.set(previous); list.set(nonce, previous.length);
       const view = new DataView(list.buffer);
-      view.setUint16(previous.length + 8, size, true); view.setUint32(previous.length + 10, channel >>> 0, true);
+      view.setUint16(previous.length + 8, size, true); view.setUint32(previous.length + 10, data ? channel >>> 0 : 0, true);
       const frame = new Uint8Array(size); frame.set(nonce); frame.set(payload, 8);
       state.credits = list; state.pending += size; setState(ws, state); ws.send(frame); return true;
     } catch { return false; }

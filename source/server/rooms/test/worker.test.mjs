@@ -688,7 +688,7 @@ test("one bursty guest is closed alone; its teammates keep their host share", as
   assert.equal(f.host.attachment.pending, 0); assert.equal(f.host.readyState, 1);
 });
 
-test("a closed guest's unacknowledged frames do not close its teammates once it rejoins", async () => {
+test("a closed guest's unacknowledged frames stay with its slot: teammates keep their share, the rejoiner waits for ACKs", async () => {
   const f = await hosted(), [a, b, c] = [await guest(f), await guest(f), await guest(f)];
   const send = async (g, count) => {
     for (let i = 0; i < count && g.readyState === 1; i++) {
@@ -696,15 +696,55 @@ test("a closed guest's unacknowledged frames do not close its teammates once it 
       await f.room.webSocketMessage(g, Uint8Array.from([1]).buffer);
     }
   };
+  const start = f.host.sent.length;
   // A goes over its own share while the host ACKs nothing, is closed alone and joins again (the
-  // launcher's advice), so the room is full and A's 512 old frames belong to no open guest.
+  // launcher's advice). A's 512 old frames stay charged to the slot it takes again.
   await send(a, MAX_CREDITS + 1);
   assert.equal(a.closes.at(-1)?.code, 1013);
   const again = await guest(f);
-  // Every guest still gets its guaranteed share on the host socket.
-  for (const g of [b, c, again]) { await send(g, 100); assert.deepEqual(g.closes, []); assert.equal(g.readyState, 1); }
+  // Its teammates still get their whole guaranteed share on the host socket.
+  for (const g of [b, c]) { await send(g, 248); assert.deepEqual(g.closes, []); assert.equal(g.readyState, 1); }
+  // The rejoined guest has nothing left until the host ACKs its slot's old frames: closed alone.
+  await send(again, 1); assert.equal(again.closes.at(-1)?.code, 1013);
   assert.equal(f.room.meta.revoked, false);
   assert.ok(f.host.attachment.credits.length / 14 <= 1024);
+  // Late ACKs free the slot: the next rejoin can send again.
+  const owed = frame => Buffer.from(f.host.attachment.credits).toString("hex").match(/.{28}/g)?.some(e => e.startsWith(unwrap(frame).nonce));
+  for (const frame of f.host.sent.slice(start)) if (owed(frame)) await ack(f, f.host, frame);
+  assert.equal(f.host.attachment.pending, 0);
+  const third = await guest(f);
+  await send(third, 300); assert.deepEqual(third.closes, []);
+  for (const g of [b, c]) assert.equal(g.readyState, 1);
+});
+
+for (const [size, share] of [[1, 248], [MAX_DATA, 7]]) test(`a guest that rejoins over its limit again and again cannot spend its teammates' shares (${size}-byte frames)`, async () => {
+  const f = await hosted(), [a, b, c] = [await guest(f), await guest(f), await guest(f)];
+  const send = async (g, count) => {
+    let sent = 0;
+    for (; sent < count && g.readyState === 1; sent++) {
+      const s = g.deserializeAttachment(); s.rate_messages = s.rate_bytes = 0; g.serializeAttachment(s);
+      await f.room.webSocketMessage(g, new Uint8Array(size).buffer);
+    }
+    return sent;
+  };
+  // The host ACKs nothing from here on. The same player goes over its limit, is closed alone and
+  // joins again, several times (each round spends 2 of the 16 control frames): its old channels'
+  // frames still await ACKs. Before slots they grew by a guaranteed share per rejoin until the
+  // fixed totals (1008 frames / 768 KiB) were spent and the teammates were closed with 1013.
+  let churner = a;
+  for (let round = 0; round < 4; round++) {
+    await send(churner, MAX_CREDITS + 1);
+    assert.equal(churner.closes.at(-1)?.code, 1013);
+    const peer = await connect(f, "join"); assert.equal(peer.response.status, 101); churner = peer.socket;
+    assert.equal(f.room.meta.revoked, false);
+  }
+  // Its teammates still get their full guaranteed share without a single ACK.
+  for (const g of [b, c]) {
+    assert.equal(await send(g, share), share); assert.deepEqual(g.closes, []); assert.equal(g.readyState, 1);
+  }
+  assert.equal(f.room.meta.revoked, false); assert.equal(f.host.readyState, 1);
+  assert.ok(f.host.attachment.credits.length / 14 <= 1024);
+  assert.ok(serialize(f.host.attachment).length <= 16384);
 });
 
 test("a lone guest keeps 512 host frames, later joiners keep a guaranteed share and the list stays bounded", async () => {
@@ -738,6 +778,16 @@ test("a lone guest keeps 512 host frames, later joiners keep a guaranteed share 
   assert.ok(rounds > 6 && rounds < 20, `${rounds} rounds`); assert.equal(f.room.meta.revoked, true);
   assert.ok(f.host.attachment.credits.length / 14 <= 1024);
   assert.ok(serialize(f.host.attachment).length <= 16384);
+});
+
+test("a host attachment from before guest slots keeps its guests and assigns slots on the next join", async () => {
+  const f = await hosted(), [a, b] = [await guest(f), await guest(f)];
+  const s = f.host.deserializeAttachment(); delete s.slots; f.host.serializeAttachment(s);
+  for (const g of [a, b]) { await f.room.webSocketMessage(g, Uint8Array.from([1]).buffer); assert.equal(g.readyState, 1); }
+  const c = await guest(f);
+  assert.deepEqual([...f.host.attachment.slots].sort(), [a, b, c].map(g => g.attachment.channel).sort());
+  for (const g of [a, b, c]) { await f.room.webSocketMessage(g, Uint8Array.from([1]).buffer); assert.equal(g.readyState, 1); }
+  assert.equal(f.room.meta.revoked, false);
 });
 
 test("attachments from before per-guest shares still acknowledge their frames", async () => {
