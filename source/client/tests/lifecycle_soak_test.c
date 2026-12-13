@@ -19,6 +19,8 @@
 // skeleton the renderer would use always carries the displayed pose's presence/epoch; players
 // absent from the roster have no skeleton at all; a pure fuzz checks the remote table against
 // a reference model, including ID churn past the table size without LEAVE.
+// Skeleton coverage is per display window (see SKEL_WINDOW_TICKS), not wall clock; the
+// event-free tail keeps a live peer in the client's area so every run length has one.
 //
 //   lifecycle_soak_test [--seed N] [--seconds N] [--udp] [--quiet]
 // --udp connects the client directly with UDP movement enabled (no proxy faults); raw peers
@@ -917,6 +919,49 @@ static void check_props(const SstPlayer *ps, int n, uint64_t now) {
         EXPECT(src->online || now - src->offline_at < 2000, "departed peer %d carry still replayed", k);
     }
 }
+// Skeleton coverage is judged per display window, not by wall clock: a window is one remote
+// presence (id + presence generation) shown in the client's area on consecutive check ticks.
+// Peers start streaming skeletons at most 650 ms after a presence boundary and then every 6
+// frames, so a window of SKEL_WINDOW_TICKS (>= 1.5 s of frames) must have presented a tagged
+// skeleton at least once; windows shorter than that judge nothing, and so does a window whose
+// source was idle (it stops streaming), dead (liveness needs no skeleton then) or tainted (the
+// host may drop its frames) at any tick.
+// Coverage, also by ground truth rather than wall clock: if any peer was live, stable and in the
+// client's area (the liveness conditions) for SKEL_WINDOW_TICKS ticks, at least one judged
+// window must exist. A run where that never happened (short runs, unlucky seeds) proves nothing
+// about skeletons and passes; the liveness check flags a missing display on its own.
+enum { SKEL_WINDOW_TICKS = 150 };
+typedef struct { uint16_t id; uint32_t presence, ticks; bool skel, excused; } DisplayWindow;
+static DisplayWindow windows[SST_MAX_PLAYERS];
+static int window_count;
+static unsigned long skel_windows, skel_windows_unchecked, skel_windows_excused;
+static unsigned long skel_windows_due; // ground truth: a live peer stayed stable in the client's area that long
+static void window_close(const DisplayWindow *w) {
+    if (w->ticks < SKEL_WINDOW_TICKS) return;
+    if (w->excused && !w->skel) { skel_windows_excused++; return; }
+    skel_windows++;
+    if (!w->skel) {
+        skel_windows_unchecked++;
+        violation("remote %u (presence %u) displayed %u ticks without a streamed skeleton", w->id, w->presence, w->ticks);
+    }
+}
+static void windows_update(const SstRemote *shown, const bool *skel, const bool *excused, int count) {
+    DisplayWindow next[SST_MAX_PLAYERS]; int m = 0;
+    for (int i = 0; i < count && m < SST_MAX_PLAYERS; i++) {
+        DisplayWindow w = {shown[i].id, shown[i].presence_generation, 0, false, false};
+        for (int k = 0; k < window_count; k++)
+            if (windows[k].id == w.id && windows[k].presence == w.presence) { w = windows[k]; windows[k].ticks = 0; }
+        w.ticks++; w.skel |= skel[i]; w.excused |= excused[i];
+        next[m++] = w;
+    }
+    for (int k = 0; k < window_count; k++) window_close(&windows[k]); // ended windows (continued ones were zeroed)
+    memcpy(windows, next, sizeof next); window_count = m;
+}
+static void windows_finish(void) {
+    for (int k = 0; k < window_count; k++) window_close(&windows[k]);
+    window_count = 0;
+}
+
 static void check_client(uint64_t frame) {
     uint64_t now = sst_now_ms();
     SstStatus status = sst_net_status(NULL, 0);
@@ -1004,6 +1049,7 @@ static void check_client(uint64_t frame) {
     sst_remote_frame(&areas[local_area], frame);
     SstRemote shown[SST_MAX_PLAYERS];
     int count = sst_remote_network_sample(&areas[local_area], shown, SST_MAX_PLAYERS);
+    bool shown_skel[SST_MAX_PLAYERS] = {0}, shown_excused[SST_MAX_PLAYERS] = {0};
     for (int i = 0; i < count; i++) {
         int area, slot; uint32_t epoch;
         bool ok = decode(&shown[i].pose, &area, &slot, &epoch);
@@ -1015,13 +1061,14 @@ static void check_client(uint64_t frame) {
         if (slot < PEERS) {
             Peer *src = &peers[slot];
             EXPECT(src->online || now - src->offline_at < 2000, "departed peer %d still displayed", slot);
+            shown_excused[i] = !src->online || src->tainted || src->dead || now < src->idle_until;
         }
         // The streamed skeleton the renderer would use (same arguments as the render path):
         // only this presence's, never a blend with another presence, area or departed peer.
         SstRigFrame rf; unsigned tag[3], want[3];
         if (sst_rig_remote_frame(shown[i].id, shown[i].presence_generation, shown[i].tick_a, shown[i].tick_c,
                                  shown[i].tick_t, sst_now_ms(), &rf)) {
-            skel_checked++;
+            skel_checked++; shown_skel[i] = true;
             skel_tag_of(area, slot, epoch, want);
             bool tagged = skel_tag(&rf, tag);
             EXPECT(tagged, "skeleton of %u blends presences or is corrupt", shown[i].id);
@@ -1030,6 +1077,7 @@ static void check_client(uint64_t frame) {
                        shown[i].id, shown[i].presence_generation, tag[0], tag[1] + 1000 * tag[2], area, slot, epoch);
         }
     }
+    windows_update(shown, shown_skel, shown_excused, count);
     // Players absent from the roster have no skeleton at all (LEAVE forgets, reconnects reset).
     static uint8_t ever[65536];
     static uint32_t max_presence;
@@ -1056,12 +1104,15 @@ static void check_client(uint64_t frame) {
         }
     }
     // Liveness: a stable, live, same-area peer is displayed with its current incarnation.
+    static uint32_t eligible_run[PEERS]; // consecutive ticks a live peer had to be displayed with a skeleton
+    bool eligible[PEERS] = {0};
     if (status == SST_ONLINE && now - local_stable_at > 1500)
         for (int k = 0; k < PEERS; k++) {
             Peer *src = &peers[k];
             if (!src->online || src->tainted || src->area != local_area || now - src->boundary_at < 1500 ||
                 now < src->idle_until + 1500)
                 continue;
+            eligible[k] = !src->dead;
             bool found = false;
             checked_live++;
             for (int i = 0; i < count; i++) {
@@ -1087,6 +1138,10 @@ static void check_client(uint64_t frame) {
                 src->boundary_at = now; // report once per stable interval
             }
         }
+    for (int k = 0; k < PEERS; k++) {
+        eligible_run[k] = eligible[k] ? eligible_run[k] + 1 : 0;
+        if (eligible_run[k] == SKEL_WINDOW_TICKS) skel_windows_due++;
+    }
 }
 
 // ---------------------------------------------------------------- malformed traffic
@@ -1231,6 +1286,20 @@ static void soak(unsigned seconds) {
         check_client(frame);
 
         bool calm = (now - t_start) % 9000 >= 5500 || now + 8000 > end;
+        // Skeleton coverage on every run: in the event-free tail, keep a live peer in the
+        // client's area (no rnd() draw, so the seeded schedule is unchanged).
+        if (now + 8000 > end && host_up) {
+            Peer *mate = NULL; bool shared = false;
+            for (int k = 0; k < PEERS; k++) {
+                Peer *q = &peers[k];
+                if (!q->online || q->fd < 0 || q->tainted || q->dead) continue;
+                if (q->area == local_area) shared = true; else if (!mate) mate = q;
+            }
+            if (!shared && mate) {
+                mate->area = local_area; peer_scene(mate); peer_pose(mate);
+                note("peer %d -> area %d epoch %u (tail coverage)", mate->slot, mate->area, mate->epoch);
+            }
+        }
         if (!calm && frame % 40 == 0) {
             Peer *p = &peers[rnd(PEERS)];
             unsigned kind = rnd(100);
@@ -1354,6 +1423,7 @@ static void soak(unsigned seconds) {
     }
     pthread_mutex_lock(&proxy_mu); unsigned frame_errors = proxy_host_frame_errors; pthread_mutex_unlock(&proxy_mu);
     EXPECT(!frame_errors, "host emitted %u malformed frames to the client", frame_errors);
+    windows_finish();
     sst_net_stop();
     for (int i = 0; i < PEERS; i++) if (peers[i].fd >= 0) close(peers[i].fd);
     proxy_stop();
@@ -1390,7 +1460,14 @@ int main(int argc, char **argv) {
     fprintf(stderr, "udp: %u datagrams received by the client\n", udp_received_total);
     fprintf(stderr, "skeletons: %lu forwarded to peers (%lu tag-checked), %lu malformed sent, %lu displayed checked, "
             "%lu absent-player probes\n", skel_forwarded, skel_tag_checked, skel_sent_bad, skel_checked, skel_absent_checked);
-    if (seconds >= 10) EXPECT(skel_checked > 0 && skel_tag_checked > 0, "soak never checked a streamed skeleton");
+    fprintf(stderr, "skeleton windows: %lu remote displays of >= %d ticks, %lu without a skeleton, %lu excused (idle/tainted); "
+            "%lu due by ground truth\n", skel_windows, SKEL_WINDOW_TICKS, skel_windows_unchecked, skel_windows_excused,
+            skel_windows_due);
+    // Three peers start in two areas, so two always share one from the first second: the host
+    // forwards their tagged skeletons to each other well within 10 s.
+    if (seconds >= 10) EXPECT(skel_tag_checked > 0, "host never forwarded a tagged skeleton to a peer");
+    EXPECT(!skel_windows_due || skel_windows, "%lu stable same-area peer windows but no remote displayed %d ticks with a skeleton",
+           skel_windows_due, SKEL_WINDOW_TICKS);
     fprintf(stderr, "checked: %lu roster poses, %lu displayed remotes, %lu liveness, %lu client handshakes, "
             "%lu owner elections, %lu owned movement samples\n",
             checked_poses, checked_displays, checked_live, handshakes_seen, checked_owner, motion_from_owner);
