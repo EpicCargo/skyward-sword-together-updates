@@ -1,0 +1,1 @@
+x \\wsl$\Ubuntu\mnt\c\Users\zorblat\x
