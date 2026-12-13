@@ -115,6 +115,7 @@ TERMS = [
     (r'(?i)\bremote players?\b', 'teammates'),
     (r'(?i)\bport-forward', 'port forward'),
     (r'(?i)\bon-line\b', 'online'),
+    (r'(?i)\b(?:online )?room service\b', 'room server'),  # the launcher's "Room server address"
 ]
 DOC_TERM_SKIP = {'boss fight'}  # the docs may say "boss encounter" when describing the game flag
 
@@ -578,7 +579,7 @@ def check_docs(root, strings, findings):
         for row in table_first_column(block):
             for span in code_spans(row):
                 quoted += 1
-                if not doc_matches(DOC_PLACEHOLDERS.sub('X', span), messages):
+                if not doc_matches(DOC_PLACEHOLDERS.sub('X', span), messages) and not in_launcher(span.removesuffix('...')):
                     findings.append(('doc.text.message', f'{FILES["hosting"]}: `{span}` is not a message in code'))
     return quoted
 

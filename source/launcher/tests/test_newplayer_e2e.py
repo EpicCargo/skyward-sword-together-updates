@@ -3,7 +3,7 @@ release ZIP ships it, Update & Play from a fake online feed, choosing the game f
 start, Host & Play / Join & Play against a fake online runtime, Test connection with a fake checker,
 and Close launcher. Then the three most likely first-session failures: no internet, a wrong game
 folder and an unreachable room server. Finally the player docs and the launcher page must name the
-same buttons, and the in-game names must exist in the game. No game, network or room service is used."""
+same buttons, and the in-game names must exist in the game. No game, network or room server is used."""
 import hashlib,html,http.client,http.server,json,os,queue,re,subprocess,sys,tempfile,threading,time,unittest,zipfile
 from pathlib import Path
 from unittest import mock

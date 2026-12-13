@@ -44,6 +44,11 @@ DRIFTS = [
     ('client/src/sst_teammate.c', '"In another area"', '"In another area area"', 'spell.doubled'),
     ('client/src/sst_world.c', 'return "Boss fight";', 'return "Boss encounter";', 'term.boss_fight'),
     ('docs/playing.md', '| Looks | Teammates currently', '| Looks | Remote players currently', 'term.teammates'),
+    ('launcher/sst_online_transport.py', '"The room server is currently disabled."',
+     '"The online room service is currently disabled."', 'term.room_server'),
+    # A launcher message quoted in the hosting table that the launcher no longer says.
+    ('docs/hosting.md', '`The SST room server could not be reached...`', '`The SST rooms could not be reached...`',
+     'doc.text.message'),
     ('server/relay.js', "'Invalid resync request'", "'Invalid resync reqeust recieved'", 'spell.word'),
 ]
 
