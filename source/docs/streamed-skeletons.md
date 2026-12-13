@@ -84,6 +84,11 @@ peers attached. The cache is dropped on any stage/room/layer or player-instance 
 - `client/tests/lifecycle_soak_test.c`: seeded SKEL traffic and faults through the real host
   and client during reconnects, scene changes and rejoins, plus a model-checked fuzz of the
   remote table (presence isolation, departures, restarted/wrapping ticks, ID churn).
+  Coverage is judged per display window, not wall clock: every remote presence shown in the
+  client's area for 150 consecutive ticks must have presented a tagged skeleton (idle, dead
+  or tainted sources excused). The event-free tail keeps a live peer in the client's area, and
+  if ground truth says a peer was stable there for 150 ticks, at least one judged window must
+  exist, so any run length (10 s and up) catches a skeleton streaming regression.
 - `client/tests/skel_host_test.c`: host scoping (stage/room/layer, nothing before the first
   pose), size limits, and backpressure that drops skeletons but keeps reliable frames, on both
   the host and the client sender.
