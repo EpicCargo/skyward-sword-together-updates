@@ -120,7 +120,7 @@ All of it sits behind the existing props-sharing setting and the online check.
   `[sst-prop] revoke ... kept in hand locally`). The ledger refuses the revoked loser's PLACE, DROP and BREAK,
   so its copy can't move or delete the winner's object on other clients.
 - BREAK is done (patches 0078/0079). The thrower sends BREAK when a released
-  object's actor disappears within 4 s (of its last movement since 0121), and the receiver deletes its copy once
+  object's actor disappears within 4 s (of its last movement since 0120), and the receiver deletes its copy once
   with the native delete request. The tombstone blocks later lifts. Verified
   live: a thrown pot that shatters removes the guest's copy.
 - Counters live in `sst_prop_lifecycle_stats`. The `[sst-props]` trace line is
@@ -158,7 +158,7 @@ Known limits, left as they are:
 - When a held actor is gone after a pause, the bridge can't tell a break from an event that
   consumed the object and sends BREAK. After a binding wipe it sends DROP, because nothing was observed.
 
-## Big pots and barrels (audit 2026-12-13, engine 0121)
+## Big pots and barrels (audit 2026-12-13, engine 0120)
 
 Every prop_bridge fixture already runs each case for the small pot (0x1f0), the big pot (0x1f1)
 and the normal barrel (0x209): remote carry, PLACE, DROP, BREAK, host snapshots, REVOKE and its
@@ -172,8 +172,8 @@ arbiter and receiver rules are profile-blind (`client/tests/prop_contention_test
 | 1 | Quest barrels: params `(p >> 6) & 3 < 2` (hall chore barrels, ffffff30) or native type byte +0x1367 nonzero | Never bound, nothing sent, no BREAK when they vanish |
 | 2 | Carrier throws or rolls: THROW samples at the carry cadence with velocity x30, then one PLACE where it settles | Was untested; passes |
 | 3 | Thrown object shatters: one BREAK at the last flight sample | Was untested; passes |
-| 4 | Barrel still rolling after 2 s | **Fixed in 0121.** THROW stopped at 2 s and became 500 ms PLACE jumps, and a break more than 4 s after the release was never sent, so peers kept a stray barrel. THROW now runs while it moves, up to 3.5 s (receivers drop a THROW stream at 4 s), and the BREAK window counts from the last movement (for at most 10 s after the release) |
-| 5 | Flight sample outside the THROW envelope (over 3000 units from the thrower, or faster than 3000 units/s) | **Fixed in 0121.** Nothing was sent until the window ended; PLACE takes over on the next tick |
+| 4 | Barrel still rolling after 2 s | **Fixed in 0120.** THROW stopped at 2 s and became 500 ms PLACE jumps, and a break more than 4 s after the release was never sent, so peers kept a stray barrel. THROW now runs while it moves, up to 3.5 s (receivers drop a THROW stream at 4 s), and the BREAK window counts from the last movement (for at most 10 s after the release) |
+| 5 | Flight sample outside the THROW envelope (over 3000 units from the thrower, or faster than 3000 units/s) | **Fixed in 0120.** Nothing was sent until the window ended; PLACE takes over on the next tick |
 
 Remote carry pose: big pots and barrels report the unsupported pose context (their lift is not
 clip 431). `sst_remote.c` `carrying()` accepts any carry context when the source and the drawn
