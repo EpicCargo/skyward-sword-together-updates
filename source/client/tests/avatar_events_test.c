@@ -3,8 +3,9 @@
 // loading zone, an undrawn Link), driven through the real remote sampler (sst_remote.c), playout
 // buffer (sst_pose_buffer.c) and streamed-skeleton table (sst_rig.c). No sockets, game or GPU:
 // the sender is modelled as the POSE (30 Hz) and SKEL (15 Hz) streams sst_frame emits, and the
-// viewer as the exec.c decision (streamed rig ready -> streamed body; else legacy replay; no peer
-// in the sample -> no body and no name tag). See docs/streamed-skeletons.md "Events".
+// viewer as the exec.c decision (streamed rig ready -> streamed body; else legacy replay, drawn only
+// with a matching clip; no peer in the sample -> no body) and the sst_overlay.c tag decision (a tag
+// only while a body receipt is within SST_REMOTE_TAG_GRACE_MS). See docs/streamed-skeletons.md "Events".
 #include "../src/sst_remote.h"
 #include "../src/sst_rig.h"
 #include <math.h>
@@ -74,7 +75,8 @@ static void sender_tick(float x) {
 }
 // What the viewer draws this render frame.
 typedef enum { HIDDEN, STREAMED, LEGACY } View;
-typedef struct { View view; float pos, skel; SstRigFrame rig; } Shown;
+typedef struct { View view; bool body, tag; float pos, skel; SstRigFrame rig; } Shown;
+static bool replay_clip; // the viewer's replay cache has a clip for the peer's animation
 static Shown look(void) {
     static Shown s;
     memset(&s, 0, sizeof s);
@@ -87,6 +89,10 @@ static Shown look(void) {
                              peers[0].tick_t, now_ms, &s.rig)) {
         s.view = STREAMED; s.skel = s.rig.joints[SST_RIG_BODY][0][3];
     } else s.view = LEGACY;
+    // exec.c emits a skinned body draw (and its receipt) for a streamed rig or a replay with a clip.
+    s.body = s.view == STREAMED || replay_clip;
+    if (s.body) sst_remote_body_drawn(&scene, &peers[0]);
+    s.tag = sst_remote_body_shown(&scene, peers[0].id, peers[0].presence_generation);
     return s;
 }
 // Advance ms of wall time: sender ticks every 33 ms, viewer renders every ~16 ms.
@@ -105,7 +111,7 @@ static void start(void) {
     player = (SstPlayer){.active = true, .id = 4, .presence_generation = 1, .scene = scene,
                          .pose = {.health = 24, .max_health = 24, .anim_id = 1}};
     strcpy(player.name, "Mate");
-    send_pose = send_skel = send_aux_hands = skeleton_gate = true;
+    send_pose = send_skel = send_aux_hands = skeleton_gate = true; replay_clip = false;
     tick = 1000; rig_floor = 0;
 }
 // SCENE from the sender (sst_net.c T_SCENE): new presence, old pose withdrawn.
@@ -143,6 +149,34 @@ static void skeleton_stops_pose_continues(void) {
         CHECK(s.view != HIDDEN);
     }
     CHECK(streamed_ms <= SST_RIG_FRESH_MS + 32);
+}
+
+// Same undrawn-Link stream, viewer's replay has no clip for the animation: no body is drawn, so the
+// name tag must not stay over the invisible body for as long as poses keep coming. It is held only for
+// the short grace after the last drawn frame, and it is back on the first frame a body draws again.
+static void tag_follows_drawn_body(void) {
+    start();
+    run(500, 0, 2);
+    Shown s = look();
+    CHECK(s.view == STREAMED && s.body && s.tag);
+    send_skel = false;
+    unsigned tag_without_body_ms = 0, gap_ms = 0;
+    for (unsigned t = 0; t < 2000; t += 16) {
+        s = run(16, 200, 0);
+        CHECK(s.view != HIDDEN); // poses still sampled
+        if (s.body) gap_ms = 0; else gap_ms += 16;
+        if (s.tag && !s.body) tag_without_body_ms += 16;
+        if (gap_ms > SST_REMOTE_TAG_GRACE_MS + 16) CHECK(!s.tag);
+    }
+    CHECK(!s.body && !s.tag);
+    CHECK(tag_without_body_ms <= SST_REMOTE_TAG_GRACE_MS + 16);
+    // A replay clip becomes available (or skeletons resume): the tag returns with the body at once.
+    replay_clip = true;
+    s = run(16, 200, 0);
+    CHECK(s.body && s.tag);
+    // Intermittent bodies (the replay finds a clip on some frames only) keep a steady tag.
+    for (unsigned i = 0; i < 40; i++) { replay_clip = (i % 5) == 0; s = run(16, 200, 0); CHECK(s.tag); }
+    replay_clip = false;
 }
 
 // Death, Continue, respawn elsewhere in the same area. The sender sends SCENE (new player instance),
@@ -266,6 +300,7 @@ const char *__ubsan_default_options(void) { return "halt_on_error=1:print_stackt
 int main(void) {
     cutscene_with_link_drawn();
     skeleton_stops_pose_continues();
+    tag_follows_drawn_body();
     death_continue_respawn();
     quick_reload(false);
     quick_reload(true);

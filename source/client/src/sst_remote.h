@@ -2,7 +2,8 @@
 // Threads (tests/remote_thread_test.c runs this under TSan, `make tsan-test`):
 // - Render thread only (the guest thread that runs backend_execute and backend_present; the
 //   Vulkan backend is single-owner too): sst_remote_frame, sst_remote_network_sample,
-//   sst_remote_sample, sst_remote_carry_drawn, sst_remote_reset. They share the unlocked
+//   sst_remote_sample, sst_remote_carry_drawn, sst_remote_body_drawn/body_shown (display_mu),
+//   sst_remote_reset. They share the unlocked
 //   interpolation state (slots, last_local, frame_*); calling one from another thread races.
 //   Exception, engine side: menu_keyboard_run (name entry) re-presents from the game thread, and
 //   backend_present then runs sst_frame and, if g_kbd leaves 1 mid-frame, sst_overlay_draw there.
@@ -42,6 +43,15 @@ void sst_remote_carry_drawn(const SstScene *scene, const SstRemote *source,
                            const SstPose *rendered);
 bool sst_remote_carry_displayed(const SstScene *scene, uint16_t id, uint32_t presence,
                               SstPose *out);
+// Renderer receipt for an actually emitted skinned body draw of this peer (streamed skeleton or
+// replay fallback), from the same draw site as sst_remote_carry_drawn. Sampling alone is no body:
+// a peer that keeps sending poses while its skeleton is stale and the replay has no clip draws
+// nothing. sst_remote_body_shown is true while the last receipt for this id and presence (same
+// link generation and frame scene) is at most SST_REMOTE_TAG_GRACE_MS old; the name tag uses it so
+// the tag follows the drawn body and frame-to-frame gaps do not flicker it. Render thread.
+#define SST_REMOTE_TAG_GRACE_MS 250
+void sst_remote_body_drawn(const SstScene *scene, const SstRemote *source);
+bool sst_remote_body_shown(const SstScene *scene, uint16_t id, uint32_t presence);
 // Opt-in "hide teammates during my cutscenes" (SST_HIDE_PEERS_IN_EVENTS / Multiplayer tab).
 // The game tick reports hide = opt-in && local scripted event (cutscene or NPC dialogue; not the
 // map/inventory pause or a trial stage), and false on every tick it cannot read Link. While set

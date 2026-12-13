@@ -10,9 +10,11 @@
 #include "../src/sst_overlay.h"
 #define sst_game_local overlay_local
 #define sst_remote_network_sample overlay_sample
+#define sst_remote_body_shown overlay_body_shown
 #include "../src/sst_overlay.c"
 #undef sst_game_local
 #undef sst_remote_network_sample
+#undef sst_remote_body_shown
 #include "../src/sst_avatar.h"
 #include "../src/sst_world.h"
 #ifdef SST_OVERLAY_STANDALONE
@@ -34,7 +36,13 @@ bool sst_world_trial_stage(const char *s) {
 static SstLocal test_local;
 static SstRemote test_peer;
 static int test_peers;
+static bool test_body = true;
+static uint32_t test_body_presence;
 SstLocal overlay_local(void) { return test_local; }
+bool overlay_body_shown(const SstScene *scene, uint16_t id, uint32_t presence) {
+    assert(!strcmp(scene->stage, test_local.scene.stage) && id == test_peer.id);
+    return test_body && presence == test_body_presence;
+}
 int overlay_sample(const SstScene *scene, SstRemote *out, int capacity) {
     assert(!strcmp(scene->stage, test_local.scene.stage) && scene->room == test_local.scene.room && capacity >= test_peers);
     if (test_peers) out[0] = test_peer;
@@ -207,6 +215,25 @@ static void test_native_event_hides_labels(void) {
     puts("  native event/death label gate: 8 cases passed");
 }
 
+// The tag follows the drawn body: with avatars on, a peer the renderer did not draw (no receipt within
+// the grace, or a receipt for another presence) gets no tag; with avatars off, tags stay as markers.
+static void test_tag_follows_body(void) {
+    SstCamera camera={.screen_w=1280,.screen_h=720};identity_vp(camera.view_proj);camera.view_proj[5]=1.f/400;
+    test_local=(SstLocal){.valid=true,.scene={.stage="F000",.room=1},.pose={.health=24,.max_health=24}};
+    test_peer=(SstRemote){.id=2,.name="Mate",.presence_generation=5,.pose={.health=24,.max_health=24}};
+    test_peers=1;sst_world_reset();test_body_presence=5;
+    bool avatars=g_sst.show_avatars;
+    g_sst.show_avatars=true;
+    test_body=false;reset_draws();sst_overlay_draw(&camera);assert(s_draw_count==0);
+    test_body=true;reset_draws();sst_overlay_draw(&camera);assert(s_draw_count==3);
+    test_body_presence=4;reset_draws();sst_overlay_draw(&camera);assert(s_draw_count==0);
+    test_body_presence=5;
+    g_sst.show_avatars=false;test_body=false;
+    reset_draws();sst_overlay_draw(&camera);assert(s_draw_count==3);
+    g_sst.show_avatars=avatars;test_body=true;test_body_presence=0;test_peers=0;
+    puts("  tag follows drawn body: 4 cases passed");
+}
+
 // Strict validity check, independent of the overlay's decoder.
 static bool test_utf8_ok(const char *s) {
     const unsigned char *u = (const unsigned char *)s;
@@ -280,6 +307,7 @@ int main(void) {
     test_carry_clearance();
     test_native_event_hides_labels();
     test_utf8_names();
+    test_tag_follows_body();
     printf("overlay: 6 original checks plus20 carry/visibility contracts and UTF-8 name tags passed\n");
     return 0;
 }

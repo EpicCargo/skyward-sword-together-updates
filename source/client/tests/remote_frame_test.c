@@ -335,6 +335,58 @@ static void event_hide(void) {
     assert(one().pose.pos[0]==500);
     sst_remote_reset();
 }
+// Name tags follow the body actually drawn (sst_overlay.c): a peer that keeps sending poses but whose
+// body the renderer cannot draw (stale skeleton, no replay clip) must lose its tag after the grace.
+static void body_receipts_gate_tags(void) {
+    status=SST_ONLINE;start();uint64_t frame=3000;
+    sst_remote_frame(&scene,frame++);SstRemote source=one();
+    // Sampled pose alone: no body, so no tag.
+    assert(!sst_remote_body_shown(&scene,source.id,source.presence_generation));
+    sst_remote_body_drawn(&scene,&source);
+    assert(sst_remote_body_shown(&scene,source.id,source.presence_generation));
+    assert(!sst_remote_body_shown(&scene,source.id,source.presence_generation+1));
+    assert(!sst_remote_body_shown(&scene,source.id+1,source.presence_generation));
+    // Poses keep coming, the body stops drawing: tag held for the grace only (no flicker), then gone.
+    for(unsigned t=16;t<=SST_REMOTE_TAG_GRACE_MS;t+=16) {
+        now_ms+=16;observation((float)t);sst_remote_frame(&scene,frame++);(void)one();
+        assert(sst_remote_body_shown(&scene,source.id,source.presence_generation));
+    }
+    now_ms+=16;observation(300);sst_remote_frame(&scene,frame++);source=one();
+    assert(!sst_remote_body_shown(&scene,source.id,source.presence_generation));
+    // A late callback with an older frame's source snapshot cannot authorise this frame.
+    SstRemote late=source;late.pose.tick--;
+    sst_remote_body_drawn(&scene,&late);
+    assert(!sst_remote_body_shown(&scene,source.id,source.presence_generation));
+    // Intermittent draws (a clip on some frames only) keep the tag steady.
+    for(unsigned i=0;i<20;i++) {
+        now_ms+=16;observation(300.f+(float)i);sst_remote_frame(&scene,frame++);source=one();
+        if(i%4==0)sst_remote_body_drawn(&scene,&source);
+        assert(sst_remote_body_shown(&scene,source.id,source.presence_generation));
+    }
+    // A new presence (respawn) starts without a body: the old receipt does not carry over.
+    sst_remote_body_drawn(&scene,&source);SstRemote old=source;
+    player.presence_generation++;now_ms++;observation(500);sst_remote_frame(&scene,frame++);source=one();
+    assert(!sst_remote_body_shown(&scene,source.id,source.presence_generation));
+    sst_remote_body_drawn(&scene,&old);
+    assert(!sst_remote_body_shown(&scene,source.id,source.presence_generation));
+    sst_remote_body_drawn(&scene,&source);
+    assert(sst_remote_body_shown(&scene,source.id,source.presence_generation));
+    // Scene/entrance, link generation, offline and reset all revoke it.
+    SstScene entrance=scene;entrance.entrance++;
+    sst_remote_frame(&entrance,frame++);
+    assert(!sst_remote_body_shown(&entrance,source.id,source.presence_generation));
+    sst_remote_frame(&scene,frame++);source=one();sst_remote_body_drawn(&scene,&source);
+    generation++;assert(!sst_remote_body_shown(&scene,source.id,source.presence_generation));generation--;
+    assert(sst_remote_body_shown(&scene,source.id,source.presence_generation));
+    status=SST_OFFLINE;assert(!sst_remote_body_shown(&scene,source.id,source.presence_generation));
+    sst_remote_body_drawn(&scene,&source);status=SST_ONLINE;
+    sst_remote_reset();assert(!sst_remote_body_shown(&scene,source.id,source.presence_generation));
+    // NULL/zero identities are refused.
+    sst_remote_body_drawn(NULL,&source);sst_remote_body_drawn(&scene,NULL);
+    assert(!sst_remote_body_shown(NULL,source.id,source.presence_generation));
+    assert(!sst_remote_body_shown(&scene,0,source.presence_generation));
+    assert(!sst_remote_body_shown(&scene,source.id,0));
+}
 int main(void) {
     legacy_capture_free_interval();legacy_event_hide();sst_remote_set_event_hide(false);
     frame_driven_carrier();identities_and_resets();
@@ -343,6 +395,8 @@ int main(void) {
     void_out_revokes_carry_and_snaps();
     long_local_stall_resumes_fresh();
     event_hide();
+    body_receipts_gate_tags();
+    puts("remote frame: tags follow body receipts with a short grace; presence, scene, generation, reset revoke PASS");
     puts("remote frame: opt-in event hide snaps out, restores on event end, TTL, scene change and reconnect PASS");
     puts("remote frame: carrier stays interpolated without labels/body; frame reuse, TTL, source expiry and identities PASS");
     return 0;

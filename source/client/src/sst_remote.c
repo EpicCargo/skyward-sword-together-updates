@@ -38,6 +38,13 @@ static struct {
     SstPose pose;
     uint64_t at, source_at;
 } carry_draws[SST_MAX_PLAYERS];
+static struct {
+    bool valid;
+    uint16_t id;
+    uint32_t presence, generation;
+    SstScene scene;
+    uint64_t at;
+} body_draws[SST_MAX_PLAYERS];
 void sst_remote_reset(void) {
     // Once scheduling owns sampling, reset must not revive legacy lazy sampling.
     frame_ready = false;
@@ -46,6 +53,7 @@ void sst_remote_reset(void) {
     pthread_mutex_lock(&display_mu);
     memset(&display, 0, sizeof display);
     memset(carry_draws, 0, sizeof carry_draws);
+    memset(body_draws, 0, sizeof body_draws);
     pthread_mutex_unlock(&display_mu);
 }
 static bool same_scene(const SstScene *a, const SstScene *b) {
@@ -296,4 +304,44 @@ bool sst_remote_carry_displayed(const SstScene *scene,uint16_t id,uint32_t prese
     }
 done:
     pthread_mutex_unlock(&display_mu);return found;
+}
+
+void sst_remote_body_drawn(const SstScene *scene, const SstRemote *source) {
+    if (!scene || !source || !source->id || !source->presence_generation) return;
+    uint64_t now = sst_now_ms(); uint32_t gen = sst_net_generation();
+    if (sst_net_status(NULL, 0) != SST_ONLINE) return;
+    pthread_mutex_lock(&display_mu);
+    bool match = false;
+    if (gen == display.generation && same_frame_scene(scene, &display.scene) && now >= display.at &&
+        now - display.at <= 250)
+        for (int i = 0; i < display.count; i++)
+            if (display.peers[i].id == source->id && display.presence[i] == source->presence_generation &&
+                same_source_pose(&display.peers[i].pose, &source->pose)) { match = true; break; }
+    if (match) { // a late callback cannot authorize a new incarnation/frame
+        int slot = -1;
+        for (int i = 0; i < SST_MAX_PLAYERS; i++) if (body_draws[i].valid && body_draws[i].id == source->id) { slot = i; break; }
+        if (slot < 0) for (int i = 0; i < SST_MAX_PLAYERS; i++) if (!body_draws[i].valid) { slot = i; break; }
+        if (slot < 0) {
+            slot = 0;
+            for (int i = 1; i < SST_MAX_PLAYERS; i++) if (body_draws[i].at < body_draws[slot].at) slot = i;
+        }
+        body_draws[slot].valid = true; body_draws[slot].id = source->id;
+        body_draws[slot].presence = source->presence_generation; body_draws[slot].generation = gen;
+        body_draws[slot].scene = *scene;
+        body_draws[slot].at = display.at; // repeated command lists must not extend the frame clock
+    }
+    pthread_mutex_unlock(&display_mu);
+}
+bool sst_remote_body_shown(const SstScene *scene, uint16_t id, uint32_t presence) {
+    if (!scene || !id || !presence) return false;
+    uint64_t now = sst_now_ms(); uint32_t gen = sst_net_generation(); bool shown = false;
+    if (sst_net_status(NULL, 0) != SST_ONLINE) return false;
+    pthread_mutex_lock(&display_mu);
+    if (gen == display.generation && same_frame_scene(scene, &display.scene))
+        for (int i = 0; i < SST_MAX_PLAYERS; i++)
+            if (body_draws[i].valid && body_draws[i].id == id && body_draws[i].presence == presence &&
+                body_draws[i].generation == gen && same_frame_scene(&body_draws[i].scene, &display.scene) &&
+                now >= body_draws[i].at && now - body_draws[i].at <= SST_REMOTE_TAG_GRACE_MS) { shown = true; break; }
+    pthread_mutex_unlock(&display_mu);
+    return shown;
 }

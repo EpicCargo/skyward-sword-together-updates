@@ -2,7 +2,7 @@
 // ThreadSanitizer test of the remote-avatar path, driven from the threads the engine uses:
 //   render  - the guest thread that runs nvnQueueSubmitCommands -> backend_execute (exec.c:
 //             sst_remote_frame, body sst_remote_network_sample, sst_rig_remote_prepare/uniform,
-//             sst_remote_carry_drawn, sst_rig_local_frame/draw, sst_avatar_note_local) and
+//             sst_remote_carry_drawn/body_drawn, sst_rig_local_frame/draw, sst_avatar_note_local) and
 //             nvnQueuePresentTexture -> backend_present (menu.mm sst_overlay_draw, sst_frame:
 //             sst_rig_local_packets, sst_avatar_local_equipment).
 //   guest   - the game's actor thread: the carried-object execute override in
@@ -154,6 +154,7 @@ static void render_frame(uint64_t frame) {
         bool carry = (remote[i].pose.equip_flags & SST_POSE_CONTEXT_MASK) == SST_POSE_CONTEXT_SMALL_CARRY;
         sst_remote_carry_drawn(&scene, &remote[i], carry ? &remote[i].pose : NULL);
         carry_receipts += carry;
+        sst_remote_body_drawn(&scene, &remote[i]); // skinned body draw receipt: the name tag follows it
     }
     // backend_present: name labels, then sst_frame.
     SstCamera camera = {.screen_w = 1280, .screen_h = 720};

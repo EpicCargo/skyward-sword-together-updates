@@ -1,0 +1,36 @@
+From dc33746859a7a39b22c466c0444ff99730b82f83 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Sun, 13 Dec 2026 15:32:06 -0500
+Subject: [PATCH] Avatars: report each drawn peer body so its name tag follows
+ it
+
+The name tag was drawn for every sampled peer, while the body draws only
+with a fresh streamed skeleton or a replay clip. Every skinned peer body
+draw now also calls sst_remote_body_drawn, next to the carry receipt; the
+overlay hides a tag whose body has not drawn for 250 ms.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/nvn/vulkan/exec.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/runtime/nvn/vulkan/exec.c b/runtime/nvn/vulkan/exec.c
+index 59768eb..48608fd 100644
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -3565,8 +3565,11 @@ static void draw_(CmdRec *r, bool indexed,SstOriginMarker origin) {
+                         if (!use_index) vkCmdDraw(cb, count, 1, first, base_inst);
+                         else vkCmdDrawIndexed(cb, icount, 1, 0, base_vertex, base_inst);
+                         if (fp) sst_fp_stats.puppet_draws++;
+-                        if(positions.size && (use_index?icount:count))
++                        if(positions.size && (use_index?icount:count)) {
+                             sst_remote_carry_drawn(&local.scene,&remote[peer],placement);
++                            // The name tag follows this body; depth-only/first-person Link passes are no visible body.
++                            if(fp || visible_source)sst_remote_body_drawn(&local.scene,&remote[peer]);
++                        }
+                         if(depth77_index!=UINT32_MAX)vkCmdEndQuery(cb,depth77_queries[cur_sub].pool,depth77_index);
+                         if(depth77_override){vkCmdSetDepthTestEnable(cb,dt);vkCmdSetDepthWriteEnable(cb,dw);sst_depth77_stats.restores++;}
+                         if(forced)sst_source74_render_stats.remote_draws++;
+-- 
+2.43.0
+
