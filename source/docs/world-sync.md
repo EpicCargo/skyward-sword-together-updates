@@ -228,7 +228,7 @@ gear by receipt, Triforces. The 120 and 22 gates hold. Open risks, most serious 
 
 1. **Gate of Time (c). Still open; see "Gate of Time: what is known" below.** No reviewed ID
    covers raising or opening the gate, and 136 is excluded. A live trial on 2026-12-13 found no
-   gate flag; 342 changes the Sealed Temple layer and is the only lead. 349, 350, 798 and 484 are shared.
+   gate flag; 342 alone changes the Sealed Temple layer from 0 to 7 and is the only lead. 349, 350, 798 and 484 are shared.
    Every player must walk through the gate to reach the ending.
 2. **Bokoblin Base (b). Gated in engine 0115, needs one live check.** A teammate's story flags
    are now held while the local inventory is temporary (`sst_world_apply_held`), the same test
@@ -391,10 +391,39 @@ What this means:
   after-Harp save may pick differently.
 - Not run: 348, anything outside 331-348, and every candidate on its own.
 
-Next run, in this order: use a copy of an after-Harp save (`--seed`); warp to the named Sealed
-Temple entry, F402 room 2 entry 0 (destination 5945), not room 0; set 342 alone first and look at
-the gate; then 340 and 341 alone. Only if one ID alone shows the gate raised or open, and the
-joiner can use it, add it to the TSV.
+The room 2 warp and the one-at-a-time runs were done the same day (follow-up below). Still
+needed: a copy of an after-Harp save (`--seed`). Only if one ID alone shows the gate raised or
+open, and the joiner can use it, add it to the TSV.
+
+#### Follow-up 2026-12-13: one candidate per run, Sealed Temple room 2
+
+Three more two-client runs, same pre-Harp seed, same five prep flags, `SST_GATE_WARP=5945` (F402
+room 2 entry 0), one candidate each. Evidence quality: good for the layer, none for the gate.
+
+| Candidate alone | F402 layer before | After reload | Guest applied | Screenshot |
+| --- | --- | --- | --- | --- |
+| 342 | 0 | **7** | yes | lost |
+| 340 | 0 | 0 | yes | lost |
+| 341 | 0 | 0 | yes | kept: no visible change |
+
+- **342 alone moves the Sealed Temple from layer 0 to layer 7.** 340 and 341 alone do not. This
+  settles the cumulative question from the first run.
+- Room 2 is the real temple interior. The kept shots (`host-gate-baseline-840.png`,
+  `host-gate-341-840.png`, layer 0) show the hall, the old woman, a bird statue and the lit
+  platform. No Gate of Time is in view in either, and the camera faces only one way.
+- **What layer 7 looks like is still unknown.** Every run wrote its shots to the same folder and
+  the next run cleared it, so the 342 and 340 shots and logs no longer exist. Only the report
+  JSON of each run remains. No shot of layer 7 has been looked at.
+- Policy unchanged. 342 is a strong lead for "layer switch", not shown to be the gate. Sharing a
+  layer switch on a guess could skip a scene for a teammate.
+
+Next run: 342 alone again with the shots copied out before the next start; add a turn or a walk
+so the whole room is seen; then the same on an after-Harp save copy.
+
+<!-- Sources: windows-pair-20261213T173858.json (342), windows-pair-20261213T174231.json (340),
+windows-pair-20261213T174605.json (341): story_trial steps[9].extra gate_baseline, per_candidate,
+layer_changes; validation-only/skel59-20261208/host/build/host-gate-baseline-840.png and
+host-gate-341-840.png (341 run only; the folder held no 342 or 340 shots afterwards). -->
 
 <!-- Sources: live-queue-results/20261213T163518/14-story_trial (host-stderr.log lines 700-5937
 storyflag lines, 1257 and 4851 first layer=0 and layer=7 status lines; guest-stderr.log applied
