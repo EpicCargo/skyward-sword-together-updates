@@ -649,7 +649,8 @@ function createStateStore({ dir, days, maxFiles, maxBytes, fileMax, log }) {
   const files = new Map();
   const counters = { loads: 0, writes: 0, rejected: 0, dropped: 0, expired: 0, evicted: 0, failures: 0 };
   const limit = maxBytes ? Math.min(fileMax, maxBytes) : fileMax;
-  const expired = f => days > 0 && Date.now() - f.mtimeMs > days * 86400000;
+  // nowMs, not Date.now: a wall-clock step back must not make later saves look older to the caps.
+  const expired = f => days > 0 && nowMs() - f.mtimeMs > days * 86400000;
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     if (!e.isFile()) continue;
     const full = path.join(dir, e.name);
@@ -789,7 +790,7 @@ function createStateStore({ dir, days, maxFiles, maxBytes, fileMax, log }) {
     }
     // Make the rename itself durable where the platform allows (Windows cannot open a directory).
     try { const d = fs.openSync(dir, 'r'); try { fs.fsyncSync(d); } finally { fs.closeSync(d); } } catch { /* best effort */ }
-    files.set(name, { size: buf.length, mtimeMs: Date.now() });
+    files.set(name, { size: buf.length, mtimeMs: nowMs() });
     counters.writes++;
     keep.add(name);
     retire(name, keep);
