@@ -99,6 +99,11 @@ static void test_predict(void) {
     a.frame = 30; CHECK(sst_anim_predict(&a, 0) == 30);
     a.mode = 3; a.speed = -30; a.frame = 2; CHECK(sst_anim_predict(&a, 300) == 0); // reverse one-shot
     a.clip = 0; CHECK(sst_anim_predict(&a, 50) == 0);
+    // One lost 250 ms refresh plus latency (560 ms) is still a sample steer() accepts: the prediction
+    // must keep running, not stop at an earlier cap and pull the follower behind the owner.
+    a = sample(); a.frame = 0;
+    CHECK(fabsf(sst_anim_predict(&a, 2 * SST_ANIM_REFRESH_MS + 60) - 16.8f) < 1e-3f);
+    CHECK(SST_ANIM_EXTRAP_MS >= SST_ANIM_TIMEOUT_MS + SST_ANIM_LATENCY_MAX_MS);
     CHECK(fabsf(sst_anim_frame_error(1, 59, 60, true) - 2) < 1e-4f);
     CHECK(fabsf(sst_anim_frame_error(59, 1, 60, true) + 2) < 1e-4f);
     CHECK(fabsf(sst_anim_frame_error(1, 59, 60, false) + 58) < 1e-4f);
@@ -214,7 +219,9 @@ static void test_steer(void) {
     CHECK(c.action == SST_ANIM_NUDGE && c.frame > 12.5f);
     // Loop seam: native 59.5 vs owner 0.5 is a 1-frame error, not 59.
     a = arriving(2, 2, 1200); a.frame = 0.5f; sst_anim_receive(&follower, &a, 1200);
-    n.frame = 59.5f; CHECK(steer(&n, 1200).action == SST_ANIM_KEEP);
+    n.frame = 59.5f; c = steer(&n, 1200);              // still correcting (hysteresis), across the seam
+    CHECK(c.action == SST_ANIM_NUDGE && fabsf(sst_anim_frame_error(c.frame, 59.5f, 60, true)) < 1.0f);
+    n.frame = 0.3f; CHECK(steer(&n, 1200).action == SST_ANIM_KEEP);   // inside the release band
     // Different clip: forced once, then a cooldown while native AI disagrees.
     a = arriving(2, 3, 1300); a.clip = ATTACK; a.mode = 1; a.length = 30; a.frame = 3; a.speed = 30; a.clip_serial = 10;
     sst_anim_receive(&follower, &a, 1300);
@@ -282,7 +289,7 @@ static void test_playout(void) {
     follower.latency_ms = 60; // the engine feeds RTT/2 from the network diagnostics
     Native owner = {S_WAIT, IDLE, 0, 0, 60}, local = {S_WAIT, IDLE, 0, 37, 60};
     struct { uint8_t b[SST_ANIM_WIRE_MAX]; size_t n; uint64_t at; } wire[64]; unsigned queued = 0;
-    unsigned owner_switches = 0, clip_commands = 0, mismatched_ms = 0, rng = 12345;
+    unsigned owner_switches = 0, clip_commands = 0, mismatched_ms = 0, rng = 12345, frame_writes = 0;
     float worst_steady = 0;
     uint64_t last_switch = 0;
     for (uint64_t t = 0; t < 6000; t += 16) {
@@ -318,7 +325,7 @@ static void test_playout(void) {
         if (c.action == SST_ANIM_SET_CLIP) {
             clip_commands++;
             local = (Native){c.state, c.clip, c.mode, c.frame, c.clip == ATTACK ? 30 : 60};
-        } else if (c.action == SST_ANIM_NUDGE || c.action == SST_ANIM_SET_FRAME) local.frame = c.frame;
+        } else if (c.action == SST_ANIM_NUDGE || c.action == SST_ANIM_SET_FRAME) { local.frame = c.frame; frame_writes++; }
         // The local AI returns to idle by itself once its attack finishes (as native AI would).
         if (local.clip == ATTACK && local.frame >= 29 && owner.clip == IDLE && c.action == SST_ANIM_NONE)
             local = (Native){S_WAIT, IDLE, 0, 0, 60};
@@ -335,8 +342,9 @@ static void test_playout(void) {
     CHECK(mismatched_ms <= owner_switches * 200);
     // Steady state (500 ms after a switch, 15% loss, 60 ms latency) stays near the dead zone.
     CHECK(worst_steady <= SST_ANIM_FRAME_DEADZONE + 1.0f); // refresh/loss transients stay near one frame
-    printf("playout: owner switches %u, follower clip commands %u, mismatched %u ms, worst steady error %.2f frames\n",
-           owner_switches, clip_commands, mismatched_ms, worst_steady);
+    CHECK(frame_writes * 1000.0 / 6000 <= 8.0); // before: 342 writes, 57 per second (62.5 Hz tick)
+    printf("playout: owner switches %u, follower clip commands %u, frame writes %u (%.1f/s), mismatched %u ms, worst steady error %.2f frames\n",
+           owner_switches, clip_commands, frame_writes, frame_writes * 1000.0 / 6000, mismatched_ms, worst_steady);
 }
 
 // ---- Engine bridge helpers ----------------------------------------------------------------
@@ -346,6 +354,7 @@ static void test_bridge_helpers(void) {
           !strcmp(l->state_class, "dAcEbc_c"));
     CHECK(l && l->state_id - l->state_owner == 0x40); // mpStateID (mgr+0x60) - mpOwner (mgr+0x20)
     CHECK(!sst_anim_layout(0x16d) && !sst_anim_layout(0x187) && !sst_anim_layout(0));
+    CHECK(l && l->evidence && l->evidence[0]);
     CHECK(SST_ANIM_WRAP_ANM + SST_ANIM_REC_END == 0x4c8 - 0x470 + 0x48);
     CHECK(sst_anim_state_name_ok("dAcEbc_c::StateID_Standby", "dAcEbc_c"));
     CHECK(sst_anim_state_name_ok("dAcEbc_c::StateID_Attack2", "dAcEbc_c"));
@@ -427,9 +436,13 @@ static void test_bridge_playout(void) {
     }
     // Rate mismatch alone would drift 0.08 frames per game frame (~48 frames over 20 s); steering
     // holds the follower within the dead zone plus the 40 ms delay and one native step.
+    // Hysteresis: one short correction each time the drift leaves the dead zone, not one per tick.
+    // Before (pull at the dead-zone edge every tick): 602 writes in 20 s, about 30 per second.
     CHECK(writes > 0);
+    CHECK(writes * 1000.0 / 20000 <= 5.0);
     CHECK(worst_late <= SST_ANIM_FRAME_DEADZONE + 1.5f);
-    printf("bridge playout: %u writes over %u steady ticks, worst steady error %.2f frames\n", writes, ticks, worst_late);
+    printf("bridge playout: %u writes over %u steady ticks (%.1f writes/s), worst steady error %.2f frames\n",
+           writes, ticks, writes * 1000.0 / 20000, worst_late);
 }
 
 // Rate mirroring: dead band, same-clip gate, cooldown and back-off when native AI rewrites the rate.
@@ -535,8 +548,9 @@ static void test_rate_playout(void) {
     // correction drops from ~0.08 frames per tick (test_bridge_playout, 0.92 vs 1.0) to noise.
     CHECK(pulled < 3.0f);
     CHECK(worst_late <= SST_ANIM_FRAME_DEADZONE + 1.5f);
-    printf("rate playout: %u rate writes, frame writes %u early / %u steady (%.2f frames pulled), worst %.2f frames, rate %.3f\n",
-           rates, early, late, pulled, worst_late, local.rate);
+    CHECK((early + late) * 1000.0 / 20000 <= 1.0);
+    printf("rate playout: %u rate writes, frame writes %u early / %u steady (%.2f writes/s, %.2f frames pulled), worst %.2f frames, rate %.3f\n",
+           rates, early, late, (early + late) * 1000.0 / 20000, pulled, worst_late, local.rate);
 }
 
 // The bridge pauses the sender on menus/events/ownership loss. A follower keeps the owner's last
@@ -791,7 +805,125 @@ static void test_runtime_toggle(void) {
     sst_anim_rate_forget(NULL); sst_anim_reset(NULL, NULL);
 }
 
+// Frame-write hysteresis: start above the dead zone, correct until inside the release band, then
+// stay quiet; level-based (a skipped write changes nothing); no identical frame proposed twice; and
+// no write that would leave the native frame where it is.
+static void test_frame_hysteresis(void) {
+    fresh(2, 1000, SST_ANIM_POLICY_FRAMES);
+    SstEnemyAnim a = arriving(2, 1, 1000); a.speed = 0; a.frame = 20; // owner frozen at 20 (loop, 60)
+    CHECK(sst_anim_receive(&follower, &a, 1000));
+    SstAnimNative n = {.state = S_WAIT, .clip = IDLE, .mode = 0, .frame = 21.4f, .length = 60};
+    CHECK(steer(&n, 1000).action == SST_ANIM_KEEP);                     // inside the dead zone: idle
+    n.frame = 22; SstAnimCommand c = steer(&n, 1001);                   // 2 frames: engage
+    CHECK(c.action == SST_ANIM_NUDGE && fabsf(c.frame - (22 - 2 * SST_ANIM_FRAME_PULL)) < 1e-4f);
+    CHECK(c.frame > 20);                                                // a fraction: no overshoot
+    n.frame = 21.2f; c = steer(&n, 1002);                               // 1.2 < dead zone, still correcting
+    CHECK(c.action == SST_ANIM_NUDGE);
+    c = steer(&n, 1003);                                                // write skipped by the bridge: level-based
+    CHECK(c.action == SST_ANIM_KEEP);                                   // ...but the same frame is never proposed twice
+    n.frame = 21.0f; CHECK(steer(&n, 1004).action == SST_ANIM_NUDGE);
+    n.frame = 20.4f; CHECK(steer(&n, 1005).action == SST_ANIM_KEEP);    // released
+    n.frame = 21.4f; CHECK(steer(&n, 1006).action == SST_ANIM_KEEP);    // idle again until > dead zone
+    n.frame = 21.6f; CHECK(steer(&n, 1007).action == SST_ANIM_NUDGE);
+    // A large error snaps once; the identical snap target is not proposed again.
+    n.frame = 45; c = steer(&n, 1008); CHECK(c.action == SST_ANIM_SET_FRAME && c.frame == 20);
+    CHECK(steer(&n, 1009).action == SST_ANIM_KEEP);
+    n.frame = 46; c = steer(&n, 1010); CHECK(c.action == SST_ANIM_KEEP); // still 20: same frame
+    c = steer(&n, 1008 + SST_ANIM_FRAME_REPEAT_MS);                       // ...until the repeat window ends
+    CHECK(c.action == SST_ANIM_SET_FRAME && c.frame == 20);
+    // A nudge moves at most SST_ANIM_FRAME_STEP_MAX frames per write.
+    n.frame = 29; c = steer(&n, 1008 + SST_ANIM_FRAME_REPEAT_MS + 1);    // 9 frames behind
+    CHECK(c.action == SST_ANIM_NUDGE && fabsf(c.frame - (29 - SST_ANIM_FRAME_STEP_MAX)) < 1e-4f);
+    // A new owner sample (another frame) re-arms.
+    n.frame = 46; a = arriving(2, 2, 1100); a.speed = 0; a.frame = 30; CHECK(sst_anim_receive(&follower, &a, 1100));
+    c = steer(&n, 1100); CHECK(c.action == SST_ANIM_SET_FRAME && c.frame == 30);
+    // A new owner clip instance (serial) clears the repeat guard.
+    a = arriving(2, 3, 1200); a.speed = 0; a.frame = 30; a.clip_serial = 10; CHECK(sst_anim_receive(&follower, &a, 1200));
+    c = steer(&n, 1200); CHECK(c.action == SST_ANIM_SET_FRAME && c.frame == 30);
+    // frame_to_write refuses a no-op (the native frame already is the target, wrapped).
+    SstAnimNative m = {.state = S_WAIT, .clip = IDLE, .mode = 0, .frame = 0.004f, .length = 60};
+    SstAnimCommand w = {.action = SST_ANIM_NUDGE, .clip = IDLE, .mode = 0, .frame = 60.0f};
+    float f; CHECK(!sst_anim_frame_to_write(&w, &m, &f));
+    w.frame = 0.5f; CHECK(sst_anim_frame_to_write(&w, &m, &f) && f == 0.5f);
+}
+
+// Policy "loops": frames steer looping clips only; one-shots (attack, damage) stay with the local AI,
+// even when the owner restarts them. "frames" (default) still steers playing one-shots.
+static void test_loops_policy(void) {
+    SstAnimPolicy p = SST_ANIM_POLICY_FRAMES;
+    CHECK(sst_anim_policy_parse("loops", &p) && p == SST_ANIM_POLICY_LOOPS);
+    CHECK(sst_anim_policy_parse(NULL, &p) && p == SST_ANIM_POLICY_FRAMES);   // default unchanged
+    CHECK(SST_ANIM_POLICY_FRAMES == 0);
+    for (int pass = 0; pass < 2; pass++) {
+        SstAnimPolicy policy = pass ? SST_ANIM_POLICY_LOOPS : SST_ANIM_POLICY_FRAMES;
+        fresh(2, 1000, policy);
+        SstAnimNative n = {.state = S_ATTACK, .clip = ATTACK, .mode = 1, .frame = 5, .length = 30};
+        SstEnemyAnim a = arriving(2, 1, 1000);
+        a.state = S_ATTACK; a.clip = ATTACK; a.mode = 1; a.length = 30; a.frame = 20; a.speed = 30;
+        CHECK(sst_anim_receive(&follower, &a, 1000));
+        SstAnimCommand c = steer(&n, 1000);                           // owner mid-attack, 15 frames ahead
+        CHECK(pass ? c.action == SST_ANIM_KEEP : c.action == SST_ANIM_SET_FRAME);
+        n.frame = 18; c = steer(&n, 1000);                            // small error: nudge only under frames
+        CHECK(pass ? c.action == SST_ANIM_KEEP : c.action == SST_ANIM_NUDGE);
+        a = arriving(2, 2, 1100); a.state = S_ATTACK; a.clip = ATTACK; a.mode = 1; a.length = 30;
+        a.frame = 0; a.speed = 30; a.clip_serial = 10;                // owner restarts the attack
+        CHECK(sst_anim_receive(&follower, &a, 1100));
+        n.frame = 25; c = steer(&n, 1100);
+        CHECK(pass ? c.action == SST_ANIM_KEEP : (c.action == SST_ANIM_SET_FRAME && c.frame == 0));
+        float f; CHECK(pass ? !sst_anim_frame_to_write(&c, &n, &f) : sst_anim_frame_to_write(&c, &n, &f));
+        // A different owner clip is never forced under either policy.
+        SstAnimNative idle = {.state = S_WAIT, .clip = IDLE, .mode = 0, .frame = 3, .length = 60};
+        CHECK(steer(&idle, 1100).action == SST_ANIM_KEEP);
+        // Loops are steered under both.
+        a = arriving(2, 3, 1200); a.speed = 0; a.frame = 20; a.clip_serial = 11;
+        CHECK(sst_anim_receive(&follower, &a, 1200));
+        idle.frame = 40; c = steer(&idle, 1200);
+        CHECK(c.action == SST_ANIM_SET_FRAME && c.frame == 20);
+        CHECK(pass ? follower.oneshot_skips == 3 : follower.oneshot_skips == 0);
+        CHECK(follower.clip_switches == 0 && !c.change_state);
+    }
+    // Policy survives an area change and a reset, like the other policies.
+    SstScene other = {"D101", 0, 0, 0};
+    sst_anim_begin_at(&follower, &other, 2, 2, 5000); CHECK(follower.policy == SST_ANIM_POLICY_LOOPS);
+    sst_anim_reset(NULL, &follower); CHECK(follower.policy == SST_ANIM_POLICY_LOOPS);
+}
+
+// The layout table is data (sst_enemy_anim_layouts.inc), checked row by row; bad rows are refused.
+static void test_layout_table(void) {
+    CHECK(sst_anim_layout_count() >= 1 && sst_anim_layout_problems() == 0);
+    for (unsigned i = 0; i < sst_anim_layout_count(); i++) {
+        const SstAnimLayout *l = sst_anim_layout_at(i);
+        CHECK(l && sst_anim_layout_valid(l) && sst_anim_layout(l->profile) == l);
+    }
+    CHECK(!sst_anim_layout_at(sst_anim_layout_count()));
+    const SstAnimLayout good = *sst_anim_layout(0x17e);
+    CHECK(sst_anim_layout_valid(&good));
+    SstAnimLayout b;
+    b = good; b.profile = 0x16d; CHECK(sst_anim_layout_valid(&b));            // shape only, not evidence
+    b = good; b.profile = 0; CHECK(!sst_anim_layout_valid(&b));               // not an enemy
+    b = good; b.profile = 0x187; CHECK(!sst_anim_layout_valid(&b) || !sst_world_boss_profile(0x187));
+    for (uint16_t q = 0; q < 0x800; q++)                                       // never a boss
+        if (sst_world_boss_profile(q)) { b = good; b.profile = q; CHECK(!sst_anim_layout_valid(&b)); }
+    b = good; b.wrapper = 0; CHECK(!sst_anim_layout_valid(&b));
+    b = good; b.wrapper = 0x474; CHECK(!sst_anim_layout_valid(&b));           // misaligned
+    b = good; b.wrapper = SST_ANIM_ACTOR_SPAN; CHECK(!sst_anim_layout_valid(&b));
+    b = good; b.state_id += 8; CHECK(!sst_anim_layout_valid(&b));             // mpStateID - mpOwner != 0x40
+    b = good; b.state_owner = 0x18; b.state_id = 0x58; CHECK(!sst_anim_layout_valid(&b)); // manager before actor
+    b = good; b.wrapper = good.state_owner - 0x20 - 0x58; CHECK(!sst_anim_layout_valid(&b)); // overlaps manager
+    b = good; b.wrapper = good.state_id + 8; CHECK(sst_anim_layout_valid(&b)); // right after it is fine
+    b = good; b.state_class = "dAcEbc"; CHECK(!sst_anim_layout_valid(&b));
+    b = good; b.state_class = "Ebc_c"; CHECK(!sst_anim_layout_valid(&b));
+    b = good; b.state_class = "dAc::E_c"; CHECK(!sst_anim_layout_valid(&b));
+    b = good; b.state_class = NULL; CHECK(!sst_anim_layout_valid(&b));
+    b = good; b.evidence = ""; CHECK(!sst_anim_layout_valid(&b));
+    b = good; b.evidence = NULL; CHECK(!sst_anim_layout_valid(&b));
+    CHECK(!sst_anim_layout_valid(NULL));
+}
+
 int main(void) {
+    test_frame_hysteresis();
+    test_loops_policy();
+    test_layout_table();
     test_sender_pause();
     test_sender_gap();
     test_steer_source();

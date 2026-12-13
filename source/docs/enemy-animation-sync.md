@@ -180,7 +180,7 @@ over UDP, so state changes arrive in order. Refreshes cover loss.
   offsets), `sst_anim_state_name_ok`, `sst_anim_clip_ref`, `sst_anim_policy_parse` and
   `sst_anim_frame_to_write`. `test_bridge_playout` models the native AnmObj frame, `fanm_c::play`
   and `setFrame`, with owner and follower at different rates (1.0 vs 0.92) and 40 ms delay. The
-  follower stays within 2.6 frames, with no lag build-up.
+  follower stays within 2.3 frames, with no lag build-up.
 
 Owner (`sst_anim_sender_observe`): sends on every state/clip/mode change or one-shot restart, at
 most one extra packet with the first measured rate of a new clip, and an unchanged refresh every
@@ -196,21 +196,36 @@ Follower (`sst_anim_steer`), per actor per tick, returns a command:
 | clips differ (policy CLIPS/STATES) | `SET_CLIP` with predicted frame, blend 4; cooldown 200 ms unless the owner's serial changes |
 | sample not from the current owner (or the previous one within 400 ms of the handoff) | `NONE` |
 | same clip, a one-shot the owner has finished (resting on its last frame) | `KEEP`: the follower's own run plays out |
-| same clip, error ≤ 1.5 frames | `KEEP` |
-| same clip, error ≤ 10 frames | `NUDGE`: pull 25% of the part outside the dead zone (no overshoot) |
+| same clip, a one-shot, policy `loops` | `KEEP`: one-shots stay with the local AI |
+| same clip, error ≤ 1.5 frames and not correcting, or error ≤ 0.5 frames | `KEEP` (correction ends) |
+| same clip, error ≤ 10 frames otherwise | `NUDGE`: pull 60% of the error, at most 2 frames per write (no overshoot); correcting until ≤ 0.5 |
 | same clip, larger error or owner restart | `SET_FRAME` to the predicted frame |
+| `NUDGE`/`SET_FRAME` target equal to the last one for this owner clip instance, within 300 ms | `KEEP` (no repeated identical write) |
+
+Frame writes use hysteresis (2026-12-13): a correction starts above 1.5 frames and runs until the
+error is 0.5 frames or less, then nothing is written until the error leaves 1.5 frames again. The
+state is level-based on each tick's read, so a write the bridge skipped changes nothing.
+`sst_anim_frame_to_write` also refuses a write within 0.01 frames of the native frame. Writes per
+second for one actor in `enemy_anim_test` (before → after): bridge playout (0.92 vs 1.0 rate, 30 Hz)
+30.1 → 3.6, with rate mirroring 19.1 → 0.25, two-client clip playout (62.5 Hz, 15% loss) 57 → 5.5
+(that last figure also includes the prediction fix below). The rate depends on drift and was
+measured for one rate pair (1.0 vs 0.92); it needs a live count.
 
 The predicted frame is `frame + speed × (age + latency_ms)`. Loops wrap and one-shots clamp. Age is
-capped at 400 ms. `latency_ms` should be RTT/2 from `sst_net_diagnostics` (capped at 150).
+capped at 750 ms (`SST_ANIM_TIMEOUT_MS` + `SST_ANIM_LATENCY_MAX_MS`, every sample steering still
+accepts). At 400 ms, one lost 250 ms refresh froze the prediction; the old edge-hugging pull hid
+it (worst 2.39 frames), the stronger pull exposed it (3.5 frames). Now 0.41 frames. `latency_ms` should be RTT/2 from `sst_net_diagnostics` (capped at 150).
 Errors wrap across a loop's seam. Policies: `FRAMES` re-phases only the clip native AI already
-plays and never changes clips (safest first step). `CLIPS` forces clips regardless of AI state and
+plays and never changes clips (safest first step). `LOOPS` (`SST_ENEMY_ANIM_POLICY=loops`, opt-in) is
+`FRAMES` for looping clips only: one-shots (attack, damage) are never written, so no write crosses a
+frame native AI tests for. `CLIPS` forces clips regardless of AI state and
 can fight local AI. `STATES` mirrors AI state first, then lets clips and frames converge (the intended end state).
 
 Tests (`make enemy-anim-test`, also part of `make test`, ASan+UBSan):
 `tests/enemy_anim_test.c` (codec/layout, validation, prediction, sender, ordering/handoff/reconnect,
 steering, states, and a two-client playout with 60 ms latency and 15% loss: every owner clip change
 reaches the follower in one command, with no thrash, about 64 ms of clip mismatch per change and a
-steady-state frame error ≤ 2.4 frames), `tests/anim_net_test.c`, `tests/anim_host_test.c`,
+steady-state frame error ≤ 0.5 frames), `test_frame_hysteresis`, `test_loops_policy`, `test_layout_table`, `tests/anim_net_test.c`, `tests/anim_host_test.c`,
 `tests/relay_anim_test.js`.
 
 ## Engine bridge (patch 0063)
@@ -240,7 +255,7 @@ read as a native override. A rate already written stays on the enemy until nativ
 
 ```sh
 export SST_ENEMY_ANIM=1                 # optional override: "1" = on, other non-empty = off, unset = setting
-export SST_ENEMY_ANIM_POLICY=frames     # frames (default) | clips | states
+export SST_ENEMY_ANIM_POLICY=frames     # frames (default) | loops (frames, looping clips only) | clips | states
 export SST_ENEMY_ANIM_DRYRUN=1          # optional: log frame writes instead of making them
 export SST_TRACE=1                      # optional: also log the first live setFrame lines per second
 ```
@@ -255,9 +270,13 @@ profile, and nothing is written for it.
 
 ### Supported profiles (table-driven)
 
-`sst_anim_layout()` in `client/src/sst_enemy_anim.c`. Actors whose profile is not in the table
-are never read or written. To add a profile, add a row once its offsets are confirmed (probe 0060
-plus a check of its `initializeState_*` code).
+Rows live in `client/src/sst_enemy_anim_layouts.inc` (one `SST_ANIM_LAYOUT(...)` line each, with a
+required evidence note); `sst_anim_layout()` returns a row only if `sst_anim_layout_valid()` accepts
+it: a regular non-boss enemy profile, 8-aligned offsets inside 0x10000, `mpStateID − mpOwner = 0x40`,
+the wrapper read range clear of the state manager, a `dAc…_c` class name. `test_layout_table` checks
+every row and fails on duplicates. Actors whose profile has no valid row are never read or written.
+To add a profile, add a row only once its offsets are confirmed (probe 0060 plus a check of its
+`initializeState_*` code). The validator checks shape, not truth: never add an inferred row.
 
 | Profile | AnmMdlWrapper | mpOwner (mgr+0x20) | mpStateID (mgr+0x60) | State class |
 | --- | --- | --- | --- | --- |
@@ -327,9 +346,10 @@ followers holding the last sample accept the stream again on resume. Only a load
 restarts sequences.
 
 For the first live run, use `SST_ENEMY_ANIM_DRYRUN=1` on the follower and compare its
-`dry_frames` count with `keep`. Bokoblins play idle at random rates, so a live follower calls
-`setFrame` on most ticks for each nearby Bokoblin (the CPU model wrote about once per tick).
-Every call also re-syncs the actor's sound source, so watch for sound stutter.
+`dry_frames` count with `keep`. Bokoblins play idle at random rates. Before frame hysteresis a live
+follower called `setFrame` on most ticks for each nearby Bokoblin; the CPU model now writes about
+3–5 times per second per drifting actor (see the steering table). Every call also re-syncs the
+actor's sound source, so still listen for sound stutter.
 
 ### Follower side
 
@@ -409,17 +429,21 @@ Fixed in this audit:
 
 ### Before ENEMY_ANIM can be on by default
 
-Not changed here: the default stays off. Open items, none of them CPU-testable:
+Not changed here: the default stays off. Open items (the CPU-side parts of 2–4 were done 2026-12-13):
 
 1. A session on two separate PCs with the feature on. All live evidence is two clients on one PC.
-2. Sound. Every `setFrame` re-syncs the actor's sound source. Bokoblins idle at random rates, so a
-   follower writes on most ticks. Listen for stutter, or re-run rate mirroring (0081) live and turn
-   it on together with ANIM so the writes mostly stop.
+2. Sound. Every `setFrame` re-syncs the actor's sound source. Frame hysteresis cut the CPU-model
+   write rate from about 30 to about 4 per second per drifting actor (rate mirroring: under 1).
+   Still needs live: listen for stutter, read the real rate from the per-second `writes=` line, and
+   check that the rarer, larger corrections (0.9 frames at the 1.5-frame edge, up to 2 frames per
+   write for larger drift; under `frames` this includes playing one-shots) are not visible.
 3. One-shots. A frame write can move a follower's attack or damage clip across a frame that native
-   AI tests for (hit window, sound, state end). The finished-owner case is fixed. Decide live whether
-   `frames` should steer playing one-shots at all, or only loops.
-4. Coverage. Only the Bokoblin (0x17E) has a layout row. Other enemies stay local, so the result
-   looks uneven until more profiles are confirmed with probe 0060.
+   AI tests for (hit window, sound, state end). The finished-owner case is fixed, and policy `loops`
+   (opt-in) leaves all one-shots to local AI. Decide live which of `frames` and `loops` should be
+   the default.
+4. Coverage. Only the Bokoblin (0x17E) has a layout row. The table is now data
+   (`sst_enemy_anim_layouts.inc`) with per-row validation; other enemies stay local until their
+   offsets are confirmed with probe 0060.
 5. A switch. Done for the game: Multiplayer tab checkboxes with saved settings (engine 0119), env
    vars still override. The launcher does not show it yet.
 6. Clip and state forcing stay dry-run. With `frames` the follower's AI still picks its own
