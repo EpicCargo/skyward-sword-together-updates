@@ -115,7 +115,7 @@ history and streamed skeletons. A streamed skeleton is used only while it is fre
 `SST_RIG_FRESH_MS` (600 ms) **and** no more than `SST_RIG_FRESH_TICKS` (18 ticks) behind the displayed pose
 tick. Otherwise the renderer falls back to the older replay of the viewer's own cached draws, which shows
 only the meshes it has a matching clip for. The name tag follows the body actually drawn: every skinned
-peer body draw in a visible Link pass (`exec.c`, engine patch 0122; not depth-only or the viewer's own first-person passes) calls `sst_remote_body_drawn`, and `sst_overlay_draw` skips a
+peer body draw in a visible Link pass (`exec.c`, engine patch 0121; not depth-only or the viewer's own first-person passes) calls `sst_remote_body_drawn`, and `sst_overlay_draw` skips a
 peer whose last receipt for its presence is older than `SST_REMOTE_TAG_GRACE_MS` (250 ms), so a frame
 without a body does not flicker the tag. With avatars hidden (`show_avatars` off) tags follow the
 sampled pose as before. Rigid pieces alone (hands, sword) are not a body.
@@ -143,7 +143,7 @@ Fixed in this audit (client only, no engine patch, no protocol change; `SOURCE-S
   age limit. A class the sender stopped streaming stayed on the moving body indefinitely. Inherited pieces
   now expire after 30 ticks.
 
-Fixed (engine 0122 plus client): a name tag used to follow the sampled pose, not the body draw, so with a
+Fixed (engine 0121 plus client): a name tag used to follow the sampled pose, not the body draw, so with a
 stale skeleton and no replay clip it stayed over an invisible body for as long as poses kept coming. It now
 needs a body draw receipt within 250 ms (`remote_frame_test` body receipts, `overlay_test` tag follows
 body, `avatar_events_test` tag follows body). The `exec.c` call site has no CPU test. Tags are also hidden

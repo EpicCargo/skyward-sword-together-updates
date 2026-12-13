@@ -1,8 +1,8 @@
-From 4a4edce8a9831eef941a8bb881b963be211085be Mon Sep 17 00:00:00 2001
+From 627c04f02f72a63b4dab6dea3c5e1e94493f235d Mon Sep 17 00:00:00 2001
 From: SST continuation <sst-continuation@localhost>
 Date: Sun, 13 Dec 2026 15:33:48 -0500
-Subject: [PATCH] World bridge: surface SST_QUEST_HOLD flags that wait for
- completion
+Subject: [PATCH 122/122] World bridge: surface SST_QUEST_HOLD flags that wait
+ for completion
 
 A held quest-item flag waits until its completion flag is set, possibly forever. The bridge now
 reports each held flag's state to sst_world_quest_held, which counts it in the Multiplayer tab's

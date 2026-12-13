@@ -48,7 +48,7 @@ bool sst_host_kick(uint16_t id, const char *reason);
 // new one keeps its ID. A connected player heard from more recently is never replaced by a
 // same-named newcomer. Each admitted entry then follows the new session. A join refused for
 // another reason (session full) takes nobody's place and closes nobody.
-#define SST_HOST_REJOIN_SILENT_MS 2000
+#define SST_HOST_REJOIN_SILENT_MS 12000 // over two 5 s client PINGs, so a client on a loading screen is never replaced
 void sst_host_lock(bool locked);
 bool sst_host_locked(void);
 

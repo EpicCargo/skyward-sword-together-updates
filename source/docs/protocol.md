@@ -447,7 +447,7 @@ with two clients on one PC (2026-12-09).
   matched by name: unnamed clients all join as `Player`. A removed player is refused for 3 minutes;
   under lock, players joined when the lock was set may reconnect, and a new session may take the
   place of an admitted player of its name who is not connected, or whose connection has sent
-  nothing (TCP or UDP) for 2 s: that connection is closed and the new session keeps its player id.
+  nothing (TCP or UDP) for 12 s (`SST_HOST_REJOIN_SILENT_MS`, over two 5 s client PINGs): that connection is closed and the new session keeps its player id.
   A connection heard from within 2 s is not replaced, and the newcomer is refused. The relay and
   room bridge have no host controls.
 - A reconnect with the same `session` replaces the old connection and keeps the player id.

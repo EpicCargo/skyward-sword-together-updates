@@ -1,8 +1,8 @@
-From dc33746859a7a39b22c466c0444ff99730b82f83 Mon Sep 17 00:00:00 2001
+From e4bea11089aad725b542f78f163d4620d53cad45 Mon Sep 17 00:00:00 2001
 From: SST continuation <sst-continuation@localhost>
 Date: Sun, 13 Dec 2026 15:32:06 -0500
-Subject: [PATCH] Avatars: report each drawn peer body so its name tag follows
- it
+Subject: [PATCH 121/122] Avatars: report each drawn peer body so its name tag
+ follows it
 
 The name tag was drawn for every sampled peer, while the body draws only
 with a fresh streamed skeleton or a replay clip. Every skinned peer body
