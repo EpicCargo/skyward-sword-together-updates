@@ -790,6 +790,14 @@ test("a host attachment from before guest slots keeps its guests and assigns slo
   assert.equal(f.room.meta.revoked, false);
 });
 
+test("a stopped guest whose socket still reads open frees its slot without moving a teammate's", async () => {
+  const f = await hosted(), [a, b, c] = [await guest(f), await guest(f), await guest(f)];
+  const s = c.deserializeAttachment(); s.closed = true; c.serializeAttachment(s); // close() not yet visible
+  const d = await guest(f);
+  for (const g of [a, b, d]) assert.ok(f.host.attachment.slots.includes(g.attachment.channel));
+  for (const g of [a, b, d]) { await f.room.webSocketMessage(g, Uint8Array.from([1]).buffer); assert.equal(g.readyState, 1); }
+});
+
 test("attachments from before per-guest shares still acknowledge their frames", async () => {
   const f = await hosted(), a = await guest(f);
   const nonce = Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8]), legacy = new Uint8Array(10);

@@ -296,7 +296,9 @@ export class RoomRelay extends DurableObject {
   // Admission: give a new channel the free slot with the fewest unacknowledged frames and charge
   // that slot's leftover frames (from the guests that held it before) to the new channel.
   takeSlot(state, channel) {
-    const slots = this.slots(state), open = this.otherGuests(0), list = credits(state);
+    // Present guests as admission counts them (room_full), so a free slot exists below MAX_GUESTS.
+    const open = this.activeSockets("guest").map(ws => { try { return Number(this.ctx.getTags(ws).find(tag => tag.startsWith("channel:"))?.slice(8)); } catch { return 0; } });
+    const slots = this.slots(state), list = credits(state);
     const view = new DataView(list.buffer, list.byteOffset, list.byteLength), load = slots.map(() => 0);
     for (let at = 0; at < list.length; at += ENTRY) {
       const owner = view.getUint32(at + 10, true), index = owner ? slots.indexOf(owner) : -1;
