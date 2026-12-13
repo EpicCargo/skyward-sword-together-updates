@@ -269,6 +269,100 @@ jobs:
       - name: Verify source files remain unchanged
         run: python3 scripts/verify-source.py
 
+  # Asset-free Linux x86-64 runtime, built on every non-PR run of this workflow (push to main and
+  # the usual workflow_dispatch of wip branches). Same build as linux-runtime-validation.yml, which
+  # additionally runs the ASan/lavapipe queue checks. No SDL3/FFmpeg/shaderc packages are needed
+  # (only the system Vulkan loader, libvulkan-dev):
+  # it compiles against the frozen headers in third_party/windows-build-headers-v202 and links
+  # trap-bodied versioned ELF interfaces generated from third_party/linux-link-interfaces-v202.json.
+  linux-runtime:
+    needs: source-tests
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: source
+        shell: bash
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      MAKEFLAGS: ''
+      MFLAGS: ''
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install clang, lld, binutils and the Vulkan loader (links -lvulkan)
+        timeout-minutes: 10
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -q
+          sudo apt-get -o Acquire::Retries=3 install -y -q --no-install-recommends clang lld make binutils libvulkan-dev
+          clang --version | head -n 1
+          ld.lld --version
+          readelf --version | head -n 1
+          make --version | head -n 1
+      - name: Verify build sources and reconstruct the pinned engine
+        run: |
+          python3 scripts/verify-source.py
+          python3 scripts/build-linux-runtime-ci.py --validate-inputs
+          python3 scripts/restore-engine.py
+          echo "engine tree $(git -C engine rev-parse 'HEAD^{tree}') with $(ls engine-patches/*.patch | wc -l) patches; last: $(git -C engine log -1 --format=%s)"
+      - name: Check real versioned ELF link contracts
+        run: |
+          python3 scripts/resource_runner.py --rss-mib 512 --available-mib 6144 --nice 10 --seconds 180 \
+            --lock build/linux-interface-check.lock -- \
+            python3 -m unittest discover -s scripts/tests -p test_linux_runtime_ci.py -v
+      - name: Build only the Linux runtime with one compiler
+        run: |
+          python3 scripts/resource_runner.py --rss-mib 4096 --available-mib 6144 --seconds 1800 \
+            --nice 10 --lock build/developer-build.lock -- \
+            python3 scripts/build-linux-runtime-ci.py
+          python3 scripts/verify-source.py
+      - name: Show build and interface logs on failure
+        if: failure()
+        run: |
+          for log in build/linux-runtime-ci/interfaces.log build/linux-runtime-ci/build.log; do
+            if [ -f "$log" ]; then
+              echo "::group::last 200 lines of $log"
+              tail -n 200 "$log"
+              echo "::endgroup::"
+              grep -n -E 'error:|undefined (reference|symbol)|Terminated|Error [0-9]+' "$log" | head -n 50 || true
+            else
+              echo "$log was not created"
+            fi
+          done
+      - name: Preserve Linux build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-runtime-logs-${{ github.sha }}
+          path: |
+            source/build/linux-runtime-ci/interfaces.log
+            source/build/linux-runtime-ci/build.log
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Refuse game data, keys, saves and personal paths in the artifact
+        run: python3 scripts/package_guard.py build/linux-runtime-ci/artifacts/
+      - name: Record the artifact SHA256 inventory
+        run: |
+          cat build/linux-runtime-ci/artifacts/ARTIFACT-SHA256.json
+          {
+            echo '### Linux runtime artifact'
+            echo
+            echo '```json'
+            cat build/linux-runtime-ci/artifacts/ARTIFACT-SHA256.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Preserve the asset-free Linux runtime artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-runtime-${{ github.sha }}
+          path: source/build/linux-runtime-ci/artifacts/
+          if-no-files-found: error
+          retention-days: 7
+
   windows-runtime:
     needs: source-tests
     if: github.event_name != 'pull_request'
