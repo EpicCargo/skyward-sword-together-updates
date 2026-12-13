@@ -396,7 +396,7 @@ class Scanner:
             return
         users = set()
         for match in HOME_PATH.finditer(data):
-            if folders_only and data[match.end():match.end() + 1] != b'/':
+            if folders_only and b'/' not in data[match.end():]:
                 continue
             if not URL_BEFORE.search(data, max(0, match.start() - 256), match.start()):
                 user = match.group(1).decode('utf-8', 'replace').strip()

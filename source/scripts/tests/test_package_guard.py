@@ -399,6 +399,13 @@ class ZipMetadataTests(Fixture):
         with zipfile.ZipFile(archive, 'a') as z:
             z.writestr('SST/docs/home/' + 'qu' + 'inn' + '/', b'')
         self.assertBlocked(archive, 'home folder')
+        # A user folder whose name the pattern stops inside (space, non-ASCII) is still a folder.
+        for user in ('Quinn Rowe', 'Jos' + chr(233)):
+            with self.subTest(user=user):
+                spaced = self.root / ('spaced-' + str(len(user)) + '.zip')
+                with zipfile.ZipFile(spaced, 'w') as z:
+                    z.writestr('Users' + chr(47) + user + '/Desktop/x.txt', b'public')
+                self.assertBlocked(spaced, 'home folder')
 
     def test_guard_and_its_tests_pass_their_own_scan(self):
         # Both ship inside co-op-source.zip, which the Windows package guard scans.
