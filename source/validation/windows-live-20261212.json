@@ -54,5 +54,17 @@
       "story_local_never": "pass",
       "story_gate_22": "pass"
     }
+  },
+  "build_edd559d": {
+    "build": "edd559d (CI windows-runtime), ARTIFACT-SHA256 verified",
+    "date": "2026-12-13",
+    "results": {
+      "notices": "pass",
+      "carry": "pass",
+      "death_carry": "pass",
+      "memory-ab": "pass",
+      "udp-blocked": "pass",
+      "carry_warp": "incomplete: the harness memory guard stopped the run (Windows free 3056 MiB < 3072 MiB reserve) while local builds were running; items 7-10 not run"
+    }
   }
 }
