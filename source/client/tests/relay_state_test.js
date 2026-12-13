@@ -453,6 +453,24 @@ async function expiryAndCaps() {
   assert.deepStrictEqual(fs.readdirSync(capDir).sort(), ['t2', 't3', 't4'].map(t => stateFileName('room', t)).sort());
   assert.strictEqual(r.relay.stats().state.evicted, 2);
   await stopRelay(r);
+  // The same with the wall clock stepped back a minute after two saves (a WSL2 host did ~1 s):
+  // the cap still drops the two oldest saves, not the ones written after the step.
+  const stepDir = freshDir();
+  const s = await startRelay({ stateDir: stepDir, stateMaxFiles: 3 });
+  const realNow = Date.now;
+  try {
+    for (let i = 0; i < 5; i++) {
+      if (i === 2) { const base = realNow(); Date.now = () => realNow() - base + base - 60000; }
+      const c = await client(s.port, `S${i}`, { team: `t${i}` });
+      send(c, FLAG, flag(0, 100, 1));
+      await sync(c);
+      await quit(c);
+      await wait(20);
+    }
+  } finally { Date.now = realNow; }
+  assert.deepStrictEqual(fs.readdirSync(stepDir).sort(), ['t2', 't3', 't4'].map(t => stateFileName('room', t)).sort(),
+    'a wall-clock step back does not reorder the cap');
+  await stopRelay(s);
   // Byte cap: a cap smaller than two files keeps only the newest.
   const byteDir = freshDir();
   const b = await startRelay({ stateDir: byteDir, stateMaxBytes: 150 });
