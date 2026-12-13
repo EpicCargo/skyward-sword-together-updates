@@ -1,7 +1,7 @@
 {
   "base_commit": "506a9bc5aead5fc9598bb8f4a521f3b26f8897e8",
-  "engine_tree": "6071482012362ea64ecbb5cb89bda1a0828069b1",
-  "engine_patches": 126,
+  "engine_tree": "62f3281991f322b0fd8fc154159fbc570091e146",
+  "engine_patches": 127,
   "native_file_sha256": {
     "client/Makefile": "909a6b69cf16d46f383779285777a8562b5436e43f35e55599e17cca03e6b438",
     "client/src/sst_animation.c": "a0e2799fa417033c65f7d05652e7f4f48e571d9b63b2842f27291f6c92b6fe8c",
@@ -280,6 +280,7 @@
     "engine-patches/0124-Renderer-clear-the-two-SST-compiler-warnings-in-exec.patch": "970001883985bc47653d6e9632704dd59a725e1bbb7516f0a1fd4fd3c65d0dd3",
     "engine-patches/0125-Release-gate-developer-travel-needs-a-debug-switch-L.patch": "852c2c289da91c9062af55edecf006631d09ca77d0387bddff6a955f4bbda72e",
     "engine-patches/0126-Multiplayer-tab-name-the-Sync-and-catch-up-button-sa.patch": "3568afe840594c169b81eed352b180e764ccd92dc3b2c896d348451640eb5fc8",
+    "engine-patches/0127-Release-gate-randomizer-seeds-load-for-Link-s-Awaken.patch": "c347fff5eb0acca20fb5a70ba6f8660dee94af8c774f8325a7324a069620f935",
     "engine/runtime/cpu.h": "0e601f6c37ac49ec3b7c7f2f76327f5089e6a58795dffb9f7b2f00cc3e10fe15",
     "engine/runtime/dispatch.c": "2bf304a407f43b6ae4ac361e6bf8df398979ce900e8e4549305bb80487734865",
     "engine/runtime/fnprof.c": "00ac0607ccc8c9b4b914a06d358a01658531b3faff18c693b929aa7cb3ecaf97",
@@ -378,7 +379,7 @@
     "engine/runtime/platform/macos.c": "d9b9b702913af66b6e86b9765c624062280a23861c9be322db3d353765d211df",
     "engine/runtime/platform/win_compat.h": "7fe6058a9446bf12dff3397c6b447f4877c14dc02850f26dbd971078963545f0",
     "engine/runtime/platform/windows.c": "e42cfc282c0398857b14907e1d8af201baf3b3dd6db6d14fb8fc227eddaa803e",
-    "engine/runtime/rando.c": "eaa667dac7e6c7e6836dd60a4669a29f0af7b8e160906acaebff1ab991385534",
+    "engine/runtime/rando.c": "b7b7c4367e2c003e8bb13130f701154e1fe706f47c1c13a122b1fceb0cb14b42",
     "engine/runtime/rando.h": "cbe2fa4b1d621ab627af6d265648e35eecaebedf6beb5a6955d34e6f2228f8be",
     "engine/runtime/romfs_build.c": "ec12e6d8f1d5db83b13fe1a0734d607d8064dc4ed79d8b19edaf601de2143e7c",
     "engine/runtime/romfs_build.h": "6993a138521bbf6e6517d5f0b5b0e979e55954f92b5d5759c68b9ea2b63536a6",
