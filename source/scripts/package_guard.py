@@ -11,8 +11,9 @@ Scans folders and ZIP files (nested ZIPs included) for:
   * symlinks, special files, unsafe ZIP names and unreadable archives;
   * personal info in ZIP metadata too (archive and member comments, extra fields);
   * personal info: home folders such as /home/<name>/ or C:\\Users\\<name>\\ (also behind
-    \\\\PC\\c$ admin shares, UNC hosts, \\\\wsl.localhost\\<distro>\\home, URL-encoded or in
-    UTF-16 text), and email addresses in first-party text files.
+    \\\\PC\\c$ admin shares, UNC hosts, \\\\wsl.localhost\\<distro>\\home, WSL drive mounts
+    (\\\\wsl$\\<distro>\\mnt\\c\\Users, /mnt/c/Users), URL-encoded or in UTF-16 text, BOM-less
+    UTF-16 runs anywhere in a file included), and email addresses in first-party text files.
 
 Encrypted NCA files carry no readable header; they are refused by name only, as are
 the types in NAME_ONLY (no reliable signature, or a generic format). A Linux game
@@ -114,6 +115,8 @@ _SEP = rb'(?:\\+|/|%5C|%2F)'
 HOME_PATH = re.compile(rb'(?:(?:/|%2F)(?:home|Users)(?:/|%2F)'
                        # A WSL home seen from Windows: \\\\wsl.localhost\\<distro>\\home\\name (or \\\\wsl$\\...).
                        rb'|(?:\\{2,}|(?:%5C){2})wsl(?:\.localhost|\$|%24)' + _SEP + rb'[A-Za-z0-9._-]{1,64}' + _SEP + rb'home' + _SEP +
+                       # A Windows home through a WSL drive mount, either side: \\wsl$\<distro>\mnt\c\Users\<name>, /mnt/c/Users/<name>
+                       rb'|' + _SEP + rb'mnt' + _SEP + rb'[A-Za-z]' + _SEP + rb'Users' + _SEP +
                        rb'|(?:[A-Za-z](?::|%3A|\$|%24)|\\\\+[A-Za-z0-9][A-Za-z0-9._-]{0,62}|(?<![:/])//[A-Za-z0-9][A-Za-z0-9._-]{0,62}|(?:%5C){2}[A-Za-z0-9][A-Za-z0-9._-]{0,62})' + _SEP + rb'Users' + _SEP + rb')'
                        # A name may start with or contain non-ASCII letters (UTF-8 bytes): C:\\Users\\<accented or CJK name>.
                        rb'([A-Za-z0-9\x80-\xff][A-Za-z0-9._\x80-\xff-]{0,63})(?![A-Za-z0-9._-])', re.I)
@@ -297,6 +300,26 @@ def utf16_codec(head):
     return None
 
 
+# BOM-less UTF-16 runs anywhere in a file (text appended by PowerShell 5 to a UTF-8 log, or text whose
+# start defeats utf16_codec): ASCII/Latin-1 code units, long enough to hold a home path.
+WIDE_RUN = {'utf-16-le': re.compile(rb'(?:[\t\n\r\x20-\x7e\xa0-\xff]\x00){8,}'),
+            'utf-16-be': re.compile(rb'(?:\x00[\t\n\r\x20-\x7e\xa0-\xff]){8,}')}
+# Bytes per file searched for such runs; whole-file decoding (BOM or detected UTF-16) has no cap.
+WIDE_SCAN_LIMIT = 256 * 1024 * 1024
+
+
+def wide_runs(window):
+    """UTF-8 text of the BOM-less UTF-16 runs in window, one view per byte order (empty if none)."""
+    views = []
+    if b'\0' not in window:
+        return views
+    for codec, pattern in WIDE_RUN.items():
+        runs = [match.group(0).decode(codec, 'replace') for match in pattern.finditer(window)]
+        if runs:
+            views.append('\n'.join(runs).encode('utf-8'))
+    return views
+
+
 def is_notice(relative):
     parts = PurePosixPath(relative.replace('\\', '/')).parts
     return bool(NOTICE_NAME.search(parts[-1])) or any(part.lower() in THIRD_PARTY_DIRS for part in parts[:-1])
@@ -356,7 +379,9 @@ class Scanner:
                 key_buffer += block
             window = tail + block
             # Every read block has an even size until the last, so UTF-16 code units stay aligned.
-            views = (window,) if not wide else (window, window[:len(window) & ~1].decode(wide, 'replace').encode('utf-8'))
+            views = [window] if not wide else [window, window[:len(window) & ~1].decode(wide, 'replace').encode('utf-8')]
+            if not wide and self.pii != 'off' and position - len(block) < WIDE_SCAN_LIMIT:
+                views += wide_runs(window)
             for view in (views if self.pii != 'off' else ()):
                 for match in HOME_PATH.finditer(view):
                     if URL_BEFORE.search(view, max(0, match.start() - 256), match.start()):

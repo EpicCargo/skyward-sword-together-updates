@@ -5,6 +5,7 @@ Requires LLVM-MinGW and matching SDL3/FFmpeg/shaderc public C headers on the Lin
 build machine. Builds the runtime only; first-run setup builds the player's DLL.
 """
 import argparse
+import calendar
 import hashlib
 import json
 import os
@@ -63,10 +64,12 @@ def prepare(toolchain):
 
 
 def zip_date():
-    """Fixed member time (launcher/publish.py's rule): SOURCE_DATE_EPOCH, else 1980-01-01."""
+    """Fixed member time (launcher/publish.py's rule): SOURCE_DATE_EPOCH clamped to 1980..2107, else 1980-01-01."""
     epoch = os.environ.get("SOURCE_DATE_EPOCH")
     if epoch and epoch.isdigit():
-        return max(time.gmtime(int(epoch))[:6], (1980, 1, 1, 0, 0, 0))
+        # The ZIP DOS date ends at 2107-12-31 23:59:58; later epochs clamp rather than raise.
+        latest = calendar.timegm((2107, 12, 31, 23, 59, 58))
+        return max(time.gmtime(min(int(epoch), latest))[:6], (1980, 1, 1, 0, 0, 0))
     return (1980, 1, 1, 0, 0, 0)
 
 

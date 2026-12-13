@@ -262,6 +262,31 @@ class PersonalInfoTests(Fixture):
                 self.assertBlocked(self.put('pii/report.json', b'"' + text + b'"'), 'quinn')
         self.assertClean(self.put('pii/ok.txt', bs * 2 + b'wsl.localhost' + bs + b'Ubuntu' + bs + b'home' + bs + b'runner'))
 
+    def test_wsl_mounted_windows_home_paths_are_blocked(self):
+        bs, q = b'\\', b'qu' + b'inn'
+        for text in (bs * 2 + b'wsl$' + bs + b'Ubuntu' + bs + b'mnt' + bs + b'c' + bs + b'Users' + bs + q,
+                     bs * 2 + b'wsl.localhost' + bs + b'Ubuntu' + bs + b'mnt' + bs + b'D' + bs + b'Users' + bs + q + bs + b'x',
+                     bs * 4 + b'wsl$' + bs * 2 + b'Ubuntu' + bs * 2 + b'mnt' + bs * 2 + b'c' + bs * 2 + b'Users' + bs * 2 + q,   # JSON
+                     b'//wsl$/Ubuntu/mnt/c/Users/' + q, b'/mnt/c/Users/' + q + b'/x',
+                     b'%5C%5Cwsl%24%5CUbuntu%5Cmnt%5Cc%5CUsers%5C' + q, b'%2Fmnt%2Fc%2FUsers%2F' + q):
+            with self.subTest(text=text):
+                self.assertBlocked(self.put('pii/mnt.json', b'"' + text + b'"'), 'quinn')
+        self.assertClean(self.put('pii/ok.txt', bs * 2 + b'wsl$' + bs + b'Ubuntu' + bs + b'mnt' + bs + b'c' + bs + b'Users' + bs + b'Public'))
+
+    def test_bomless_utf16_home_path_late_in_a_file_is_blocked(self):
+        # PowerShell 5 ">>" appends UTF-16 to an existing UTF-8 log; the head looks like ASCII.
+        late = ('log ' + home('quinn', 'win').decode() + '\\x\r\n')
+        for encoding in ('utf-16-le', 'utf-16-be'):
+            with self.subTest(encoding=encoding):
+                data = b'plain ascii line\r\n' * 2000 + late.encode(encoding)
+                self.assertBlocked(self.put('pii/late-' + encoding + '.log', data), 'quinn')
+                # Leading non-ASCII text defeats the head heuristic.
+                data = ('\u4e2d\u6587 ' * 300 + late).encode(encoding)
+                self.assertBlocked(self.put('pii/cjk-' + encoding + '.txt', data), 'quinn')
+        with mock.patch.object(guard, 'CHUNK', 64):
+            self.assertBlocked(self.put('pii/split16.log', b'x' * 0x5000 + late.encode('utf-16-le')), 'quinn')
+        self.assertClean(self.put('pii/ok-late.log', b'ascii\r\n' * 2000 + ('ok ' + home('runner', 'win').decode()).encode('utf-16-le')))
+
     def test_utf16_text_home_paths_and_addresses_are_blocked(self):
         # Windows PowerShell 5 writes UTF-16 text by default (Out-File, >).
         text = 'log ' + home('quinn', 'win').decode() + '\\x ' + mail('quinn', 'gmail.com').decode() + '\r\n'
