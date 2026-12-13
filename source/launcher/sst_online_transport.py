@@ -49,14 +49,14 @@ ROOM_ERRORS = {
     "host_not_connected": "The host has not finished opening this room. Try again in a moment.",
     "room_full": "This room is full (the host plus 3 guests).",
     "host_already_connected": "This room already has a host. Create a new room.",
-    "host_auth_required": "The room service refused the host credentials. Create a new room.",
+    "host_auth_required": "The room server refused the host credentials. Create a new room.",
     "connect_rate_limited": "Too many room connections from this network. Wait a minute and try again.",
     "create_rate_limited": "Too many rooms were created recently. Wait a minute and try again.",
-    "rooms_disabled": "The online room service is currently disabled.",
-    "room_codes_busy": "The online room service is busy. Try again shortly.",
-    "room_create_failed": "The online room service is busy. Try again shortly.",
-    "relay_unavailable": "The online room service is busy. Try again shortly.",
-    "not_found": "The configured online room service does not host SST rooms. Check the launcher setting.",
+    "rooms_disabled": "The room server is currently disabled.",
+    "room_codes_busy": "The room server is busy. Try again shortly.",
+    "room_create_failed": "The room server is busy. Try again shortly.",
+    "relay_unavailable": "The room server is busy. Try again shortly.",
+    "not_found": "The room server address does not point to an SST room server. Check Room server address under Game folder & settings.",
 }
 _STATUS_ERRORS = {404: "room_not_found", 410: "room_gone", 429: "connect_rate_limited", 503: "relay_unavailable"}
 # Worker close reasons for an established room (worker.mjs revoke/alarm), mapped the same way.
@@ -65,8 +65,8 @@ _STATUS_ERRORS = {404: "room_not_found", 410: "room_gone", 429: "connect_rate_li
 # channel closes carry no reason and fall back to their code (CLOSE_CODES).
 _RELAY_BUSY = "The room relay could not keep up and closed this connection. Rejoin the room; if it repeats, " \
               "check your internet connection."
-_ROOM_FAILED = "The room service hit an internal problem and closed the room. Ask the host to create a new room."
-_ROOM_PROTOCOL = "The room service rejected this launcher's data. Update SST, then rejoin the room."
+_ROOM_FAILED = "The room server hit an internal problem and closed the room. Ask the host to create a new room."
+_ROOM_PROTOCOL = "The room server rejected this launcher's data. Update SST, then rejoin the room."
 CLOSE_REASONS = {
     "Room expired": "The room expired (rooms last 6 hours). Ask the host to create a new room.",
     "Host disconnected": "The host left the room. Ask the host to create a new room.",
@@ -78,12 +78,12 @@ CLOSE_REASONS = {
                          "Rejoin the room; if it repeats, the host should check their internet connection.",
     "Guest backpressure": "Your connection fell too far behind the host, so the room dropped you. "
                           "Check your internet connection and rejoin.",
-    "Rate limit": "This connection sent data faster than the room service allows. Rejoin the room.",
+    "Rate limit": "This connection sent data faster than the room server allows. Rejoin the room.",
     "Channel limit reached": "This room has had too many joins. Ask the host to create a new room.",
     "Host state lost": _ROOM_FAILED,
     "Host setup failed": _ROOM_FAILED,
     "Connection state lost": _ROOM_FAILED,
-    "Connection setup failed": "The room service could not finish connecting you. Rejoin the room.",
+    "Connection setup failed": "The room server could not finish connecting you. Rejoin the room.",
     "Peer transport error": "The room connection failed. Check your internet connection and rejoin.",
     "Invalid credit acknowledgement": _ROOM_PROTOCOL,
     "Binary transport required": _ROOM_PROTOCOL,
@@ -97,16 +97,16 @@ CLOSE_REASONS = {
 # The same reasons on the host's own relay socket. It only closes with a reason when the room is
 # gone (revoked, expired, or the host socket itself refused), so every text sends the host to a
 # new room; a reason listed above and not here gets _HOST_ROOM_FAILED.
-_HOST_ROOM_FAILED = "The room service hit an internal problem and closed the room. Create a new room."
-_HOST_ROOM_PROTOCOL = "The room service rejected this launcher's data and closed the room. Update SST, then create a new room."
+_HOST_ROOM_FAILED = "The room server hit an internal problem and closed the room. Create a new room."
+_HOST_ROOM_PROTOCOL = "The room server rejected this launcher's data and closed the room. Update SST, then create a new room."
 HOST_CLOSE_REASONS = {
     "Room expired": "The room expired (rooms last 6 hours). Create a new room.",
-    "Host disconnected": "Your connection to the room service dropped, so the room closed. Create a new room.",
+    "Host disconnected": "Your connection to the room server dropped, so the room closed. Create a new room.",
     "Room closed": "This room was closed. Create a new room.",
     "Room replaced": "This room was replaced by a newer one. Create a new room if your friends cannot join.",
     "Host backpressure": "Your connection could not keep up with the room, so the room closed. "
                          "Check your internet connection, then create a new room.",
-    "Rate limit": "Your game sent data faster than the room service allows, so the room closed. Create a new room.",
+    "Rate limit": "Your game sent data faster than the room server allows, so the room closed. Create a new room.",
     "Channel limit reached": "This room has had too many joins. Create a new room.",
     "Peer transport error": "The room connection failed, so the room closed. Check your internet connection, "
                             "then create a new room.",
@@ -286,7 +286,7 @@ def create_room(relay_url, ca=None, timeout=10):
         if not isinstance(result, dict):
             raise ValueError()
         if result.get("version") != 1:
-            raise TransportError("The online room service uses a different room version. Update SST to play online.",
+            raise TransportError("The room server uses a different room version. Update SST to play online.",
                                  reason="version_mismatch")
         _code(result.get("code"))
         if not isinstance(result.get("host_token"), str) or not _TOKEN.fullmatch(result["host_token"]):

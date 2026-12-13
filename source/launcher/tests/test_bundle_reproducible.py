@@ -156,15 +156,19 @@ class BundleDryRun(unittest.TestCase):
             self.assertIn(phrase, expected)
 
     def test_runtime_readme_states_only_the_current_protocol(self):
-        # README-SST.txt (docs/windows-package-readme.txt) keeps old revision notes, but every
-        # present-tense protocol claim must match the source, as docs/playing.md requires the same build.
+        # README-SST.txt (docs/windows-package-readme.txt) must state only the source's protocol,
+        # with no old per-revision notes, as docs/playing.md requires the same build.
         protocol = publish.source_protocol(SOURCE)
         with zipfile.ZipFile(self.outputs[0] / 'SST-runtime-linux-x86_64-dry-1.zip') as z:
             text = z.read('README-SST.txt').decode('utf-8')
         self.assertIn('protocol%d' % protocol, text.split('\n', 1)[0])
         self.assertIn('Everyone must use protocol%d.' % protocol, text)
-        for claim in re.findall(r'(?:Wire protocol is|must use protocol) ?(\d+)', text):
+        for claim in re.findall(r'(?i)protocol ?(\d+)', text):
             self.assertEqual(int(claim), protocol)
+        # Players use the launcher; the standalone flow is only an advanced section.
+        self.assertIn('Update & Play', text)
+        self.assertIn('"The game folder"', text)
+        self.assertLess(len(text.splitlines()), 80)
 
     def test_markdown_text_conversion(self):
         text = build_bundle.markdown_text('# T\n\nSee [x](#a), [hosting.md](hosting.md) and [the guide](hosting.md).\n'

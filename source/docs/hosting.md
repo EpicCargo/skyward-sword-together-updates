@@ -167,7 +167,7 @@ A room ends when the host leaves or 6 hours after it was created; then the host 
 Joined codes appear under **Recent sessions** with their age for one-click **Join again**; the
 launcher keeps only the code and join time in its own settings (`launcher-config.json`).
 
-**Join & Play** checks the code with the room service before the game starts, so a bad code
+**Join & Play** checks the code with the room server before the game starts, so a bad code
 never launches the game:
 
 | Launcher message | Meaning and fix |
@@ -178,7 +178,7 @@ never launches the game:
 | `The host has not finished opening this room...` | The host's launcher is still connecting. Try again in a moment. |
 | `Too many room connections from this network...` | The service's rate limit. Wait a minute. |
 | `The host left the room...` / `The room expired (rooms last 6 hours)...` | Shown after joining when the room ends. Create a new room. The host's own launcher words each room closure for the host and always ends with creating a new room. |
-| `The online room service uses a different room version...` | Update SST through the launcher. |
+| `The room server uses a different room version...` | Update SST through the launcher. |
 | `The SST room server could not be reached...` / `The SST room server refused...` | No internet, or a firewall, proxy or antivirus web filter blocks it (a refused room code can also be full, closed or expired). Nothing was started. Fix the connection and click the button again, or play by address (**Connect by address**). |
 
 ## Optional standalone relay
