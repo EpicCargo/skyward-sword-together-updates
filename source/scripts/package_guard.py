@@ -310,10 +310,17 @@ WIDE_RUN = {'utf-16-le': re.compile(rb'(?:[\t\n\r\x20-\x7e\xa0-\xff]\x00){8,}' +
 WIDE_SCAN_LIMIT = 256 * 1024 * 1024
 
 
-def wide_runs(window):
+# Every HOME_PATH form contains "home" or "Users" and every address an "@": windows without
+# one of them in UTF-16 (either byte order) skip the run search, which keeps binaries cheap
+# ("@" only counts where emails are checked: first-party text).
+WIDE_HINT = re.compile(rb's\x00e\x00r\x00s|o\x00m\x00e', re.I)
+WIDE_HINT_EMAIL = re.compile(rb's\x00e\x00r\x00s|o\x00m\x00e|@\x00|\x00@', re.I)
+
+
+def wide_runs(window, emails=False):
     """UTF-8 text of the BOM-less UTF-16 runs in window, one view per byte order (empty if none)."""
     views = []
-    if b'\0' not in window:
+    if not (WIDE_HINT_EMAIL if emails else WIDE_HINT).search(window):
         return views
     for codec, pattern in WIDE_RUN.items():
         runs = [match.group(0).decode(codec, 'replace') for match in pattern.finditer(window)]
@@ -383,7 +390,7 @@ class Scanner:
             # Every read block has an even size until the last, so UTF-16 code units stay aligned.
             views = [window] if not wide else [window, window[:len(window) & ~1].decode(wide, 'replace').encode('utf-8')]
             if not wide and self.pii != 'off' and position - len(block) < WIDE_SCAN_LIMIT:
-                views += wide_runs(window)
+                views += wide_runs(window, check_email)
             for view in (views if self.pii != 'off' else ()):
                 for match in HOME_PATH.finditer(view):
                     if URL_BEFORE.search(view, max(0, match.start() - 256), match.start()):
