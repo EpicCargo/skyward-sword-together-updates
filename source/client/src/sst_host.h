@@ -32,15 +32,18 @@ typedef struct {
 // A player being removed is no longer listed. Returns the count copied (0 when not hosting).
 size_t sst_host_players(SstHostPlayer *out, size_t max);
 // Sends ERROR "Removed by the host" (": reason" appended when given) and closes the connection.
-// The player (its session, or the same non-empty name + team, since a manual Join picks a new
-// session) is refused with the same text for SST_HOST_KICK_HOLD_MS, including a client that missed
-// the ERROR (full send queue). The hold then lapses: Remove is not a ban. False when the ID is not
-// a listed player, hosting is stopped or too many removals are pending.
+// The player (its session, or a session new to the host under the same name + team, since a manual
+// Join picks a new session) is refused with the same text for SST_HOST_KICK_HOLD_MS, including a
+// client that missed the ERROR (full send queue). A session the host already knows as another
+// player is never refused for sharing the name (unnamed clients all join as "Player"). The hold
+// then lapses: Remove is not a ban. False when the ID is not a listed player, hosting is stopped
+// or too many removals are pending.
 #define SST_HOST_KICK_HOLD_MS 180000
 bool sst_host_kick(uint16_t id, const char *reason);
 // Locked: new players get ERROR "Session locked by the host" (final). Players joined when the
-// lock was set may still reconnect (a dropped link, the host's own client, a manual Join again:
-// matched by session or name + team), except removed ones.
+// lock was set may still reconnect (a dropped link, the host's own client: matched by session),
+// except removed ones. A manual Join again (a new session) is matched by name + team and admitted
+// in place of an admitted player who is not connected (or silent for 8 s), each one once.
 void sst_host_lock(bool locked);
 bool sst_host_locked(void);
 

@@ -29,8 +29,10 @@ Disconnecting the host ends the session. Guests can reconnect while the host is 
 **Host controls.** While hosting, the Multiplayer tab lists the players. **Remove** disconnects a
 player, stops their automatic reconnect and refuses them (same name and team) for 3 minutes; they
 see `Removed by the host`. **Lock session to new players** refuses newcomers with `Session locked by
-the host`; players already in the session can still reconnect or join again. The standalone relay
-has no host controls.
+the host`; players already in the session can still reconnect or join again. Players who share a
+name (everyone without one is `Player`) stay separate: removing one does not refuse the others,
+and under lock a newcomer cannot enter under the name of a player who is connected. The standalone
+relay has no host controls.
 
 ## First internet session checklist
 

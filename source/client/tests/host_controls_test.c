@@ -207,11 +207,56 @@ static void controls_survive_a_manual_rejoin(void) {
     sst_host_stop();
 }
 
+// Every client without a name joins as "Player", so name + team alone is not one player. A host
+// control aimed at one of them must leave the others (the host's own game included) alone.
+static bool answer(uint16_t port, const char *name, uint8_t session, char *text, size_t cap) {
+    RawPeer p; uint8_t body[128] = {0}; size_t n = 0;
+    bool ok = raw_connect(&p, port) && raw_hello(&p, SST_PROTO, name, "room", "", session);
+    int type = ok ? raw_read(&p, body, sizeof body, &n, 2000) : 0;
+    if (type == T_ERROR && n >= 1 && body[0] + 1u == n) snprintf(text, cap, "%.*s", body[0], (const char *)body + 1);
+    else snprintf(text, cap, "%s", type == T_WELCOME ? "welcome" : "?");
+    raw_close(&p);
+    return ok;
+}
+static void same_name_players_stay_distinct(void) {
+    char why[160], text[160] = "";
+    CHECK(sst_host_start(0, "room", why, sizeof why));
+    uint16_t port = sst_host_port();
+    RawPeer a, b, c;
+    uint16_t ida = join(&a, port, "Player", 1), idb = join(&b, port, "Player", 2), idc = join(&c, port, "Player", 3);
+    CHECK(ida && idb && idc);
+    SstHostPlayer r[8];
+    CHECK(WAIT_UNTIL(roster(r) == 3, 2000));
+    // Locked: a new player is not admitted for sharing the default name of players who are here.
+    sst_host_lock(true);
+    sleep_ms(300);
+    CHECK(answer(port, "Player", 0x33, text, sizeof text) && !strcmp(text, "Session locked by the host"));
+    // Removing one "Player" keeps the others admitted and does not refuse them: a dropped link
+    // reconnects under its own session, during the lock and during the removal hold.
+    CHECK(sst_host_kick(idb, NULL));
+    CHECK(sees_leave(&a, idb));
+    raw_close(&b);
+    raw_close(&a);
+    RawPeer a2; CHECK(join(&a2, port, "Player", 1) == ida);
+    CHECK(pong(&c));
+    // The removed one stays out: its old session, and a fresh one under the same name.
+    CHECK(answer(port, "Player", 2, text, sizeof text) && !strcmp(text, "Removed by the host"));
+    CHECK(answer(port, "Player", 0x44, text, sizeof text) && !strcmp(text, "Removed by the host"));
+    // Unlocked, a session the host already knows as someone else is still not the removed player.
+    sst_host_lock(false);
+    sleep_ms(300);
+    raw_close(&c);
+    RawPeer c2; CHECK(join(&c2, port, "Player", 3) == idc);
+    raw_close(&a2); raw_close(&c2);
+    sst_host_stop();
+}
+
 int main(void) {
     setvbuf(stderr, NULL, _IONBF, 0);
     setenv("SST_HOST_BIND", "127.0.0.1", 1);
     RUN(kick_is_final_and_spares_others);
     RUN(lock_refuses_new_joins_and_unlock_admits);
     RUN(controls_survive_a_manual_rejoin);
+    RUN(same_name_players_stay_distinct);
     TEST_EXIT();
 }
