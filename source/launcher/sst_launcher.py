@@ -6,7 +6,7 @@ import socket, ssl, stat, subprocess, sys, tempfile, threading, time, urllib.err
 from pathlib import Path, PurePosixPath
 
 APP_ID = 'skyward-sword-together'
-LAUNCHER_VERSION = 10
+LAUNCHER_VERSION = 11
 MAX_JSON = 8 * 1024 * 1024
 MAX_ARCHIVE = 512 * 1024 * 1024
 MAX_EXPANDED = 3 * 1024 * 1024 * 1024

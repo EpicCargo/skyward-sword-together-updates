@@ -66,5 +66,30 @@
       "udp-blocked": "pass",
       "carry_warp": "incomplete: the harness memory guard stopped the run (Windows free 3056 MiB < 3072 MiB reserve) while local builds were running; items 7-10 not run"
     }
+  },
+  "build_3b62c2d": {
+    "build": "3b62c2d (CI windows-runtime), ARTIFACT-SHA256 verified",
+    "date": "2026-12-13",
+    "runs": [
+      "20261213 first run (items 1-5)",
+      "20261213T163518 (items 6-15)"
+    ],
+    "results": {
+      "notices": "pass",
+      "carry": "pass",
+      "death_carry": "pass",
+      "memory-ab": "pass",
+      "udp-blocked": "pass",
+      "carry_warp": "pass",
+      "story_skykeep": "pass",
+      "story_transport": "pass",
+      "story_local_never": "pass",
+      "story_gate_22": "pass",
+      "save_bind": "pass (first live run: guest save identified and bound)",
+      "quest_hold": "pass (first live run: 476 held until 477)",
+      "teleport_refusal": "pass (first live run: refused while carrying)",
+      "story_trial": "research finding (Gate of Time candidates; analysis in docs/world-sync.md)",
+      "event_trace": "research finding ([sst-event] rows captured)"
+    }
   }
 }
