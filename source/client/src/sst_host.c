@@ -448,17 +448,17 @@ static bool session_known(const Host *h, const Peer *self, const uint8_t *sessio
         if (h->history[i].id && !memcmp(h->history[i].session, session, 16)) return true;
     return false;
 }
-// The player of this session is connected and was heard from lately (clients ping every 5 s), so
-// a new session under the same name is somebody else, not that player joining again.
-#define PLAYER_LIVE_MS 8000
-static bool session_live(const Host *h, const Peer *self, const uint8_t *session, uint64_t now) {
+// The connected player of this session, if any (not the joining socket itself).
+static Peer *session_peer(Host *h, const Peer *self, const uint8_t *session) {
     for (int i = 0; i < CONNECTIONS; i++) {
-        const Peer *o = &h->peer[i];
-        if (o != self && o->id && o->fd != SST_INVALID_SOCKET && !o->closing && !memcmp(o->session, session, 16) &&
-            now - o->last_rx < PLAYER_LIVE_MS) return true;
+        Peer *o = &h->peer[i];
+        if (o != self && o->id && o->fd != SST_INVALID_SOCKET && !o->closing && !memcmp(o->session, session, 16)) return o;
     }
-    return false;
+    return NULL;
 }
+// When that player was last heard from (TCP, or a UDP pose or probe). Within SST_HOST_REJOIN_SILENT_MS
+// a new session under the same name is somebody else, not that player joining over a dead link.
+static uint64_t peer_heard(const Peer *o) { return o->udp_at > o->last_rx ? o->udp_at : o->last_rx; }
 static void hello(Host *h, Peer *p, const uint8_t *b, size_t n) {
     char room[SST_STR];
     size_t off = 2;
@@ -492,23 +492,33 @@ static void hello(Host *h, Peer *p, const uint8_t *b, size_t n) {
             return;
         }
     Player *takes = NULL; // admitted entry this new session replaces, once the join is accepted
+    Peer *replaced = NULL; // that entry's silent connection, closed once the join is accepted
     if (h->locked) {
         bool admitted = false;
         for (unsigned i = 0; i < h->admitted_n && !admitted; i++) admitted = !memcmp(h->admitted[i].session, b + off, 16);
         // A manual Join again: a new session takes the place of an admitted player of its name who
         // is not here (each admitted player once), and the entry follows the new session.
-        for (unsigned i = 0; fresh && i < h->admitted_n && !admitted; i++)
-            if (same_name(&h->admitted[i], p->name, p->team) && !session_live(h, p, h->admitted[i].session, now)) {
-                takes = &h->admitted[i];
-                admitted = true;
-            }
+        // First an entry whose player is not connected; else one whose connection is still open but
+        // silent (a link that died without a close, the usual reason to press Join again), the
+        // longest silent. Names are shared (unnamed clients are all "Player"), so a quiet connected
+        // one is the last resort. Its connection is closed and its ID goes to the new session only
+        // once the join is accepted (below).
+        unsigned pick = h->admitted_n; uint64_t heard = UINT64_MAX;
+        for (unsigned i = 0; fresh && !admitted && i < h->admitted_n; i++) {
+            if (!same_name(&h->admitted[i], p->name, p->team)) continue;
+            Peer *o = session_peer(h, p, h->admitted[i].session);
+            if (!o) { pick = i; replaced = NULL; break; }
+            uint64_t at = peer_heard(o);
+            if (at <= now && now - at >= SST_HOST_REJOIN_SILENT_MS && at < heard) { pick = i; replaced = o; heard = at; }
+        }
+        if (pick < h->admitted_n) { takes = &h->admitted[pick]; admitted = true; }
         if (!admitted) { fail(p, SST_HOST_LOCKED_TEXT); return; }
     }
     memcpy(p->session, b + off, 16);
     int count = 0;
     for (int i = 0; i < CONNECTIONS; i++) {
         Peer *o = &h->peer[i];
-        if (o == p || o->fd == SST_INVALID_SOCKET || !o->id)
+        if (o == p || o == replaced || o->fd == SST_INVALID_SOCKET || !o->id)
             continue;
         if (!memcmp(o->session, p->session, 16)) {
             p->id = o->id;
@@ -529,6 +539,14 @@ static void hello(Host *h, Peer *p, const uint8_t *b, size_t n) {
     // Only an accepted join moves the entry: a refused one (team, session full) leaves the admitted
     // player's own session able to reconnect.
     if (takes) memcpy(takes->session, p->session, 16);
+    if (replaced) {
+        sst_debug_log(SST_DBG_HOST, "player %u rejoined over a silent link", replaced->id);
+        for (int k = 0; k < HISTORY; k++)
+            if (h->history[k].id == replaced->id) memcpy(h->history[k].session, p->session, 16);
+        p->id = replaced->id;
+        replaced->id = 0;
+        drop(h, replaced);
+    }
     if (!p->id)
         for (int i = 0; i < HISTORY; i++)
             if (h->history[i].id && !memcmp(h->history[i].session, p->session, 16)) {

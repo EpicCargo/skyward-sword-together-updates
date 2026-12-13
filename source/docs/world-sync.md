@@ -282,7 +282,11 @@ teammates on the uncollected state, and a late joiner never gets the flag withou
 A receiver with the hold keeps a flag from a sender without it pending, not lost. It does not
 hold scene flags, so the pickup itself may still be gone for teammates. A room that already
 cached the flag still delivers it to clients without the hold. Start-up logs
-`SST_QUEST_HOLD=...: N quest-item flags held`.
+`SST_QUEST_HOLD=...: N quest-item flags held`. A held flag can wait forever if completion never
+comes, so it is surfaced (engine 0123): while one waits (set here, or received, with no completion
+flag), the Multiplayer tab's world line ends `| N quest item(s) held until completion`, the log has
+`[sst-world] SST_QUEST_HOLD: story flag 476 held until completion flag 477` once per wait, and
+`sst-netdiag.log` records `quest hold: story 476 waits for completion flag 477` (IDs only).
 
 Only `476` is recommended for a trial: it is a side quest, and without the cage a teammate is no
 worse off than today. `324` and `677` are main-quest gates (661 and 677 are path gates) and the

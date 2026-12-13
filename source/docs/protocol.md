@@ -446,7 +446,9 @@ with two clients on one PC (2026-12-09).
   picks a new one) is matched by name + team instead. A session known as another player is never
   matched by name: unnamed clients all join as `Player`. A removed player is refused for 3 minutes;
   under lock, players joined when the lock was set may reconnect, and a new session may take the
-  place of an admitted player of its name who is not connected (or silent for 8 s). The relay and
+  place of an admitted player of its name who is not connected, or whose connection has sent
+  nothing (TCP or UDP) for 2 s: that connection is closed and the new session keeps its player id.
+  A connection heard from within 2 s is not replaced, and the newcomer is refused. The relay and
   room bridge have no host controls.
 - A reconnect with the same `session` replaces the old connection and keeps the player id.
 - `Session full (4 players)` is transient: a restarted game can arrive before the host reaps its

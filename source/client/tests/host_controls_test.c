@@ -230,6 +230,7 @@ static void same_name_players_stay_distinct(void) {
     // Locked: a new player is not admitted for sharing the default name of players who are here.
     sst_host_lock(true);
     sleep_ms(300);
+    CHECK(pong(&a) && pong(&b) && pong(&c)); // all three active: none is a silent link to replace
     CHECK(answer(port, "Player", 0x33, text, sizeof text) && !strcmp(text, "Session locked by the host"));
     // Removing one "Player" keeps the others admitted and does not refuse them: a dropped link
     // reconnects under its own session, during the lock and during the removal hold.
@@ -251,8 +252,8 @@ static void same_name_players_stay_distinct(void) {
     sst_host_stop();
 }
 
-// A join the host refuses after the lock check (session full) must not take an admitted player's
-// place: that player's own session still reconnects.
+// A join the host refuses after the lock check must not take an admitted player's place or close
+// a connection: that player's own session still reconnects.
 static void refused_join_leaves_admitted_players_alone(void) {
     char why[160], text[160] = "";
     CHECK(sst_host_start(0, "room", why, sizeof why));
@@ -264,11 +265,89 @@ static void refused_join_leaves_admitted_players_alone(void) {
     SstHostPlayer r[8];
     CHECK(WAIT_UNTIL(roster(r) == 4, 2000));
     sst_host_lock(true);
-    sleep_ms(8300); // every admitted player silent past the 8 s "not here" limit, sockets still open
-    CHECK(answer(port, "Player", 0x55, text, sizeof text) && !strcmp(text, "Session full (4 players)"));
+    sleep_ms(300);
+    // Every admitted "Player" was heard from just now: none is a silent link to replace.
+    CHECK(pong(&a) && pong(&b) && pong(&c) && pong(&d));
+    CHECK(answer(port, "Player", 0x55, text, sizeof text) && !strcmp(text, "Session locked by the host"));
+    CHECK(pong(&a) && pong(&b) && pong(&c) && pong(&d));
     raw_close(&a);
     RawPeer a2; CHECK(join(&a2, port, "Player", 1) == ida);
     raw_close(&a2); raw_close(&b); raw_close(&c); raw_close(&d);
+    sst_host_stop();
+}
+
+// The host closed this socket (EOF after any frames still queued).
+static bool sees_close(RawPeer *p) {
+    uint8_t body[256]; size_t n;
+    uint64_t end = sst_now_ms() + 3000;
+    while (sst_now_ms() < end) {
+        if (raw_read(p, body, sizeof body, &n, (int)(end - sst_now_ms())) >= 0) continue;
+        SstPoll pf = {p->fd, POLLIN, 0}; char c;
+        return sst_socket_poll(&pf, 1, 0) > 0 && recv(p->fd, &c, 1, 0) == 0;
+    }
+    return false;
+}
+// Locked: an admitted player whose link died silently presses Join again (a fresh session) before
+// the host notices. Its old connection has said nothing for over SST_HOST_REJOIN_SILENT_MS, so the
+// new session replaces it (same ID, a full session is no obstacle); one heard from lately is not
+// replaced by a same-named newcomer.
+static void locked_rejoin_replaces_a_silent_link(void) {
+    char why[160], text[160] = "";
+    CHECK(sst_host_start(0, "room", why, sizeof why));
+    uint16_t port = sst_host_port();
+    RawPeer a, b, c, d;
+    uint16_t ida = join(&a, port, "alpha", 1), idb = join(&b, port, "bravo", 2);
+    uint16_t idc = join(&c, port, "charlie", 3), idd = join(&d, port, "delta", 4);
+    CHECK(ida && idb && idc && idd);
+    SstHostPlayer r[8]; size_t n;
+    CHECK(WAIT_UNTIL(roster(r) == 4, 2000));
+    sst_host_lock(true);
+    sleep_ms(300);
+    // Heard from just now: a same-named newcomer is somebody else.
+    CHECK(pong(&a));
+    CHECK(answer(port, "alpha", 0x11, text, sizeof text) && !strcmp(text, "Session locked by the host"));
+    CHECK(pong(&a));
+    // Silent past the limit (the link died without a FIN): Join again takes its place.
+    sleep_ms(SST_HOST_REJOIN_SILENT_MS + 300);
+    CHECK(pong(&b) && pong(&c) && pong(&d));
+    RawPeer a2; CHECK(join(&a2, port, "alpha", 0x12) == ida);
+    CHECK(sees_close(&a));
+    raw_close(&a);
+    CHECK(pong(&a2) && pong(&b));
+    CHECK(WAIT_UNTIL((n = roster(r)) == 4 && listed(r, n, ida), 2000));
+    // The admitted entry followed the new session: it rejoins under it, and a same-named
+    // newcomer cannot take over the new, active link.
+    RawPeer a3; CHECK(join(&a3, port, "alpha", 0x12) == ida);
+    CHECK(sees_close(&a2));
+    raw_close(&a2);
+    CHECK(pong(&a3));
+    CHECK(answer(port, "alpha", 0x13, text, sizeof text) && !strcmp(text, "Session locked by the host"));
+    // An admitted player who is silent but has another name is never replaced by someone else.
+    sleep_ms(SST_HOST_REJOIN_SILENT_MS + 300);
+    CHECK(answer(port, "echo", 0x14, text, sizeof text) && !strcmp(text, "Session locked by the host"));
+    CHECK(pong(&a3) && pong(&b) && pong(&c) && pong(&d));
+    raw_close(&a3); raw_close(&b); raw_close(&c); raw_close(&d);
+    sst_host_stop();
+
+    // Same names: Join again takes the entry of the "Player" who is gone, not a quiet one who is
+    // still connected (an idle client is often quiet for 2 s).
+    CHECK(sst_host_start(0, "room", why, sizeof why));
+    port = sst_host_port();
+    RawPeer p1, p2, p3;
+    uint16_t id1 = join(&p1, port, "Player", 1), id2 = join(&p2, port, "Player", 2), id3 = join(&p3, port, "Player", 3);
+    CHECK(id1 && id2 && id3);
+    CHECK(WAIT_UNTIL(roster(r) == 3, 2000));
+    sst_host_lock(true);
+    sleep_ms(300);
+    raw_close(&p3);
+    CHECK(sees_leave(&p2, id3));
+    sleep_ms(SST_HOST_REJOIN_SILENT_MS + 300);
+    CHECK(pong(&p2)); // p1 stays quiet past the limit
+    RawPeer p4; uint16_t id4 = join(&p4, port, "Player", 0x55);
+    CHECK(id4 && id4 != id1 && id4 != id2);
+    CHECK(pong(&p1) && pong(&p2) && pong(&p4));
+    CHECK(WAIT_UNTIL((n = roster(r)) == 3 && listed(r, n, id1) && listed(r, n, id2), 2000));
+    raw_close(&p1); raw_close(&p2); raw_close(&p4);
     sst_host_stop();
 }
 
@@ -280,5 +359,6 @@ int main(void) {
     RUN(controls_survive_a_manual_rejoin);
     RUN(same_name_players_stay_distinct);
     RUN(refused_join_leaves_admitted_players_alone);
+    RUN(locked_rejoin_replaces_a_silent_link);
     TEST_EXIT();
 }

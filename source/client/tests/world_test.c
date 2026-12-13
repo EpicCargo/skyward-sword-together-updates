@@ -463,6 +463,30 @@ int main(void) {
         // Either windmill completion flag releases the propeller.
         assert(sst_world_quest_hold("324") == 1 && sst_world_quest_release(324, 0) == 325 && sst_world_quest_release(324, 1) == 661);
     }
+    {   // A held flag whose completion never comes is surfaced: counted in the world status line
+        // (Multiplayer tab) and logged once when it starts waiting, not once per bridge pass.
+        char line[320], plain[320];
+        sst_world_reset(); sst_world_status(plain, sizeof plain, NULL);
+        assert(sst_world_quest_hold(NULL) == 0 && !sst_world_quest_held(476, true) && !sst_world_quest_held_count());
+        assert(sst_world_quest_hold("476,324") == 2);
+        assert(!sst_world_quest_held(677, true) && !sst_world_quest_held_count()); // not enabled
+        assert(!sst_world_quest_held(477, true) && !sst_world_quest_held(0, true) && !sst_world_quest_held(5000, true));
+        assert(!sst_world_quest_held(476, false) && !sst_world_quest_held_count()); // not set yet
+        assert(sst_world_quest_held(476, true) && sst_world_quest_held_count() == 1); // the log edge
+        for (int pass = 0; pass < 100; pass++) assert(!sst_world_quest_held(476, true));
+        sst_world_status(line, sizeof line, NULL);
+        assert(strstr(line, plain) == line && strstr(line, "1 quest item held until completion"));
+        assert(sst_world_quest_held(324, true) && sst_world_quest_held_count() == 2);
+        sst_world_status(line, sizeof line, NULL); assert(strstr(line, "2 quest items held until completion"));
+        assert(!sst_world_quest_held(324, false) && sst_world_quest_held_count() == 1); // released
+        assert(sst_world_quest_held(324, true)); // held again: a new wait, logged again
+        assert(sst_world_quest_hold("476") == 1 && sst_world_quest_held_count() == 1); // 324 no longer held
+        assert(sst_world_quest_hold(NULL) == 0 && !sst_world_quest_held_count());
+        sst_world_status(line, sizeof line, NULL); assert(!strcmp(line, plain)); // off: line unchanged
+        assert(sst_world_quest_hold("476") == 1 && sst_world_quest_held(476, true));
+        sst_world_reset(); assert(!sst_world_quest_held_count()); // a new session re-notes and logs
+        assert(sst_world_quest_held(476, true) && !sst_world_quest_held(476, false) && !sst_world_quest_held_count());
+    }
     assert(sst_world_quest_hold(NULL) == 0 && sst_world_quest_hold("") == 0 && !sst_world_quest_release(476, 0));
     assert(!sst_world_flag_allowed(SST_WORLD_ITEM, 180)); // Stone needs its trial receipt
     assert(!sst_world_receive(&w,SST_WORLD_ITEM,180,1));

@@ -27,6 +27,12 @@ unsigned sst_world_quest_hold(const char *list);
 // Completion flag `slot` (0..SST_QUEST_HOLD_DONE-1) that releases held flag `id`; zero when the
 // ID is not held or the slot is empty. Slot 0 is non-zero for every held ID.
 unsigned sst_world_quest_release(unsigned id, unsigned slot);
+// The bridge reports each pass whether held flag `id` is waiting right now (set here, or received,
+// with no completion flag yet). Thread safe. True only when it starts waiting, so the caller logs
+// once per wait (the engine also notes it in sst-netdiag.log, flag IDs only). The count of waiting flags is
+// appended to sst_world_status when non-zero. Cleared by sst_world_reset; sst_world_quest_hold clears rows it no longer holds.
+bool sst_world_quest_held(unsigned id, bool held);
+unsigned sst_world_quest_held_count(void);
 bool sst_world_song(unsigned item);
 bool sst_world_boolean_definition(uint8_t word, uint8_t shift_width, unsigned words);
 bool sst_world_boss_profile(uint16_t profile);

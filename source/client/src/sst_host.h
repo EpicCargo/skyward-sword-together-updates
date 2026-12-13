@@ -43,8 +43,12 @@ bool sst_host_kick(uint16_t id, const char *reason);
 // Locked: new players get ERROR "Session locked by the host" (final). Players joined when the
 // lock was set may still reconnect (a dropped link, the host's own client: matched by session),
 // except removed ones. A manual Join again (a new session) is matched by name + team and admitted
-// in place of an admitted player who is not connected (or silent for 8 s), each one once.
-// A join refused for another reason (session full) takes nobody's place.
+// in place of an admitted player who is not connected, or whose connection has sent nothing for
+// SST_HOST_REJOIN_SILENT_MS (a link that died without a close): that connection is closed and the
+// new one keeps its ID. A connected player heard from more recently is never replaced by a
+// same-named newcomer. Each admitted entry then follows the new session. A join refused for
+// another reason (session full) takes nobody's place and closes nobody.
+#define SST_HOST_REJOIN_SILENT_MS 2000
 void sst_host_lock(bool locked);
 bool sst_host_locked(void);
 

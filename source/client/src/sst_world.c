@@ -38,7 +38,9 @@ static const struct { uint16_t collected, done[SST_QUEST_HOLD_DONE]; } quest_hol
     {677, {187, 0}},   // water basin -> big frog watered
 };
 static uint8_t quest_hold_on; // bit per quest_holds row; zero (off) by default
-unsigned sst_world_quest_hold(const char *list) {
+static uint8_t quest_held;    // bit per quest_holds row waiting for completion now; guarded by mu
+static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+static unsigned quest_hold_parse(const char *list) {
     enum { ROWS = sizeof quest_holds / sizeof *quest_holds };
     uint8_t next = 0; unsigned count = 0;
     quest_hold_on = 0;
@@ -56,11 +58,34 @@ unsigned sst_world_quest_hold(const char *list) {
     quest_hold_on = next;
     return count;
 }
+unsigned sst_world_quest_hold(const char *list) {
+    unsigned count = quest_hold_parse(list);
+    pthread_mutex_lock(&mu); quest_held &= quest_hold_on; pthread_mutex_unlock(&mu); // rows no longer held
+    return count;
+}
 unsigned sst_world_quest_release(unsigned id, unsigned slot) {
     if (slot >= SST_QUEST_HOLD_DONE) return 0;
     for (unsigned row = 0; row < sizeof quest_holds / sizeof *quest_holds; row++)
         if (quest_holds[row].collected == id) return quest_hold_on & (1u << row) ? quest_holds[row].done[slot] : 0;
     return 0;
+}
+bool sst_world_quest_held(unsigned id, bool held) {
+    unsigned row = 0;
+    while (row < sizeof quest_holds / sizeof *quest_holds && quest_holds[row].collected != id) row++;
+    if (row == sizeof quest_holds / sizeof *quest_holds || !(quest_hold_on & (1u << row))) return false;
+    uint8_t bit = (uint8_t)(1u << row);
+    pthread_mutex_lock(&mu);
+    bool was = quest_held & bit;
+    quest_held = held ? quest_held | bit : quest_held & (uint8_t)~bit;
+    pthread_mutex_unlock(&mu);
+    return held && !was;
+}
+unsigned sst_world_quest_held_count(void) {
+    pthread_mutex_lock(&mu);
+    unsigned n = 0;
+    for (uint8_t bits = quest_held & quest_hold_on; bits; bits &= (uint8_t)(bits - 1)) n++;
+    pthread_mutex_unlock(&mu);
+    return n;
 }
 bool sst_world_apply_held(unsigned k, bool normal_inventory) {
     return k == SST_WORLD_STORY && !normal_inventory;
@@ -476,7 +501,6 @@ bool sst_enemy_inbox_flush(SstEnemyInbox *q, SstHeldEnemyFn apply, void *user) {
     bool overflow = q->overflow; q->count = 0; q->overflow = false; return overflow;
 }
 
-static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static bool progress_enabled = true, enemies_enabled = true, boss_active, event_active;
 static SstRecovery request;
 static uint16_t request_peer;
@@ -514,7 +538,12 @@ void sst_world_status_set(bool boss, unsigned applied, unsigned enemies, const c
 }
 void sst_world_status(char *out, size_t cap, bool *boss) {
     pthread_mutex_lock(&mu);
-    snprintf(out, cap, "%s | %u progress changes, %u enemies", message, applied_count, enemy_count);
+    int n = snprintf(out, cap, "%s | %u progress changes, %u enemies", message, applied_count, enemy_count);
+    unsigned held = 0;
+    for (uint8_t bits = quest_held & quest_hold_on; bits; bits &= (uint8_t)(bits - 1)) held++;
+    // A held quest-item flag can wait forever if completion never comes; say so (SST_QUEST_HOLD).
+    if (held && n >= 0 && (size_t)n < cap)
+        snprintf(out + n, cap - (size_t)n, " | %u quest item%s held until completion", held, held == 1 ? "" : "s");
     if (boss) *boss = boss_active;
     pthread_mutex_unlock(&mu);
 }
@@ -525,7 +554,7 @@ uint8_t sst_world_pose_flags(void) {
 }
 void sst_world_reset(void) {
     pthread_mutex_lock(&mu); request = SST_RECOVER_NONE; boss_active = event_active = false;
-    applied_count = enemy_count = 0; save_guard = SST_BIND_OFF;
+    applied_count = enemy_count = 0; save_guard = SST_BIND_OFF; quest_held = 0;
     snprintf(message, sizeof message, "Waiting for gameplay"); pthread_mutex_unlock(&mu);
     sst_world_rewards_set((SstRewardStatus){.pause = SST_REWARDS_OFFLINE});
 }

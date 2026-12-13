@@ -31,7 +31,10 @@ player, stops their automatic reconnect and refuses them (same name and team) fo
 see `Removed by the host`. **Lock session to new players** refuses newcomers with `Session locked by
 the host`; players already in the session can still reconnect or join again. Players who share a
 name (everyone without one is `Player`) stay separate: removing one does not refuse the others,
-and under lock a newcomer cannot enter under the name of a player who is connected. The standalone
+and under lock a newcomer cannot enter under the name of a player who is connected and active. A
+player whose link died silently can press Join again at once: if their old connection has been quiet
+for 2 s it is replaced (same player ID). Limit: a client in a menu or loading screen may only ping
+every 5 s, so in that window a same-named newcomer can also replace it. The standalone
 relay has no host controls.
 
 ## First internet session checklist
