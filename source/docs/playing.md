@@ -35,7 +35,7 @@ must contain exactly these two things side by side:
 Choose that folder itself, not the `exefs` folder and not the folder above it. The launcher does
 not accept an `.nsp` or `.xci` file or an extracted `romfs` folder in its place. SST does not
 provide or download game files: prepare the folder from your own copy of the game as the
-SkyRecomp engine README bundled with the runtime describes ("No game files are included" and the
+SkyRecomp engine README bundled with the runtime describes (it ships no game files; see its
 setup steps; the upstream repository has been offline since 2026-12-10). First setup writes the game code library (`skygame.dll` on
 Windows, `skygame.so` on Linux) into this folder.
 
