@@ -289,18 +289,22 @@ static SstAnimCommand clip_command(SstAnimState *s, SstAnimTrack *a, const SstAn
     float f;
     if (mag <= SST_ANIM_FRAME_SNAP) {
         c.action = SST_ANIM_NUDGE;
-        f = n->frame + err * SST_ANIM_FRAME_PULL; // a fraction of the error: no overshoot
+        float step = err * SST_ANIM_FRAME_PULL; // a fraction of the error: no overshoot
+        if (step > SST_ANIM_FRAME_STEP_MAX) step = SST_ANIM_FRAME_STEP_MAX;
+        if (step < -SST_ANIM_FRAME_STEP_MAX) step = -SST_ANIM_FRAME_STEP_MAX;
+        f = n->frame + step;
         f = looping(t->mode) ? wrap_or_clamp(f, length, t->mode) : f < 0 ? 0 : f > length ? length : f;
     } else {
         c.action = SST_ANIM_SET_FRAME; f = predicted;
     }
-    // Never propose the same frame twice for one owner clip instance (a frozen owner frame would
-    // otherwise be rewritten every tick against a native that keeps playing).
+    // Do not propose the same frame again within SST_ANIM_FRAME_REPEAT_MS for one owner clip instance
+    // (a frozen owner frame would otherwise be rewritten every tick against a native that keeps
+    // playing); after that it may be proposed once more, so a frozen owner still bounds the drift.
     float w = wrap_or_clamp(f, length, t->mode);
-    if (a->has_frame_cmd && fabsf(sst_anim_frame_error(w, a->frame_cmd, length, looping(t->mode))) < SST_ANIM_FRAME_EPSILON) {
+    if (a->has_frame_cmd && now - a->frame_cmd_ms < SST_ANIM_FRAME_REPEAT_MS && fabsf(sst_anim_frame_error(w, a->frame_cmd, length, looping(t->mode))) < SST_ANIM_FRAME_EPSILON) {
         a->correcting = true; c.action = SST_ANIM_KEEP; c.frame = n->frame; return c; // still outside the band
     }
-    a->has_frame_cmd = true; a->frame_cmd = w; a->correcting = true;
+    a->has_frame_cmd = true; a->frame_cmd = w; a->frame_cmd_ms = now; a->correcting = true;
     if (c.action == SST_ANIM_SET_FRAME) s->frame_snaps++; else s->frame_nudges++;
     c.frame = f;
     return c;

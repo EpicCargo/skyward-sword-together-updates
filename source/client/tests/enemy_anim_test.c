@@ -700,8 +700,7 @@ static void test_steer_source(void) {
     CHECK(sst_anim_receive(&follower, &a, 1000));
     CHECK(steer(&n, 1010).action == SST_ANIM_SET_FRAME);
     sst_anim_begin_at(&follower, &area, 1, 3, 1050);                      // owner 2 -> 3
-    // Grace: still steered (KEEP, not NONE: the identical snap target is never proposed twice).
-    CHECK(steer(&n, 1050 + SST_ANIM_HANDOFF_MS).action == SST_ANIM_KEEP);
+    CHECK(steer(&n, 1050 + SST_ANIM_HANDOFF_MS).action == SST_ANIM_SET_FRAME); // grace: continuous
     CHECK(steer(&n, 1051 + SST_ANIM_HANDOFF_MS).action == SST_ANIM_NONE); // then player 2 is nobody
     a = arriving(3, 1, 1500); a.speed = 0;
     CHECK(sst_anim_receive(&follower, &a, 1500) && steer(&n, 1500).action == SST_ANIM_SET_FRAME);
@@ -830,8 +829,13 @@ static void test_frame_hysteresis(void) {
     n.frame = 45; c = steer(&n, 1008); CHECK(c.action == SST_ANIM_SET_FRAME && c.frame == 20);
     CHECK(steer(&n, 1009).action == SST_ANIM_KEEP);
     n.frame = 46; c = steer(&n, 1010); CHECK(c.action == SST_ANIM_KEEP); // still 20: same frame
+    c = steer(&n, 1008 + SST_ANIM_FRAME_REPEAT_MS);                       // ...until the repeat window ends
+    CHECK(c.action == SST_ANIM_SET_FRAME && c.frame == 20);
+    // A nudge moves at most SST_ANIM_FRAME_STEP_MAX frames per write.
+    n.frame = 29; c = steer(&n, 1008 + SST_ANIM_FRAME_REPEAT_MS + 1);    // 9 frames behind
+    CHECK(c.action == SST_ANIM_NUDGE && fabsf(c.frame - (29 - SST_ANIM_FRAME_STEP_MAX)) < 1e-4f);
     // A new owner sample (another frame) re-arms.
-    a = arriving(2, 2, 1100); a.speed = 0; a.frame = 30; CHECK(sst_anim_receive(&follower, &a, 1100));
+    n.frame = 46; a = arriving(2, 2, 1100); a.speed = 0; a.frame = 30; CHECK(sst_anim_receive(&follower, &a, 1100));
     c = steer(&n, 1100); CHECK(c.action == SST_ANIM_SET_FRAME && c.frame == 30);
     // A new owner clip instance (serial) clears the repeat guard.
     a = arriving(2, 3, 1200); a.speed = 0; a.frame = 30; a.clip_serial = 10; CHECK(sst_anim_receive(&follower, &a, 1200));

@@ -33,7 +33,9 @@ extern "C" {
 #define SST_ANIM_FRAME_RELEASE 0.5f   // frames: a correction stops once the error is this small
 #define SST_ANIM_FRAME_SNAP 10.0f     // frames: beyond this, jump instead of nudging
 #define SST_ANIM_FRAME_PULL 0.6f      // per-write fraction of the frame error while correcting
+#define SST_ANIM_FRAME_STEP_MAX 2.0f  // frames: largest single NUDGE (the old 25% pull peaked at 2.1)
 #define SST_ANIM_FRAME_EPSILON 0.01f  // frames: a write closer than this to native changes nothing
+#define SST_ANIM_FRAME_REPEAT_MS 300  // an identical frame target may be proposed again after this
 #define SST_ANIM_SWITCH_COOLDOWN_MS 200 // re-force the same owner clip at most this often
 #define SST_ANIM_STATE_HOLD_MS 100    // owner state must persist this long before mirroring
 #define SST_ANIM_STATE_COOLDOWN_MS 500
@@ -100,7 +102,8 @@ typedef struct {
     uint64_t applied_rate_ms, rate_hold_until_ms;
     // Frame-write hysteresis and repeat guard (per owner clip instance).
     bool correcting, has_frame_cmd;
-    float frame_cmd;          // last NUDGE/SET_FRAME target (wrapped/clamped), never proposed twice
+    float frame_cmd;          // last NUDGE/SET_FRAME target (wrapped/clamped): not re-proposed
+    uint64_t frame_cmd_ms;    // within SST_ANIM_FRAME_REPEAT_MS
 } SstAnimTrack;
 // How far the follower may override its local AI (engine capability, see the design note).
 typedef enum {

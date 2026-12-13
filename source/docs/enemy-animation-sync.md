@@ -198,21 +198,23 @@ Follower (`sst_anim_steer`), per actor per tick, returns a command:
 | same clip, a one-shot the owner has finished (resting on its last frame) | `KEEP`: the follower's own run plays out |
 | same clip, a one-shot, policy `loops` | `KEEP`: one-shots stay with the local AI |
 | same clip, error ≤ 1.5 frames and not correcting, or error ≤ 0.5 frames | `KEEP` (correction ends) |
-| same clip, error ≤ 10 frames otherwise | `NUDGE`: pull 60% of the error (no overshoot); correcting until ≤ 0.5 |
+| same clip, error ≤ 10 frames otherwise | `NUDGE`: pull 60% of the error, at most 2 frames per write (no overshoot); correcting until ≤ 0.5 |
 | same clip, larger error or owner restart | `SET_FRAME` to the predicted frame |
-| `NUDGE`/`SET_FRAME` target equal to the last one for this owner clip instance | `KEEP` (never the same frame twice) |
+| `NUDGE`/`SET_FRAME` target equal to the last one for this owner clip instance, within 300 ms | `KEEP` (no repeated identical write) |
 
 Frame writes use hysteresis (2026-12-13): a correction starts above 1.5 frames and runs until the
 error is 0.5 frames or less, then nothing is written until the error leaves 1.5 frames again. The
 state is level-based on each tick's read, so a write the bridge skipped changes nothing.
 `sst_anim_frame_to_write` also refuses a write within 0.01 frames of the native frame. Writes per
 second for one actor in `enemy_anim_test` (before → after): bridge playout (0.92 vs 1.0 rate, 30 Hz)
-30.1 → 3.6, with rate mirroring 19.1 → 0.25, two-client clip playout (62.5 Hz, 15% loss) 57 → 5.2.
-The rate depends on drift and was measured for that one rate pair; it needs a live count.
+30.1 → 3.6, with rate mirroring 19.1 → 0.25, two-client clip playout (62.5 Hz, 15% loss) 57 → 5.5
+(that last figure also includes the prediction fix below). The rate depends on drift and was
+measured for one rate pair (1.0 vs 0.92); it needs a live count.
 
 The predicted frame is `frame + speed × (age + latency_ms)`. Loops wrap and one-shots clamp. Age is
 capped at 750 ms (`SST_ANIM_TIMEOUT_MS` + `SST_ANIM_LATENCY_MAX_MS`, every sample steering still
-accepts). It was 400 ms, so one lost 250 ms refresh pulled followers up to about 3.5 frames behind. `latency_ms` should be RTT/2 from `sst_net_diagnostics` (capped at 150).
+accepts). At 400 ms, one lost 250 ms refresh froze the prediction; the old edge-hugging pull hid
+it (worst 2.39 frames), the stronger pull exposed it (3.5 frames). Now 0.41 frames. `latency_ms` should be RTT/2 from `sst_net_diagnostics` (capped at 150).
 Errors wrap across a loop's seam. Policies: `FRAMES` re-phases only the clip native AI already
 plays and never changes clips (safest first step). `LOOPS` (`SST_ENEMY_ANIM_POLICY=loops`, opt-in) is
 `FRAMES` for looping clips only: one-shots (attack, damage) are never written, so no write crosses a
@@ -433,7 +435,8 @@ Not changed here: the default stays off. Open items (the CPU-side parts of 2–4
 2. Sound. Every `setFrame` re-syncs the actor's sound source. Frame hysteresis cut the CPU-model
    write rate from about 30 to about 4 per second per drifting actor (rate mirroring: under 1).
    Still needs live: listen for stutter, read the real rate from the per-second `writes=` line, and
-   check that the rarer, larger corrections (up to about 1 frame each) are not visible.
+   check that the rarer, larger corrections (0.9 frames at the 1.5-frame edge, up to 2 frames per
+   write for larger drift; under `frames` this includes playing one-shots) are not visible.
 3. One-shots. A frame write can move a follower's attack or damage clip across a frame that native
    AI tests for (hit window, sound, state end). The finished-owner case is fixed, and policy `loops`
    (opt-in) leaves all one-shots to local AI. Decide live which of `frames` and `loops` should be
