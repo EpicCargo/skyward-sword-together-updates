@@ -550,6 +550,7 @@ static void proxy_frame(uint8_t type, const uint8_t *body, uint32_t n, uint32_t 
 }
 
 // ---------------------------------------------------------------- raw protocol peers
+enum { SKEL_OLD_TICKS = 16 };
 typedef struct {
     int fd, slot, area;
     bool online;
@@ -565,8 +566,11 @@ typedef struct {
     uint32_t scene_token;      // PING token sent right after the latest SCENE
     uint64_t skel_hold_until;  // skeletons resume a little after poses at a boundary
     bool skel_force_valid;     // the previous send stored no body: the next one is a clean pair
-    bool skel_restarted;       // skel_restart_tick was sent (restarted counter far behind the pose tick)
-    uint32_t skel_restart_tick, skel_late_tick; // and the latest stale-tick fault sent after it
+    // Restarted-counter faults sent in this presence (far behind the pose tick) and the stale-tick
+    // faults sent after one. Any of them can be the client's newest stored frame: the latest may
+    // still be in flight or dropped by host backpressure, so a single remembered tick is not enough.
+    unsigned skel_restarted;
+    uint32_t skel_old_ticks[SKEL_OLD_TICKS];
     uint8_t rx[1 << 18];
     size_t rn;
     int others_area[65536 / 64]; // tiny map: id -> area (ids stay small in this test)
@@ -601,7 +605,7 @@ static void peer_scene(Peer *p) {
     frame_out(p->fd, 0x06, t, 4);
     p->area_possible |= 1u << p->area;
     p->skel_hold_until = sst_now_ms() + 150 + srnd(500); // the new presence is displayed before its first skeleton
-    p->skel_restarted = false; // new presence: no stored skeleton yet
+    p->skel_restarted = 0; // new presence: no stored skeleton yet
     p->epoch = next_epoch++;
     p->boundary_at = sst_now_ms();
 }
@@ -622,8 +626,9 @@ static void peer_skel(Peer *p) {
         tick -= 400 + srnd(5000);
         // Its frame is far behind the displayed pose tick (SST_RIG_FRESH_TICKS): while it stays the
         // newest stored frame (later pairs can be dropped by host backpressure) it is not shown.
-        p->skel_restarted = true; p->skel_restart_tick = p->skel_late_tick = tick;
-    } else if (kind >= 86 && kind < 90 && p->skel_restarted) p->skel_late_tick = tick; // appended after the restart
+        p->skel_old_ticks[p->skel_restarted++ % SKEL_OLD_TICKS] = tick;
+    } else if (kind >= 86 && kind < 90 && p->skel_restarted)           // appended after the restart
+        p->skel_old_ticks[p->skel_restarted++ % SKEL_OLD_TICKS] = tick;
     if (!skel_segments(tick, tag, seg, n)) { violation("skeleton codec refused a valid frame"); return; }
     if (kind < 70) { frame_out(p->fd, 0x12, seg[0], n[0]); frame_out(p->fd, 0x12, seg[1], n[1]); }
     else if (kind < 76) { frame_out(p->fd, 0x12, seg[1], n[1]); frame_out(p->fd, 0x12, seg[0], n[0]); } // segment 1 first
@@ -1122,9 +1127,10 @@ static void check_client(uint64_t frame) {
                     found = true;
                     SstRigFrame rf;
                     uint32_t newest;
-                    bool old_restart = src->skel_restarted &&
-                        sst_rig_remote_newest(shown[i].id, shown[i].presence_generation, &newest) &&
-                        (newest == src->skel_restart_tick || newest == src->skel_late_tick);
+                    bool old_restart = false;
+                    if (src->skel_restarted && sst_rig_remote_newest(shown[i].id, shown[i].presence_generation, &newest))
+                        for (unsigned o = 0; o < src->skel_restarted && o < SKEL_OLD_TICKS; o++)
+                            old_restart |= newest == src->skel_old_ticks[o];
                     if (!src->dead && !old_restart && !sst_rig_remote_frame(shown[i].id, shown[i].presence_generation, shown[i].tick_a,
                                                             shown[i].tick_c, shown[i].tick_t, sst_now_ms(), &rf)) {
                         violation("stable peer %d (id %u) displayed without its streamed skeleton", k, src->id);

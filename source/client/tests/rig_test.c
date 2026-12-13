@@ -154,6 +154,26 @@ static void remote_regressions(void) {
     CHECK(!sst_rig_remote_frame(7, 3, 103, 103, 0, 1050, &out));
     CHECK(!sst_rig_remote_frame(7, 3, 6 + SST_RIG_FRESH_TICKS, 6 + SST_RIG_FRESH_TICKS, 0, 1050, &out));
 
+    // The lifecycle soak's seed 5 sequence: live stream at 134, then two restarted counters back to
+    // back (136 - 3952, 138 - 5055, wrapped below zero). Each becomes the newest stored frame and
+    // is not shown on the pose at 136..140; the next pair at the pose tick is shown at once.
+    static SstRigFrame f140;
+    sst_rig_remote_reset();
+    uint32_t newest = 0;
+    send_body(3, 59, 132, .1f, 3000, NULL);
+    send_body(3, 59, 134, .2f, 3064, NULL);
+    CHECK(sst_rig_remote_frame(3, 59, 134, 135, .5f, 3070, &out));
+    send_body(3, 59, 136u - 3952u, .3f, 3128, NULL);
+    CHECK(sst_rig_remote_newest(3, 59, &newest) && newest == 136u - 3952u);
+    CHECK(!sst_rig_remote_frame(3, 59, 135, 136, .2f, 3190, &out));
+    send_body(3, 59, 138u - 5055u, .4f, 3192, NULL);
+    CHECK(sst_rig_remote_newest(3, 59, &newest) && newest == 138u - 5055u);
+    CHECK(!sst_rig_remote_frame(3, 59, 137, 138, .5f, 3200, &out));
+    send_body(3, 59, 140, .5f, 3256, &f140);
+    CHECK(sst_rig_remote_frame(3, 59, 140, 140, 0, 3260, &out) && body_diff(&out, &f140) == 0);
+    // Just before it the lower bracket is the stored restart frame 5057 ticks back: weight ~1e-4.
+    CHECK(sst_rig_remote_frame(3, 59, 139, 140, .5f, 3260, &out) && body_diff(&out, &f140) < 1e-3f);
+
     // Wraparound brackets interpolate across zero.
     static SstRigFrame w0, w1;
     sst_rig_remote_reset();
