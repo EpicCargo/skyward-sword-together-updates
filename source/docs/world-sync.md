@@ -438,6 +438,13 @@ the same list. The list itself is not saved, but a flag applied through it is wr
 receiver's save and cached by the host or relay like any shared flag. Use copies of saves and a
 throwaway room. The native host and the relay forward unreviewed story IDs as they are.
 
+**342 rerun with screenshots (run windows-pair-20261213T175122, shots kept outside the build folder):**
+on layer 7 the same room-2 view is unchanged except that Groose now stands by the bird statue
+(left of the old woman); on layer 0 he is absent. No Gate of Time is visible from this camera.
+So 342 most likely marks a later Sealed Temple story state with Groose present, not the gate
+itself. It stays unshared (unreviewed); the gate question remains open and needs an after-Harp
+save and a view of the room centre.
+
 ## Previously admitted scene history
 
 World revision scenes48 stores a fixed 436-byte journal beside the native save-data

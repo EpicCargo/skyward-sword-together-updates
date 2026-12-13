@@ -255,7 +255,7 @@
   "docs/windows-support-cache.md": "a42dc8bc77225dc8383f116f261a377df57406721f562921932c13bf0ba8103e",
   "docs/windows-testing.md": "6e3ac60c9815ea3725430c03de9f5819bfd0f931f75b5053d09990a1ce792de3",
   "docs/windows-third-party.txt": "0ee7ac9053c92b94b4c480aba736a49f80057f612498f9a8f345ae79909f5509",
-  "docs/world-sync.md": "d62b51e3c9b0a2162698214cc5b8edca77dacbb5e290a4285f5a2487db9cbcb6",
+  "docs/world-sync.md": "b072643bfe4a5bc520d57c08915a27114d5861a156929df6716bd95e1365bf36",
   "engine-patches/0001-Port-Skyward-Sword-Together-to-SkyRecomp-2.0.2.patch": "0460a5fed562ad8bf25d42e7bf9292eca964dfffc080c1274a4f9fab3e78f8a2",
   "engine-patches/0002-Share-ordinary-held-vase-actors.patch": "438d2d8f41501404bd43ace2e863822cea15a26eeb25effb1c00178723aa6350",
   "engine-patches/0003-Keep-vase-native-calls-outside-the-bridge-lock.patch": "16ff1f3c30c75a578871bed12693717a238a6259e30625ebb738bf34dba65b80",
