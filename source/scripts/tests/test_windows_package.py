@@ -118,5 +118,21 @@ class PackagePreservationTests(unittest.TestCase):
                 builder.package_target(Path(folder) / "candidate.txt")
 
 
+class ZipDateTests(unittest.TestCase):
+    def date(self, epoch):
+        with mock.patch.dict(os.environ, {"SOURCE_DATE_EPOCH": epoch}):
+            return builder.zip_date()
+
+    def test_source_date_epoch_is_clamped_to_the_zip_range(self):
+        self.assertEqual(self.date("0"), (1980, 1, 1, 0, 0, 0))
+        self.assertEqual(self.date("1700000000"), (2023, 11, 14, 22, 13, 20))
+        for late in ("4354819200", "99999999999", "9" * 30):   # 2108-01-01, year 5138, absurd
+            with self.subTest(epoch=late):
+                self.assertEqual(self.date(late), (2107, 12, 31, 23, 59, 58))
+                with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {"SOURCE_DATE_EPOCH": late}):
+                    with zipfile.ZipFile(Path(folder) / "a.zip", "w") as archive:
+                        builder.zip_add(archive, "x.txt", b"x")
+
+
 if __name__ == "__main__":
     unittest.main()
