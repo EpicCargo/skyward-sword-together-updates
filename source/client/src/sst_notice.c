@@ -272,7 +272,7 @@ void sst_notice_observe(SstNoticeState *s, const SstNoticeSample *in, uint64_t n
         if (in->failure == SST_FAIL_NONE && in->udp_state == SST_UDP_STATE_BLOCKED && !s->udp_noticed) {
             s->udp_noticed = true;
             say(s, SST_NOTICE_UDP_BLOCKED, 0, now,
-                "Co-op movement uses TCP: the host never answered UDP. Host: allow and forward UDP on the game port.");
+                "Co-op movement uses TCP: the host never answered UDP. Host: forward UDP on the game port.");
         }
     } else {
         char why[160], short_why[160];
@@ -327,8 +327,7 @@ void sst_notice_observe(SstNoticeState *s, const SstNoticeSample *in, uint64_t n
     if (save_paused && !s->save_paused) {
         s->save_paused = true;
         snprintf(push(s, SST_NOTICE_SAVE_PAUSED, 0, now)->text, SST_NOTICE_TEXT,
-                 "Co-op progress paused: this is not the save file you joined with. "
-                 "Load that file again, or disconnect and join again to share with this one.");
+                 "Co-op progress paused: this is not the save file you joined with. Load it or rejoin.");
     } else if (!save_paused && s->save_paused) {
         s->save_paused = false;
         bool unseen = false;

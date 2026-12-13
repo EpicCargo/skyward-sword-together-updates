@@ -1121,7 +1121,7 @@ error:
     code=errno;
     sst_debug_log(SST_DBG_HOST,"host listener setup failed");
     if (cap)
-        snprintf(why, cap, "Could not host on port %u: %s%s", port, sst_socket_strerror(code),
+        snprintf(why, cap, "Could not host on port %u: %s%s.", port, sst_socket_strerror(code),
                  code==EADDRINUSE ? ". Another program (a second game or the Node relay) already uses that port" :
                  code==EACCES ? ". The port is reserved or needs other permissions; try another port" : "");
     if (cap) why[sst_utf8_prefix(why, cap - 1)] = 0;
