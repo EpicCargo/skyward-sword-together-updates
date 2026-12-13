@@ -100,7 +100,8 @@ static size_t sst_overlay_sanitize_name(char *out, size_t out_cap, const char *i
 #define COL_BG    0xAA000000
 
 // Avatars are depth-tested world geometry drawn with Link's own draws, so native fades, letterbox
-// and menus cover them and they vanish when Link is not drawn. These ImGui labels are drawn after
+// and menus cover them and they vanish when Link is not drawn (each tag is gated per peer on that
+// body's draw receipt, sst_remote_body_shown). These ImGui labels are drawn after
 // the whole frame: without this gate they float over the native map/inventory, dialogue, cutscenes
 // and the death/Game Over screen. Pose flag bit 6 is event || native pause || trial stage
 // (engine sst_world.c); a Silent Realm sets it for the whole stage, so trials keep their labels.
@@ -118,6 +119,12 @@ void sst_overlay_draw(const SstCamera *camera) {
     SstRemote remotes[SST_MAX_PLAYERS];
     int n = sst_remote_network_sample(&local.scene, remotes, SST_MAX_PLAYERS);
     for (int i = 0; i < n; i++) {
+        // The tag follows the body actually drawn: a sampled pose with no drawable body (stale
+        // skeleton, no replay clip) gets no tag once the grace ends. With avatars off, tags are the
+        // only marker and follow the sampled pose.
+        if (g_sst.show_avatars &&
+            !sst_remote_body_shown(&local.scene, remotes[i].id, remotes[i].presence_generation))
+            continue;
         SstPose smooth = remotes[i].pose;
 
         // A small vase can extend above the head; keep its hands/rim visible.
