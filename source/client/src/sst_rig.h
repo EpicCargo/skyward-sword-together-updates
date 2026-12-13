@@ -50,6 +50,10 @@ void sst_rig_local_draw(uint16_t mesh, const SstPose *local, const float view[12
 // Any thread (sst_frame calls it on the render thread): copy the newest completed local segments once;
 // returns segment count (0 when nothing new).
 unsigned sst_rig_local_packets(uint8_t out[2][SST_RIG_SEGMENT_MAX], size_t sizes[2]);
+// Sender gate for sst_frame: true when an encoded segment's tick is at or after floor (the pose tick of
+// the last SCENE). The renderer publishes a frame's skeleton at its next Link draw, so the last frame
+// before a death, reload or area change would otherwise go out after that SCENE.
+bool sst_rig_packet_since(const uint8_t *segment, size_t bytes, uint32_t floor);
 // Learned local mesh -> model association (-1 unknown). For diagnostics/tests.
 int sst_rig_mesh_model(uint16_t mesh);
 

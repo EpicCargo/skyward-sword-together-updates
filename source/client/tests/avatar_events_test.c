@@ -35,6 +35,8 @@ static uint64_t frame;
 static uint32_t tick;                     // sender's pose tick (g_tick)
 static bool send_pose = true, send_skel = true, send_aux_hands = true;
 static float marker;                      // encoded into body joint 0 x: which skeleton is shown
+static uint32_t rig_floor; // sst_frame's g_rig_floor: pose tick of the sender's last SCENE
+static bool skeleton_gate = true;
 static void skeleton(uint32_t at, unsigned segment, bool hands) {
     static const uint8_t joints[SST_RIG_CLASSES] = {35, 10, 5, 3};
     static SstRigFrame f;
@@ -54,6 +56,7 @@ static void skeleton(uint32_t at, unsigned segment, bool hands) {
     uint8_t seg[SST_RIG_SEGMENT_MAX];
     size_t n = sst_rig_encode(&f, segment, seg, sizeof seg);
     CHECK(n > 0);
+    if (skeleton_gate && !sst_rig_packet_since(seg, n, rig_floor)) return; // sst_frame does not send it
     sst_rig_remote_receive(player.id, player.presence_generation, seg, n, now_ms);
 }
 // One 33 ms sender tick: POSE every tick, SKEL (both segments) every second tick.
@@ -102,11 +105,12 @@ static void start(void) {
     player = (SstPlayer){.active = true, .id = 4, .presence_generation = 1, .scene = scene,
                          .pose = {.health = 24, .max_health = 24, .anim_id = 1}};
     strcpy(player.name, "Mate");
-    send_pose = send_skel = send_aux_hands = true;
-    tick = 1000;
+    send_pose = send_skel = send_aux_hands = skeleton_gate = true;
+    tick = 1000; rig_floor = 0;
 }
 // SCENE from the sender (sst_net.c T_SCENE): new presence, old pose withdrawn.
 static void scene_message(const SstScene *to) {
+    rig_floor = tick;
     player.presence_generation++;
     player.scene = *to;
     player.has_pose = false;
@@ -178,6 +182,31 @@ static void death_continue_respawn(void) {
     CHECK(s.view == STREAMED && s.skel == -900);
 }
 
+// Quick same-area reload or a door into this room: SCENE only a few ticks after the last drawn frame, so
+// the late pre-SCENE skeleton is too recent for the viewer's tick rule. The sender gate drops it.
+static void quick_reload(bool gate) {
+    start();
+    skeleton_gate = gate;
+    run(500, 0, 3);
+    uint32_t last_drawn = tick & ~1u; float old_marker = marker;
+    send_pose = false;
+    run(100, 0, 0); // about 3 ticks without a readable Link
+    scene_message(&scene);
+    send_pose = true; send_skel = false;
+    marker = old_marker; skeleton(last_drawn, 0, true); skeleton(last_drawn, 1, true);
+    unsigned old_skeleton = 0;
+    for (unsigned t = 0; t < 120; t += 16) {
+        Shown s = run(16, -500, 0);
+        if (s.view == STREAMED && s.skel == old_marker) old_skeleton++;
+    }
+    if (gate) CHECK(old_skeleton == 0);
+    else CHECK(old_skeleton > 0); // the viewer's tick rule alone cannot tell a 3-tick-old frame apart
+    send_skel = true;
+    Shown s = run(200, -500, 0);
+    CHECK(s.view == STREAMED && s.skel == -500);
+    skeleton_gate = true;
+}
+
 // Void-out: the same player instance is put back at the entrance, so no SCENE is sent. A jump over
 // 400 units snaps; a shorter one interpolates (documented, not a defect).
 static void void_out(void) {
@@ -190,6 +219,11 @@ static void void_out(void) {
     float mid = 0;
     for (unsigned t = 0; t < 400; t += 16) { s = run(16, 1000, 0); if (s.pos != 0 && s.pos != 1000) mid = s.pos; }
     CHECK(mid == 0); // never drawn between the fall point and the entrance
+    start();
+    run(500, 0, 0);
+    mid = 0;
+    for (unsigned t = 0; t < 400; t += 16) { s = run(16, 300, 0); if (s.pos > 0 && s.pos < 300) mid = s.pos; }
+    CHECK(mid > 0 && s.pos == 300); // under 400 units: slides over a few ticks, then settles
 }
 
 // Loading zone mid-animation: the sender stops sending during the load, then SCENE to another room.
@@ -233,9 +267,20 @@ int main(void) {
     cutscene_with_link_drawn();
     skeleton_stops_pose_continues();
     death_continue_respawn();
+    quick_reload(false);
+    quick_reload(true);
     void_out();
     loading_zone();
     stale_hands();
+    // The sender gate itself: segments at or after the floor pass, older ones (with wrap) do not.
+    {
+        static SstRigFrame f; uint8_t seg[SST_RIG_SEGMENT_MAX];
+        memset(&f, 0, sizeof f); f.classes = 1; f.joint_count[0] = 35;
+        for (unsigned i = 0; i < 35; i++) f.joints[0][i][0] = f.joints[0][i][5] = f.joints[0][i][10] = 1;
+        f.tick = 5; size_t n = sst_rig_encode(&f, 0, seg, sizeof seg);
+        CHECK(n && sst_rig_packet_since(seg, n, 5) && sst_rig_packet_since(seg, n, 0xfffffff0u));
+        CHECK(!sst_rig_packet_since(seg, n, 6) && !sst_rig_packet_since(seg, 6, 0) && !sst_rig_packet_since(NULL, n, 0));
+    }
     printf("avatar_events_test: %u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;
 }

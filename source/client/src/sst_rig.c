@@ -500,6 +500,12 @@ unsigned sst_rig_local_packets(uint8_t out[2][SST_RIG_SEGMENT_MAX], size_t sizes
     return n;
 }
 
+bool sst_rig_packet_since(const uint8_t *in, size_t n, uint32_t floor) {
+    if (!in || n < 7 || in[0] != 2) return false;
+    uint32_t tick = in[1] | (uint32_t)in[2] << 8 | (uint32_t)in[3] << 16 | (uint32_t)in[4] << 24;
+    return (int32_t)(tick - floor) >= 0;
+}
+
 void sst_rig_local_draw(uint16_t mesh, const SstPose *local, const float view[12], const float model[12],
                         const void *positions, size_t pn) {
     init_meshes();

@@ -564,7 +564,7 @@ typedef struct {
     uint64_t skel_hold_until;  // skeletons resume a little after poses at a boundary
     bool skel_force_valid;     // the previous send stored no body: the next one is a clean pair
     bool skel_restarted;       // skel_restart_tick was sent (restarted counter far behind the pose tick)
-    uint32_t skel_restart_tick;
+    uint32_t skel_restart_tick, skel_late_tick; // and the latest stale-tick fault sent after it
     uint8_t rx[1 << 18];
     size_t rn;
     int others_area[65536 / 64]; // tiny map: id -> area (ids stay small in this test)
@@ -620,8 +620,8 @@ static void peer_skel(Peer *p) {
         tick -= 400 + srnd(5000);
         // Its frame is far behind the displayed pose tick (SST_RIG_FRESH_TICKS): while it stays the
         // newest stored frame (later pairs can be dropped by host backpressure) it is not shown.
-        p->skel_restarted = true; p->skel_restart_tick = tick;
-    }
+        p->skel_restarted = true; p->skel_restart_tick = p->skel_late_tick = tick;
+    } else if (kind >= 86 && kind < 90 && p->skel_restarted) p->skel_late_tick = tick; // appended after the restart
     if (!skel_segments(tick, tag, seg, n)) { violation("skeleton codec refused a valid frame"); return; }
     if (kind < 70) { frame_out(p->fd, 0x12, seg[0], n[0]); frame_out(p->fd, 0x12, seg[1], n[1]); }
     else if (kind < 76) { frame_out(p->fd, 0x12, seg[1], n[1]); frame_out(p->fd, 0x12, seg[0], n[0]); } // segment 1 first
@@ -1073,8 +1073,7 @@ static void check_client(uint64_t frame) {
                     uint32_t newest;
                     bool old_restart = src->skel_restarted &&
                         sst_rig_remote_newest(shown[i].id, shown[i].presence_generation, &newest) &&
-                        (newest == src->skel_restart_tick || // or a stale-tick fault appended after it
-                         (int32_t)(shown[i].tick_a - newest) > SST_RIG_FRESH_TICKS);
+                        (newest == src->skel_restart_tick || newest == src->skel_late_tick);
                     if (!src->dead && !old_restart && !sst_rig_remote_frame(shown[i].id, shown[i].presence_generation, shown[i].tick_a,
                                                             shown[i].tick_c, shown[i].tick_t, sst_now_ms(), &rf)) {
                         violation("stable peer %d (id %u) displayed without its streamed skeleton", k, src->id);

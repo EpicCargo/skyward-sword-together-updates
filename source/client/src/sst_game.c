@@ -345,6 +345,7 @@ static SstLocal g_local;
 static bool g_initialized;
 static uint64_t g_last_ms, g_last_trace;
 static _Atomic uint32_t g_tick;
+static uint32_t g_rig_floor; // pose tick of the last SCENE: older skeleton packets are not sent
 static SstSceneAnnounce g_last_scene;
 static uint64_t g_avatar_player;
 static uint32_t g_avatar_instance;
@@ -468,6 +469,7 @@ void sst_game_reset(void) {
     sst_avatar_equipment_reset();
     g_initialized = false;
     g_last_ms = g_last_trace = g_tick = 0;
+    g_rig_floor = 0;
     memset(&g_local, 0, sizeof g_local);
     memset(&g_last_scene, 0, sizeof g_last_scene);
     g_avatar_player = 0;
@@ -527,6 +529,7 @@ void sst_frame(uint64_t frame) {
         // Old-area events must precede SCENE on the reliable stream, including a same-area reload.
         if (leave) leave(sst_game_scene_leave_next(&before, &l));
         sst_net_send_scene(&l.scene);
+        g_rig_floor = l.pose.tick;
     }
     if (l.valid) {
         sst_net_send_pose(&l.pose);
@@ -536,6 +539,8 @@ void sst_frame(uint64_t frame) {
             uint8_t rig[2][SST_RIG_SEGMENT_MAX];
             size_t sizes[2];
             unsigned segments = sst_rig_local_packets(rig, sizes);
+            // A frame drawn before the last SCENE (old area or player instance) is never sent after it.
+            if (segments && !sst_rig_packet_since(rig[0], sizes[0], g_rig_floor)) segments = 0;
             for (unsigned i = 0; i < segments; i++) sst_net_send_skeleton(rig[i], sizes[i]);
             if (segments) rig_sent_ms = now;
         }
