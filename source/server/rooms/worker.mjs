@@ -295,6 +295,12 @@ export class RoomRelay extends DurableObject {
     }
     if (!data) return total + size <= HOST_PENDING && list.length / ENTRY < HOST_CREDITS;
     if (ownBytes + size > MAX_PENDING || ownFrames >= MAX_CREDITS) return false;
+    // Inside its guaranteed share a guest answers only to the fixed totals. Frames a departed
+    // guest left unacknowledged can exceed the free slots' shares (it was closed over its own
+    // limit and joined again, so no slot is free): they must not be charged to its teammates,
+    // who would each be closed on their next frame.
+    if (ownBytes + size <= HOST_GUEST_PENDING && ownFrames < HOST_GUEST_CREDITS)
+      return total + size <= HOST_DATA_PENDING && list.length / ENTRY < HOST_DATA_CREDITS;
     // Frames of departed guests (still awaiting late ACKs) already occupy the free slots' shares.
     const absent = Math.max(0, MAX_GUESTS - 1 - others.length);
     let goneBytes = total - ownBytes, goneFrames = list.length / ENTRY - ownFrames;
