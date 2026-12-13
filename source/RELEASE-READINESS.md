@@ -1,0 +1,93 @@
+# Release readiness
+
+Status on 2026-12-13 (engine patches 0001-0128, protocol 47). Plain summary for the owner; the
+detail is in [COOP-REMAINING.md](COOP-REMAINING.md), [CHANGES-2026-12-12.md](CHANGES-2026-12-12.md)
+and the live receipts [windows-live-20261211.json](validation/windows-live-20261211.json) and
+[windows-live-20261212.json](validation/windows-live-20261212.json).
+
+**Bottom line:** nobody has played the mod start to finish, and no two-PC internet session has been
+run with a current build. Everything "live" below is two full game clients on one Windows PC.
+
+## 1. What works and how it was verified
+
+**Live, one PC, two clients** (`run-windows-pair.py` / `live-queue.py`). Newest fully live-tested
+build: `3b62c2d` (2026-12-13). The tip of this branch (engine 0128) has not had a live run.
+
+| Check | Result | Builds |
+| --- | --- | --- |
+| Link-lost / reconnect notice on screen | pass | bd32904, 4bc078f, c39f739, 3b62c2d |
+| Carrying a small pot | pass | same |
+| Death while carrying releases the pot (under ~0.8 s) | pass | same |
+| Warping while carrying sends DROP first | pass | same |
+| Blocked UDP announced; movement falls back to TCP | pass | same |
+| Copied vertices: 3951 to 1069 MiB per client at the same ~59 fps | pass | same |
+| Shared story IDs reach the teammate within ~5 s; per-player and reward IDs never do | pass | bd32904, 4bc078f, c39f739, 3b62c2d |
+| Sky Keep gate (22) waits for the Stone of Trials | pass | same |
+| Save binding (guest save identified and bound), quest hold (476 held until 477), teleport refused while carrying | pass, first live run | 3b62c2d only |
+
+Story checks set each step with a test command; nobody played the trial or dungeon. Sky Keep room
+flags: six of seven reached the teammate (696 did not). The Gate of Time trial and the event-word
+trace are research findings, not passes. Run `edd559d` stopped early on the memory guard.
+Earlier one-PC live evidence (relay blackouts, rejoin, enemy motion owner, big barrel carry,
+throw/break) is listed per row in COOP-REMAINING.md.
+
+**CPU tests (no game):** sanitized unit tests, seeded fuzzers of every network parser and state
+file, session and four-player chaos soaks, relay blackout and restart tests, save backup safety,
+first-run launcher errors, reproducible packaging and the package guard.
+
+**CI:** Windows runtime build and the new Linux runtime build (`linux-runtime` job, first green run
+49166043679), plus source and co-op checks in `source-checks.yml`.
+
+## 2. What only the owner can test
+
+| Test | How |
+| --- | --- |
+| Two PCs over the internet | [First internet session checklist](docs/hosting.md#first-internet-session-checklist), with the room-code Plan B ready |
+| 3 or 4 players | Same checklist with more guests; watch movement, props, enemies and reconnect |
+| Big pots and barrels | [Big pot and barrel live checklist](docs/object-sync-next.md#big-pot-and-barrel-live-checklist) (10 steps) |
+| Gate of Time after the Harp | Recipe in [Gate of Time: what is known](docs/world-sync.md#gate-of-time-what-is-known); needs a copy of an after-Harp save and the debug switch. 342 changes the Sealed Temple layer (Groose appears) but no gate was seen |
+| Cutscene vs dialogue | [Event words](docs/streamed-skeletons.md#event-words-cutscene-or-dialogue-trace-2026-12-13): with `SST_TRACE=1`, trace talking to an ordinary NPC, a story NPC, and one scene outside the opening |
+| Real Windows antivirus lock and missing VC++ runtime | Reproduce on a real PC and confirm the one-sentence messages in [If the first start fails](docs/playing.md#if-the-first-start-fails) |
+
+Also open for a live look: the [streamed skeleton checklist](docs/streamed-skeletons.md#live-checklist)
+(cutscenes with a teammate, swim, climb, Loftwing), and pause, bomb or void-out while carrying.
+
+## 3. Open decisions waiting for the owner
+
+All of these are unchanged and opt-in or at their current default until you decide.
+
+- **Copied vertices default.** Copies are on automatically only on PCs under 20 GiB RAM. One live
+  A/B saved 2.9 GB per client at the same frame rate. Whether to copy everywhere is open.
+- **ENEMY_ANIM default.** Off. Blockers: a two-PC run, a listen for sound stutter, only the Bokoblin
+  is covered. Policy `frames` (default when on) or `loops` (one-shots left to local AI) is to be
+  decided live. See [Before ENEMY_ANIM can be on by default](docs/enemy-animation-sync.md#before-enemy_anim-can-be-on-by-default).
+- **Hide teammates in cutscenes.** Off. It also hides them during dialogue and, from recorded values,
+  for ~3 s after a warp; no cutscene-only signal exists yet.
+- **Save binding.** Off. Without it, team progress is written into any save file loaded while
+  connected (after that file's backup).
+- **Quest hold.** Off. Only `SST_QUEST_HOLD=476` (Beedle's cage) is recommended for a trial.
+- **Update feed signing.** Not signed; the update path is HTTPS-only and pinned to GitHub hosts.
+- **Old releases and home paths.** The package guard now refuses home paths (including WSL drive
+  mounts and UTF-16 text). What to do about releases published before that is your call.
+- **Sky Keep opens for all after one trial.** One player finishing Hylia's trial gives everyone the
+  Stone of Trials, so Sky Keep opens for the team. The playthrough guide calls it by design;
+  COOP-REMAINING lists it as an open question.
+- **Dev travel tools.** Moon jump, Noclip and Teleport anywhere now need `SST_DEV_TOOLS=1` (or the
+  test switch). Teleport to player is unchanged. See [debug switches](docs/debug-switches.md).
+
+## 4. How to cut a release
+
+Follow the [release sequence](docs/windows-testing.md#release-sequence-publisher) (that file is
+otherwise history; this section is current): freeze the source, package the CI artifact,
+run `live-queue.py` on the same exe, write the verification folder, dry-run `launcher/release.py`,
+then publish with `--publish` after review.
+
+## 5. Known limits
+
+- All live testing is two clients on one PC; the connection has no encryption or accounts.
+- Bosses, minibosses and Silent Realm runs are per player. Resettable puzzles are not shared.
+- The Gate of Time flag is unknown; see [co-op playthrough](docs/co-op-playthrough.md) segment 7.
+- Story flags 292, 294 and 581 stay unshared until checked live; 296 and 399 stay per player.
+- Windows Smart App Control can block unsigned builds. Fresh Windows builds need the rebuilt
+  support cache ([support cache](docs/windows-support-cache.md)).
+- Linux/WSL renders the opening and Knight Academy; Metal bindless forms are unsupported.
