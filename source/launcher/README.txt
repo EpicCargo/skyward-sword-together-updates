@@ -69,6 +69,10 @@ then publishes a draft release and makes it live after every asset is uploaded:
 
 python3 launcher/release.py --verification-dir build/verification/YOUR-VERIFIED-BATCH --id YYYY.MM.DD-YOUR-BUILD --sequence YOUR-MONOTONIC-NUMBER --out build/updates/YOUR-NEW-OUTPUT --publish
 
+Prerequisites no script creates: build/SST-Update-and-Play.exe (x86_64-w64-mingw32-clang -O2
+-municode -mwindows -o build/SST-Update-and-Play.exe launcher/bootstrap_windows.c), a current
+public PEM CA bundle at .deps/sst-launcher/ca-bundle.pem, the embedded Python in
+.deps/sst-launcher/python-windows and the Linux runtime engine/build/skyrecomp.
 Omit --publish to prepare everything locally. Never reuse a published output folder
 or tag. The script checks the input ZIP and Linux binary against saved verification.
 It reuses GitHub CLI authorization; it never stages, commits or pushes this worktree.

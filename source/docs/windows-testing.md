@@ -134,6 +134,9 @@ Existing ZIPs are preserved. For another build of the same protocol, choose a fr
 for example `--output build/dist/SST-Windows-coop-protocol47-candidate1.zip`.
 The builder rejects an existing output before fetching or compiling and publishes completed
 archives without replacing a delivery created by another build.
+The package ZIP and its `co-op-source.zip` are reproducible like the launcher packages: members
+use 1980-01-01 (or `SOURCE_DATE_EPOCH`) and mode 0644, 0755 for `.exe`/`.dll`, so the same
+inputs give the same bytes.
 The isolated full-runtime Wine smoke test uses `build/wine-runtime-test`, separate from normal
 Wine applications. The full setup check was interrupted at its 35-minute test limit and then
 resumed: 1,346 compiled units were reused, and setup finished after another 204 seconds. The

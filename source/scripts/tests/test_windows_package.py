@@ -1,4 +1,5 @@
 import importlib.util
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -58,7 +59,20 @@ class PackagePreservationTests(unittest.TestCase):
                 self.assertEqual(z.read(prefix+'sst-session-host.exe'),b'accepted helper')
                 self.assertEqual(z.read(prefix+'gamelib-src/cpu.h'),b'matching ABI header')
                 self.assertEqual(z.read(prefix+'co-op-source.zip'),source.read_bytes())
-                self.assertFalse(any(name.endswith(('skygame.dll','romfs.bin','save.sav')) for name in z.namelist()))
+                # Reproducible: no build-machine file times or umask-dependent modes.
+                for info in z.infolist():
+                    self.assertEqual(info.date_time,(1980,1,1,0,0,0),info.filename)
+                    self.assertIn(info.external_attr>>16,(0o100644,0o100755),info.filename)
+                self.assertEqual(z.getinfo(prefix+'skyrecomp.exe').external_attr>>16,0o100755)
+                self.assertEqual(z.getinfo(prefix+'READ-ME-FIRST.txt').external_attr>>16,0o100644)
+            first=target.read_bytes();target.unlink()
+            for path in root.rglob('*'):
+                if path.is_file():os.utime(path,(1e9,1e9));path.chmod(0o600)
+            with mock.patch.object(builder,'ROOT',root),mock.patch.object(builder,'SUPPORT',support), \
+                    mock.patch.object(builder,'NATIVE_TC',native):
+                builder.package(toolchain,target,runtime_dir=root/'accepted-runtime',network_dir=root/'accepted-helpers',
+                                game_source_root=root/'selected-engine',source_archive=source)
+            self.assertEqual(target.read_bytes(),first)
 
     def test_existing_delivery_stops_before_fetch_or_build(self):
         with tempfile.TemporaryDirectory() as folder:
