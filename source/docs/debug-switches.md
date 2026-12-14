@@ -56,6 +56,8 @@ is deleted when read. No menu, launcher or settings path reaches these.
 | Command | Effect | Risk |
 | --- | --- | --- |
 | `storyflag <id> <0\|1>` | sets or clears a live story flag through the game's own setter, after a save backup | **changes this save; a rise is sampled and shared with the team like a played one** |
+| `storydump` | read-only (engine 0130): logs every set boolean story ID through the lookup `storyflag` uses, as `[sst-dev] storydump set k/n: <ids>` lines and a final `done: N ids` count | none; reads only |
+| `storydump defs` | read-only: logs the game's id table as `id:word.bit/width` for `scripts/story-diff.py --defs` | none; the log is local game-derived data, do not commit or share it |
 | `warp <index>` | Teleport anywhere to a catalogue arrival | out-of-order story triggers, shared as above |
 | `peer <id>` | Teleport to player | same as the menu button |
 | `moon <0\|1>`, `noclip <0\|1>`, `speed <n>` | movement tools | sequence breaks |
@@ -137,6 +139,20 @@ Not traced to the end, env only unless noted: `LARECOMP_SET8`, `LARECOMP_ADDF`,
 loaded game when a `rando/<seed>` folder existed in the data folder. Engine patch 0127 loads a seed
 only for Link's Awakening; for Skyward Sword it logs one `[rando] rando_seed "<seed>" ignored`
 line at boot and plays vanilla.
+
+## Offline story diff (`scripts/story-diff.py`)
+
+`python3 scripts/story-diff.py BEFORE.sav AFTER.sav [--slot N | --slot-a N --slot-b M] [--defs LOG]`
+compares the story-flag words of two `wiiking2.sav` files and prints each differing bit as
+`word W bit B  old -> new`. It opens both files read-only and has no output file; use copies anyway.
+Slots 0-2 are the files, 3 is the autosave. A bad checksum or an empty slot is a warning, not a stop.
+
+- A save holds no story IDs; the id table is in the game. `--defs LOG` takes a log that holds
+  `storydump defs` output and adds `story id N` to each line, plus `set:` / `cleared:` ID lists.
+  Bits inside a wider field are marked `not boolean`. Without `--defs`, word and bit are still exact.
+- It sees saved flags only: save after the event. `storydump` reads the live flags instead.
+- Exit status: 0 no difference, 1 differences, 2 unusable input.
+- Tests: `python3 -m unittest scripts.tests.test_story_diff` (synthetic images, no game data).
 
 ## Test harness
 

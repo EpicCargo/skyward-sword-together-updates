@@ -364,6 +364,19 @@ Three ways the gate state can be stored, and what each means for a teammate:
 - **The story layer alone.** F402 has layers 0-7 and 13-19. If the layer picked from 349/350
   shows the gate open, nothing is missing.
 
+Find the flag first (tools since 2026-12-13, see docs/debug-switches.md; both only read):
+
+1. Live, one client, debug data on, a copy of a save from after the Harp and before the gate is
+   raised: send `storydump defs` once, then `storydump`. Play the harp at the Sealed Temple until
+   the gate stands, then send `storydump` again. The IDs in the second `set` list that are missing
+   from the first are the candidates.
+2. Or offline: keep a copy of the save from before, raise the gate, **save**, then run
+   `python3 scripts/story-diff.py before/wiiking2.sav after/wiiking2.sav --defs <log with storydump defs>`.
+   Without `--defs` it still prints word and bit.
+3. Expect unrelated rises in the same span (cutscene seen, Impa talk); test each candidate alone
+   with `storyflag` in the check below before any policy change.
+4. No new story bit is also a result: the gate is then a scene switch or the story layer (above).
+
 Live check, one client, debug data on, copies of saves:
 
 1. Load a save from before the gate is raised (after the Harp). Run `storyflag` for 141, 349,
