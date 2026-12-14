@@ -321,7 +321,39 @@ static void check_enemy_gates(void) {
     assert(pending == SST_RECOVER_NONE);
     count = 0; // later checks count their own events
 }
+// docs/world-sync.md risk 7: a save from an older build that shared 293 (Pumm job 2 taken) holds
+// 293 without its own 292 (job 1 done). 293 is local now. Pinned behaviour on join: the bridge's
+// logical_flags pass skips non-shared IDs before reading the save, so 293 is neither learned nor
+// announced, and the save is never written for 292/293/294/296/368 (no clear, no repair). A raw 293
+// from an older peer or a host cache that still holds it is refused. Shared 290/291 travel as usual.
+static void check_pumm_293_without_292(void) {
+    static SstWorld w; memset(&w, 0, sizeof w);
+    static uint8_t save[SST_WORLD_BYTES]; memset(save, 0, sizeof save);
+    const unsigned chain[] = {291, 293}, local[] = {292, 293, 294, 296, 368};
+    for (unsigned i = 0; i < 2; i++) save[chain[i] / 8] |= (uint8_t)(1u << (chain[i] % 8));
+    uint8_t before[SST_WORLD_BYTES]; memcpy(before, save, sizeof save);
+    unsigned learned = 0, written = 0;
+    for (unsigned pass = 0; pass < 2; pass++) // join: fresh world, then a second tick
+        for (unsigned id = 0; id < 1202; id++) {
+            if (!sst_world_flag_allowed(SST_WORLD_STORY, id)) continue; // logical_flags' first test
+            bool set = save[id / 8] & (1u << (id % 8));
+            if (set && sst_world_learn(&w, SST_WORLD_STORY, id)) learned++;
+            if (sst_world_pending(&w, SST_WORLD_STORY, id) && !set) written++;
+        }
+    assert(learned == 1 && (w.known[SST_WORLD_STORY][291 / 8] & (1u << (291 % 8)))); // only 291
+    for (unsigned i = 0; i < 5; i++) {
+        unsigned id = local[i];
+        assert(!(w.known[SST_WORLD_STORY][id / 8] & (1u << (id % 8)))); // never announced
+        assert(!sst_world_receive(&w, SST_WORLD_STORY, id, 1));          // never admitted
+        assert(!sst_world_pending(&w, SST_WORLD_STORY, id));
+    }
+    assert(!written && !memcmp(before, save, sizeof save)); // 293 kept, 292 not repaired
+    // A teammate on the current build announces 291 and 290: admitted as usual, 293 untouched.
+    assert(sst_world_receive(&w, SST_WORLD_STORY, 290, 1) && sst_world_pending(&w, SST_WORLD_STORY, 290));
+    assert(sst_world_receive(&w, SST_WORLD_STORY, 291, 1));
+}
 int main(void) {
+    check_pumm_293_without_292();
     check_observe_without_sender();
     check_scene_catchup();
     check_file_epoch();
