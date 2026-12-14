@@ -3,7 +3,7 @@
   "engine_tree": "f4449b1992c72ebe90ef16cee57786830cea3a3a",
   "engine_patches": 131,
   "native_file_sha256": {
-    "client/Makefile": "909a6b69cf16d46f383779285777a8562b5436e43f35e55599e17cca03e6b438",
+    "client/Makefile": "d076019dd7475c9db0619247426b76eae03b60c91fd175b7710c8c9f9722864b",
     "client/src/sst_animation.c": "a0e2799fa417033c65f7d05652e7f4f48e571d9b63b2842f27291f6c92b6fe8c",
     "client/src/sst_animation.h": "9a45eb9edb4f93dad5aaf5f7718a7bba52df9ff8faeed2dac72d5b9e74ed7dde",
     "client/src/sst_avatar.c": "1975c25019362194b4ab29d075852763de71a0e89d6d59001df1f71f74a29234",
@@ -46,7 +46,7 @@
     "client/src/sst_pose_buffer.h": "0afbc5e18c02688fa9d119b75ddf17556b025778f1a749557b9284ffe36aa496",
     "client/src/sst_pose_probe.c": "4c8a1115b19c03d1297c239a53f72076fa57dcf2bde1e959de0ae895feb04690",
     "client/src/sst_pose_probe.h": "d6cfeaf3ce309239c5522c124a1441ca14f34e7b004c2d59373a4745983adc2a",
-    "client/src/sst_props.c": "3c144822082831391dec9688dbc6cc352ec62da76860b2ba4ffaf1ab240e0a0a",
+    "client/src/sst_props.c": "30a833812ba9b17675f88b913395cb937f107d3ed313fd1a74498a41c91360ed",
     "client/src/sst_props.h": "63d8fd271dfcd309c707b5f5bc29c11144e6e796aca10b05d364d31d37443e62",
     "client/src/sst_remote.c": "f27d6a3c4bdd17b59a90809eba01d2c00a3d44252cb6eb43ee269ae8ff60c924",
     "client/src/sst_remote.h": "f36c794aadf0ff9fed41c1db94c46bba4bf985dc677d6ac395b2fc785852c3f3",
