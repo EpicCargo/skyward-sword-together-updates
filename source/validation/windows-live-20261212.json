@@ -91,5 +91,25 @@
       "story_trial": "research finding (Gate of Time candidates; analysis in docs/world-sync.md)",
       "event_trace": "research finding ([sst-event] rows captured)"
     }
+  },
+  "build_811c9c6": {
+    "build": "811c9c6 (CI windows-runtime incl. network helpers), ARTIFACT-SHA256 verified",
+    "date": "2026-12-13",
+    "results": {
+      "notices": "pass",
+      "carry": "pass",
+      "death_carry": "pass",
+      "memory-ab": "pass",
+      "udp-blocked": "pass",
+      "carry_warp": "pass",
+      "story_skykeep": "pass",
+      "story_transport": "pass",
+      "story_local_never": "pass",
+      "story_gate_22": "pass",
+      "save_bind": "pass",
+      "quest_hold": "pass",
+      "teleport_refusal": "pass"
+    },
+    "not_finished": "story_trial / event_trace research items: memory guard stopped the run (Windows free 1627 MiB < 3072 MiB) while builds ran"
   }
 }
