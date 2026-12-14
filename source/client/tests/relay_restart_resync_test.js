@@ -30,7 +30,7 @@ const RESERVED = [35, 326, 553];
 for (const id of STORY) assert.strictEqual(policy.get(id), 'shared', `story ${id}`);
 for (const id of LOCAL) assert.strictEqual(policy.get(id), 'local', `story ${id}`);
 for (const id of RESERVED) assert.strictEqual(policy.get(id), 'reserved-reward', `story ${id}`);
-const ITEM = [9, 10, 56], SCENE = [1, 5, 130]; // reviewed shared ownership bits and plain scene switches
+const ITEM = [9, 10, 56], SCENE = [1, 5, 130, 2, 6, 900]; // reviewed shared ownership bits and plain scene switches
 const allowed = (kind, index) => kind === 0 ? policy.get(index) === 'shared' : kind === 1 ? ITEM.includes(index) : SCENE.includes(index);
 const CHESTS = new Map([[2, 10], [15, 94]]); // catalogued pairs (server/reward-catalogue.json)
 const key = (kind, index) => kind * 65536 + index;
@@ -43,6 +43,28 @@ class Player {
     this.native = new Set(); this.known = new Set(); this.offline = new Set();
     this.chests = new Map(); this.receipts = new Set(); this.granted = new Map();
     this.c = null; this.liveChests = 0; this.live = new Map(); this.flagsIn = [];
+    // Game-restart model (engine bridge, see restart_resync_test.c): received flags wait while
+    // `hold` (loading, event) or, for scene switches, until their table is loaded; scene switches
+    // set offline rise into catch-up (only once this save was online) instead of being learned;
+    // the scene history file keeps admitted, loaded-table switches; the outage carry file (engine
+    // 0132) keeps held flags and offline switches across a game restart.
+    this.hold = false; this.table = null; this.pending = new Set();
+    this.history = new Set(); this.catchup = new Set(); this.armed = false; this.restored = null;
+  }
+  online() { return !!(this.c && !this.c.closed); }
+  waits(k) { return this.hold || (k >>> 16 === 2 && this.table !== null && (k & 0xffff) >> 7 !== this.table); }
+  tick() {
+    for (const k of [...this.pending]) if (!this.waits(k)) { this.pending.delete(k); this.native.add(k); if (k >>> 16 === 2) this.history.add(k); }
+  }
+  // The game process exits during an outage and starts again; carry=false is the build before 0132.
+  restart(carry) {
+    assert.ok(!this.online());
+    const file = carry && (this.pending.size || this.catchup.size || this.armed || this.restored)
+      ? { pending: new Set([...this.pending, ...(this.restored || [])]), rose: new Set(this.catchup), armed: this.armed } : null;
+    this.known = new Set(); this.pending = new Set(); this.offline = new Set(); this.chests = new Map();
+    this.catchup = new Set(); this.armed = false; this.hold = false; this.table = null; this.restored = null;
+    this.session = Buffer.alloc(16); this.session.writeUInt32LE(sessions++); // a new process, a new session id
+    if (file) { this.catchup = file.rose; this.armed = file.armed; this.restored = file.pending; }
   }
   send(type, body = Buffer.alloc(0)) { this.c.sock.write(frame(type, body)); }
   sendFlag(k) {
@@ -57,10 +79,14 @@ class Player {
     for (const k of [...this.known].sort((a, b) => a - b)) this.sendFlag(k);
     for (const [index, item] of this.chests) this.sendChest(index, item);
   }
-  progress(kind, index) {
+  progress(kind, index, otherTable = false) {
     const k = key(kind, index);
     this.native.add(k);
-    if (allowed(kind, index) && !this.known.has(k)) { this.known.add(k); this.sendFlag(k); }
+    if (kind === 2 && !this.online()) { if (this.armed && allowed(kind, index)) this.catchup.add(k); return; }
+    if (allowed(kind, index) && !this.known.has(k)) {
+      this.known.add(k); this.sendFlag(k);
+      if (kind === 2 && !otherTable) this.history.add(k);
+    }
   }
   open(index) {
     const item = CHESTS.get(index);
@@ -71,7 +97,7 @@ class Player {
     if (type === T.FLAG && body.length === 6) {
       const kind = body[2], index = body.readUInt16LE(3), k = key(kind, index);
       this.flagsIn.push(k);
-      if (body[5] === 1 && allowed(kind, index)) { this.known.add(k); this.native.add(k); } // applied on the next tick
+      if (body[5] === 1 && allowed(kind, index)) { this.known.add(k); this.pending.add(k); this.tick(); }
     } else if (type === T.CHEST && body.length === 6) {
       const from = body.readUInt16LE(0), index = body.readUInt16LE(2), item = body.readUInt16LE(4);
       if (CHESTS.get(index) !== item) return;
@@ -93,12 +119,21 @@ class Player {
           const len = c.buf.readUInt32LE(0), type = c.buf[4], body = Buffer.from(c.buf.subarray(5, 4 + len));
           c.buf = c.buf.subarray(4 + len);
           if (type === T.WELCOME) {
-            // sst_net WELCOME: queued flags, then a tagged WORLD_REQUEST and RESYNC; the bridge announces.
+            // sst_net WELCOME: queued flags, then a tagged WORLD_REQUEST and RESYNC. The bridge's
+            // next tick relearns the save's story/item bits and the scene history's still-owned
+            // switches (saved tables are never bulk announced), hands over carried held flags,
+            // announces everything known, then arms and flushes offline scene catch-up.
             for (const k of this.offline) this.send(T.FLAG, Buffer.from([k >>> 16, k & 0xff, (k >>> 8) & 0xff, 1]));
             this.offline.clear();
             const cookie = Buffer.alloc(4); cookie.writeUInt32LE(pings++);
             this.send(T.WORLD_REQUEST, cookie); this.send(T.RESYNC);
+            for (const k of this.native) if ((k >>> 16 < 2 && allowed(k >>> 16, k & 0xffff)) || (k >>> 16 === 2 && this.history.has(k))) this.known.add(k);
+            for (const k of this.restored || []) { this.known.add(k); this.pending.add(k); }
+            this.restored = null; this.tick();
             this.announce();
+            this.armed = true;
+            for (const k of this.catchup) if (this.native.has(k) && !this.known.has(k)) { this.known.add(k); this.sendFlag(k); this.history.add(k); }
+            this.catchup.clear();
             resolve(this);
             continue;
           }
@@ -244,9 +279,63 @@ async function scenario(persist) {
     'local/reserved IDs stay personal; each reward granted once');
 }
 
+// A game restarted during a link outage (docs/world-sync.md). Relay up: a guest holding received
+// flags loses its link and its game restarts; WORLD_REQUEST replays the relay cache. Relay and every
+// game restarted: story/item bits come back from the setter's save, a scene switch set in another
+// table and a switch set offline exist only in one save; without the outage carry (engine 0132)
+// they are lost, with it they converge.
+async function gameRestart(carry) {
+  const label = carry ? 'with outage carry' : 'without outage carry';
+  const [host, g1, g2] = ['host', 'guest1', 'guest2'].map(n => new Player(n));
+  const team = [host, g1, g2];
+  const closed = async ps => { for (let i = 0; i < 100 && ps.some(p => p.online()); i++) await wait(10); };
+  let r = await startRelay(null);
+  for (const p of team) await p.connect(r.port);
+  g2.hold = true;
+  g1.progress(0, STORY[5]); g1.progress(1, ITEM[2]); g1.progress(2, SCENE[2]);
+  await settle(team);
+  assert.ok(g2.pending.has(key(0, STORY[5])) && !g2.native.has(key(0, STORY[5])), 'held, not applied');
+  g2.drop(); await closed([g2]);
+  g2.restart(carry);
+  await g2.connect(r.port); await settle(team);
+  for (const k of [key(0, STORY[5]), key(1, ITEM[2]), key(2, SCENE[2])]) assert.ok(g2.native.has(k), `${label}: relay replay ${k}`);
+  // Now everyone: g2 holds again, g1 is in table 0 (the host's other-table switch waits there).
+  g2.hold = true; g1.table = 0;
+  host.progress(2, SCENE[5], true);          // table 7, not the host's loaded table: no history
+  g1.progress(0, STORY[6]); g1.progress(2, SCENE[3]);
+  await settle(team);
+  assert.ok(g1.pending.has(key(2, SCENE[5])) && g2.pending.has(key(2, SCENE[5])));
+  for (const p of team) p.drop();
+  await closed(team);
+  await new Promise(done => r.relay.server.close(done));
+  host.progress(2, SCENE[4]);                // offline, armed: catch-up only
+  for (const p of team) p.restart(carry);
+  r = await startRelay(null);
+  await g2.connect(r.port); await settle([g2]);
+  await host.connect(r.port); await g1.connect(r.port);
+  await settle(team);
+  const lost = [];
+  for (const p of team) for (const k of [key(0, STORY[6]), key(2, SCENE[3]), key(2, SCENE[4]), key(2, SCENE[5])])
+    if (!p.native.has(k)) lost.push(`${p.name}:${k >>> 16}:${k & 0xffff}`);
+  if (carry) {
+    assert.deepStrictEqual(lost, [], `${label}: lost ${lost}`);
+    expectConverged(team, label);
+  } else {
+    // The pre-0132 loss this pins: the other-table switch (only pending on g1/g2) and the offline one.
+    assert.deepStrictEqual(lost.sort(), ['guest1:2:6', 'guest1:2:900', 'guest2:2:6', 'guest2:2:900'], `${label}: ${lost}`);
+  }
+  for (const p of team) p.drop();
+  await wait(50);
+  await new Promise(done => r.relay.server.close(done));
+  console.log(`ok  ${label}: held flags replayed after a guest restart; ` +
+    (carry ? 'every game and the relay restarted: converged' : 'every game restarted: other-table and offline switches lost (pinned)'));
+}
+
 (async () => {
   await scenario(true);
   await scenario(false);
+  await gameRestart(false);
+  await gameRestart(true);
   fs.rmSync(scratch, { recursive: true, force: true });
   console.log('relay restart resync PASS');
 })().catch(e => { console.error(e); fs.rmSync(scratch, { recursive: true, force: true }); process.exit(1); });

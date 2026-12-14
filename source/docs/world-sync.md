@@ -86,8 +86,10 @@ the loaded save (a reload without saving drops it) and pass `sst_world_learn` (p
 protection, not already known); it is then sent and, for the loaded table, recorded in scene
 history, like a live rise. The queue only accumulates after an online pass in the current
 save-file epoch. Solo play before the first connection and pre-existing saved tables are never
-sent. The title-screen epoch edge and runtime reset clear the queue and the arming. Scope: one
-process. Switches set while the game was closed are not recovered. Changes made with progress
+sent. The title-screen epoch edge and runtime reset clear the queue and the arming. A game
+restarted during the outage keeps the queue and its arming through the outage carry file (engine
+0132, see "Game restarted during an outage"). Switches set while the game was closed are not
+recovered. Changes made with progress
 sharing off are not sampled offline, which matches the online behavior. The queue goes to the
 next session joined, even if that is a different room.
 
@@ -110,9 +112,35 @@ OR-merges and forwards only new bits, so the union reaches everyone in any join 
 
 Tests: `client/tests/restart_resync_test.c` drives the real host frame by frame with a model of
 the bridge. `client/tests/relay_restart_resync_test.js` SIGKILLs a relay mid-session, with and
-without `--state-dir`. Not covered: a game restarted during the outage. It loses received
-flags it had not applied yet, and offline scene switches; a teammate who still has them sends
-them again.
+without `--state-dir`. Both also restart games during an outage (below).
+
+### Game restarted during an outage (engine 0132, CPU check 2026-12-13)
+
+A restart loses the bridge's memory; the save and `save_0/sst-scenes-v1.bin` stay. Story and item
+bits come back because every set shared bit of the save is learned and announced again. Scene
+switches come back only through the scene history, which records loaded-table switches that were
+sent or applied. The tests found two real losses before 0132:
+
+- Scene switches set offline (catch-up queue) and saved, then a restart before reconnecting. No
+  teammate ever had them, so nobody sent them again. Switches set after the restart were not
+  queued either (the new process was not armed).
+- A switch that rose in a saved table other than the loaded one is not recorded in history. If
+  every teammate who received it still held it (loading, event, or its table not loaded) and every
+  game and the host restarted, nobody had it any more.
+
+With the host or relay still up, held flags were never lost: WORLD_REQUEST replays its cache.
+
+Engine 0132 keeps `save_0/sst-outage-v1.bin` (about 2.6 KiB, fixed size, checksummed) while the
+link is down: the offline scene queue, its arming, teammates' flags received but not applied, and
+the session key. A new process reads it on its first ready gameplay frame, before writing
+anything: the scene queue is restored and armed again, and the next online pass flushes it with the
+usual "still set in the loaded save" and admission checks. The held flags are handed over only if
+the first session joined is the same host, port, room and team; they go through
+`sst_world_receive` again, so policy and receipt protection apply. The file is removed on the first
+online pass. A damaged file is ignored and replaced. Limits: like the scene history, the file is
+per save folder, not per save slot. A restart that loads another slot can flush the queue into
+that slot's session, but only for bits that slot also has set. A game closed while online writes
+no file (the host replays the cache). Chest claims received but not granted are not carried.
 
 ## Late joiner story application (audit 2026-12-11)
 
@@ -271,7 +299,11 @@ gear by receipt, Triforces. The 120 and 22 gates hold. Open risks, most serious 
    so this is a repeat step, not a lock. Check: `storyflag 48 1` on a save without the pillar.
 7. **Pumm chain order (b). Fixed by policy.** 293 (job 2 taken) is now local, so it can no
    longer arrive before the player's own 292. Each player walks jobs 1 to 3 in vanilla order.
-   Not checked: a save that already received 293 without 292 from an older build.
+   A save that already received 293 without 292 from an older build (pinned in `world_test`,
+   2026-12-13): on join nothing changes in the save. 293 stays set and 292 is not repaired. 293 is
+   neither learned nor announced, and a raw 293 from an older peer or host cache is refused; 290
+   and 291 travel as usual. What Pumm offers on such a save is in-game behaviour and was not
+   checked live.
 
 ### Carried quest items: per case
 

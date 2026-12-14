@@ -9,8 +9,11 @@
 //   - a forwarded RESYNC from a teammate also announces;
 //   - FLAG -> sst_world_receive; a tick applies pending bits the save lacks;
 //   - CHEST -> sst_chest_receive; the native grant runs once, guarded by the personal receipt.
-// A host restart loses the host's whole cache (it is never persisted). Link LIB minus sst_host.c.
+// A host restart loses the host's whole cache (it is never persisted). A game restart during an
+// outage loses the client's memory; the save, the scene history file and the outage carry file
+// (engine 0132: held flags and offline scene switches) remain. Link LIB minus sst_host.c.
 #include "../src/sst_host.c"
+#include "../src/sst_scene_history.h"
 #include <assert.h>
 
 enum { PLAYERS = 4, OFFLINE_MAX = 4096 };
@@ -25,6 +28,18 @@ typedef struct {
     struct { uint8_t kind; uint16_t bit; } offline[OFFLINE_MAX];
     unsigned offline_n;
     unsigned applied;
+    // Game-restart model (engine bridge): flags are held (loading, event, temporary inventory)
+    // while `hold`; scene switches rise into the real offline catch-up while the link is down;
+    // the scene history file keeps admitted scene switches across a restart.
+    bool hold;
+    int table; // loaded scene table + 1; received scene bits apply only there (0: any, a shortcut)
+    SstSceneCatchup catchup;
+    uint16_t scene_base[26][8];
+    SstSceneHistory history;
+    // Outage carry file (engine patch 0132): written on offline ticks, restored by a new process.
+    char carry_path[96], session_key[32];
+    SstOutageCarry carry;  // restored by this process, pending flags not handed over yet
+    bool carry_restore;
 } RPlayer;
 
 static Host *h;
@@ -51,6 +66,8 @@ static void reset(void) {
         const char *name = P[i].name;
         memset(&P[i], 0, sizeof P[i]);
         P[i].name = name;
+        snprintf(P[i].carry_path, sizeof P[i].carry_path, "/tmp/sst-outage-test-%ld-%u.bin", (long)getpid(), i);
+        assert(sst_outage_remove(P[i].carry_path));
     }
     next_id = 1;
     host_up();
@@ -80,11 +97,39 @@ static void announce(RPlayer *p) {
     sst_chest_announce(&p->chests, send_chest, p);
 }
 
-// The player sets a native bit (story/item/scene progress) during gameplay.
+static void scene_table(const RPlayer *p, uint16_t now[26][8]) {
+    for (unsigned t = 0; t < 26; t++) for (unsigned w = 0; w < 8; w++) {
+        unsigned byte = (t * 128 + w * 16) / 8;
+        now[t][w] = (uint16_t)(p->native[SST_WORLD_SCENE][byte] | p->native[SST_WORLD_SCENE][byte + 1] << 8);
+    }
+}
+// One scene sample. Online: tables() moves the baseline (rises were learned by the caller).
+// Offline: the bridge's offline_scenes() queues rises in the real SstSceneCatchup.
+static void scene_sample(RPlayer *p) {
+    uint16_t now[26][8]; scene_table(p, now);
+    if (p->peer) memcpy(p->scene_base, now, sizeof now);
+    else sst_scene_catchup_observe(&p->catchup, p->scene_base, true, (const uint16_t (*)[8])now, false);
+}
+// The player sets a native bit (story/item/scene progress) during gameplay. A scene switch is
+// learned, sent and recorded in the scene history only online; offline it rises into catch-up.
 static void progress(RPlayer *p, unsigned kind, unsigned b) {
     set(p->native[kind], b);
-    if (sst_world_learn(&p->world, kind, b)) send_flag(p, kind, b);
+    if (kind == SST_WORLD_SCENE && !p->peer) { scene_sample(p); return; }
+    if (sst_world_learn(&p->world, kind, b)) {
+        send_flag(p, kind, b);
+        if (kind == SST_WORLD_SCENE) sst_scene_history_record(&p->history, &p->world, b);
+    }
+    if (kind == SST_WORLD_SCENE) scene_sample(p);
 }
+// A scene switch that rises in a saved table other than the loaded one: learned and sent, but
+// the bridge records history only for the loaded table (its live metadata is the proof).
+static void progress_other_table(RPlayer *p, unsigned b) {
+    assert(p->peer);
+    set(p->native[SST_WORLD_SCENE], b);
+    if (sst_world_learn(&p->world, SST_WORLD_SCENE, b)) send_flag(p, SST_WORLD_SCENE, b);
+    scene_sample(p);
+}
+static void catchup_send(unsigned b, void *user) { send_flag(user, SST_WORLD_SCENE, b); }
 // The player opens a reward container: their own native grant and receipt, then the claim.
 static void open_reward(RPlayer *p, unsigned index, uint16_t item) {
     SstChestReward r = {.index = (uint16_t)index, .item = item};
@@ -111,8 +156,27 @@ static void connect_player(RPlayer *p) {
     uint8_t cookie[4]; sst_udp_put32(cookie, next_cookie++);
     receive_frame(h, p->peer, WORLD_REQUEST, cookie, sizeof cookie);
     receive_frame(h, p->peer, RESYNC, cookie, 0); // an empty body (the socket path never passes NULL)
-    // The bridge's next tick sees a new net generation (same session key): announce everything.
+    // The bridge's next tick: logical_flags learns every set story/item bit of the save; the
+    // scene history recovers admitted, still-owned switches (saved tables are never bulk
+    // announced); a new net generation announces everything known; tables() arms catch-up and
+    // flushes offline rises that are still owned.
+    for (unsigned k = SST_WORLD_STORY; k <= SST_WORLD_ITEM; k++)
+        for (unsigned b = 0; b < SST_WORLD_BITS; b++)
+            if (bit(p->native[k], b)) sst_world_learn(&p->world, k, b);
+    sst_scene_history_recover(&p->history, p->native[SST_WORLD_SCENE], &p->world);
+    // First online pass of a restarted process: carried pending flags of the same session re-enter
+    // through sst_world_receive; the file is removed (the host and teammates take over again).
+    snprintf(p->session_key, sizeof p->session_key, "room/team");
+    if (p->carry_restore) {
+        sst_outage_restore_pending(&p->carry, p->session_key, &p->world);
+        p->carry_restore = false;
+    }
+    assert(sst_outage_remove(p->carry_path));
     announce(p);
+    uint16_t now[26][8]; scene_table(p, now);
+    sst_scene_catchup_arm(&p->catchup);
+    sst_scene_catchup_flush(&p->catchup, &p->world, (const uint16_t (*)[8])now, catchup_send, p);
+    memcpy(p->scene_base, now, sizeof now);
 }
 // A guest that loses its link while the host keeps running.
 static void disconnect_player(RPlayer *p) {
@@ -155,12 +219,15 @@ static bool deliver(RPlayer *p) {
 // The bridge's apply pass (an ordinary gameplay tick): pending flags the save lacks are set once;
 // proven rewards without a personal receipt are granted once and record that receipt.
 static void tick(RPlayer *p) {
-    for (unsigned k = 0; k < SST_WORLD_KINDS; k++)
+    for (unsigned k = 0; k < SST_WORLD_KINDS && !p->hold; k++)
         for (unsigned b = 0; b < SST_WORLD_BITS; b++) {
             if (!sst_world_pending(&p->world, k, b)) continue;
+            if (k == SST_WORLD_SCENE && p->table && (int)(b / 128) != p->table - 1) continue;
             if (!bit(p->native[k], b)) { set(p->native[k], b); p->applied++; }
             sst_world_applied(&p->world, k, b);
+            if (k == SST_WORLD_SCENE) sst_scene_history_record(&p->history, &p->world, b);
         }
+    if (!p->hold) scene_sample(p);
     for (unsigned i = 0; i < SST_CHESTS; i++)
         if (p->chests.item[i] && !p->receipt[i]) { p->receipt[i] = 1; p->granted[i]++; }
 }
@@ -363,6 +430,153 @@ static void rewards_not_regranted(void) {
     fprintf(stderr, "  rewards: two restarts, each player granted each reward once\n");
 }
 
+// Every online player owns this bit in their save (not only "someone knows it").
+static void expect_everyone(const char *what, unsigned kind, unsigned b) {
+    for (unsigned i = 0; i < PLAYERS; i++) {
+        if (!P[i].peer || bit(P[i].native[kind], b)) continue;
+        fprintf(stderr, "  %s: %s lacks kind %u bit %u\n", what, P[i].name, kind, b);
+        assert(!"progress lost across a game restart");
+    }
+}
+// The game process exits during an outage and starts again: everything in memory is gone (known,
+// pending, chest cache, the offline flag queue, the scene catch-up queue and its arming). The save
+// (native bits, receipts) and the scene history file stay. The bridge then runs offline.
+static void game_restart(RPlayer *p) {
+    assert(!p->peer);
+    // The dying process's last offline tick left the carry file equal to what it would lose.
+    static SstOutageCarry out;
+    sst_outage_capture(&out, &p->catchup, &p->world, p->session_key);
+    if (p->carry_restore) sst_outage_merge_pending(&out, &p->carry);
+    assert(sst_outage_empty(&out) ? sst_outage_remove(p->carry_path) : sst_outage_save(&out, p->carry_path));
+    memset(&p->world, 0, sizeof p->world); memset(&p->chests, 0, sizeof p->chests);
+    p->offline_n = 0; p->hold = false; p->table = 0;
+    sst_scene_catchup_reset(&p->catchup);
+    scene_table(p, p->scene_base); // first ready sample primes on the loaded save
+    // The new process's first ready gameplay frame: queue carried rises and restore the arming.
+    SstHistoryResult r = sst_outage_load(&p->carry, p->carry_path);
+    assert(r == SST_HISTORY_OK || r == SST_HISTORY_MISSING);
+    p->carry_restore = r == SST_HISTORY_OK;
+    if (p->carry_restore) sst_outage_restore_scenes(&p->carry, &p->catchup);
+}
+
+// 6. A guest holds received flags (loading, event), loses its link, and its game restarts before
+// they were applied. The host kept running: WORLD_REQUEST replays its cache on reconnect.
+static void restart_with_held_flags_host_alive(void) {
+    start_session(3);
+    P[G2].hold = true;
+    progress(&P[G1], SST_WORLD_STORY, story[7]);
+    progress(&P[G1], SST_WORLD_ITEM, item[4]);
+    progress(&P[G1], SST_WORLD_SCENE, scene[2]);
+    settle();
+    assert(sst_world_pending(&P[G2].world, SST_WORLD_STORY, story[7]) && !bit(P[G2].native[SST_WORLD_STORY], story[7]));
+    disconnect_player(&P[G2]);
+    game_restart(&P[G2]);
+    connect_player(&P[G2]); settle();
+    expect_everyone("held flags, host alive", SST_WORLD_STORY, story[7]);
+    expect_everyone("held flags, host alive", SST_WORLD_ITEM, item[4]);
+    expect_everyone("held flags, host alive", SST_WORLD_SCENE, scene[2]);
+    expect_converged("held flags, host alive");
+    fprintf(stderr, "  held flags, game restarted, host alive: replayed by WORLD_REQUEST\n");
+}
+
+// 7. Every teammate restarted too (host process included): nobody's memory survives. Story and
+// item bits come back from the setter's save; scene switches only from a scene history file.
+static void restart_with_held_flags_everyone_restarted(void) {
+    start_session(3);
+    P[G2].hold = true;
+    P[G1].table = 1 + scene[3] / 128; // G1 is elsewhere: the host's switch waits for its table
+    progress(&P[G1], SST_WORLD_STORY, story[8]);
+    progress(&P[G1], SST_WORLD_ITEM, item[3]);
+    progress(&P[G1], SST_WORLD_SCENE, scene[3]);        // loaded table: recorded in G1's history
+    progress_other_table(&P[HOST], scene[4]);            // other table: in the host's save only
+    settle();
+    for (unsigned i = G1; i <= G2; i++)
+        assert(sst_world_pending(&P[i].world, SST_WORLD_SCENE, scene[4]) && !bit(P[i].native[SST_WORLD_SCENE], scene[4]));
+    host_restart();
+    for (unsigned i = 0; i < 3; i++) game_restart(&P[i]);
+    connect_player(&P[G2]); settle();
+    connect_player(&P[HOST]); connect_player(&P[G1]); settle();
+    expect_everyone("everyone restarted", SST_WORLD_STORY, story[8]);
+    expect_everyone("everyone restarted", SST_WORLD_ITEM, item[3]);
+    expect_everyone("everyone restarted", SST_WORLD_SCENE, scene[3]);
+    expect_everyone("everyone restarted", SST_WORLD_SCENE, scene[4]);
+    expect_converged("everyone restarted");
+    fprintf(stderr, "  held flags, every game and the host restarted: converged\n");
+}
+
+// 8. Scene switches set offline (after this save was online) and saved, then the game restarts
+// before the link is back; one more switch after the restart, still offline. No teammate ever had
+// them, so only the setter can announce them.
+static void offline_scenes_then_restart(void) {
+    static const unsigned extra[] = {2, 6, 131};
+    for (unsigned i = 0; i < 3; i++) assert(sst_world_flag_allowed(SST_WORLD_SCENE, extra[i]));
+    start_session(3);
+    disconnect_player(&P[G1]);
+    progress(&P[G1], SST_WORLD_SCENE, extra[0]);
+    progress(&P[G1], SST_WORLD_SCENE, extra[1]);
+    assert(sst_scene_catchup_pending(&P[G1].catchup));
+    game_restart(&P[G1]);
+    progress(&P[G1], SST_WORLD_SCENE, extra[2]);
+    connect_player(&P[G1]); settle();
+    for (unsigned i = 0; i < 3; i++) expect_everyone("offline scenes then restart", SST_WORLD_SCENE, extra[i]);
+    expect_converged("offline scenes then restart");
+    fprintf(stderr, "  offline scene switches, game restarted before reconnect: announced\n");
+}
+
+// 9. Carry edges: two restarts before the link returns keep held flags and offline switches; a
+// switch reloaded away without saving is dropped; the carry of another session is not handed over;
+// a damaged file is refused (nothing restored, the game still starts); an outage that ends in the
+// same process removes the file.
+static void outage_carry_edges(void) {
+    assert(sst_world_flag_allowed(SST_WORLD_SCENE, 7) && sst_world_flag_allowed(SST_WORLD_SCENE, 9));
+    start_session(3);
+    P[G2].hold = true;
+    progress(&P[G1], SST_WORLD_STORY, story[9]);
+    settle();
+    disconnect_player(&P[G2]);
+    progress(&P[G2], SST_WORLD_SCENE, 7);
+    progress(&P[G2], SST_WORLD_SCENE, 9);
+    game_restart(&P[G2]);
+    P[G2].native[SST_WORLD_SCENE][9 / 8] &= (uint8_t)~(1u << (9 % 8)); // reloaded without saving
+    game_restart(&P[G2]);
+    assert(sst_world_pending(&P[G2].world, SST_WORLD_STORY, story[9]) == false); // still carried only
+    assert(P[G2].carry_restore && bit(P[G2].carry.pending[SST_WORLD_STORY], story[9]));
+    host_restart(); // nobody else can replay story[9] to G2 now, except G1's own save
+    for (unsigned i = 0; i < 2; i++) game_restart(&P[i]);
+    P[G1].native[SST_WORLD_STORY][story[9] / 8] &= (uint8_t)~(1u << (story[9] % 8)); // G1 never saved it
+    connect_player(&P[G2]); settle();
+    assert(bit(P[G2].native[SST_WORLD_STORY], story[9]) && bit(P[G2].native[SST_WORLD_SCENE], 7));
+    assert(!bit(P[G2].native[SST_WORLD_SCENE], 9) && !h->flags[2 * 65536 + 9]);
+    connect_player(&P[G1]); connect_player(&P[HOST]); settle();
+    expect_everyone("carry edges", SST_WORLD_STORY, story[9]);
+    expect_everyone("carry edges", SST_WORLD_SCENE, 7);
+    expect_converged("carry edges");
+    // Another session's carry: rises were cleared by the bridge's new-session reset; pending stays out.
+    static SstWorld w; static SstSceneCatchup c; static SstOutageCarry o, back;
+    memset(&w, 0, sizeof w); sst_scene_catchup_reset(&c);
+    sst_world_receive(&w, SST_WORLD_STORY, story[0], 1);
+    sst_outage_capture(&o, &c, &w, "room/team");
+    assert(!sst_outage_empty(&o) && sst_outage_save(&o, P[G3].carry_path));
+    assert(sst_outage_load(&back, P[G3].carry_path) == SST_HISTORY_OK && !memcmp(&o, &back, sizeof o));
+    memset(&w, 0, sizeof w);
+    assert(!sst_outage_restore_pending(&back, "other/team", &w) && !sst_world_pending(&w, SST_WORLD_STORY, story[0]));
+    assert(sst_outage_restore_pending(&back, "room/team", &w) == 1 && sst_world_pending(&w, SST_WORLD_STORY, story[0]));
+    // A local ID written into the file by hand is refused on restore, like on the wire.
+    back.pending[SST_WORLD_STORY][293 / 8] |= 1u << (293 % 8);
+    memset(&w, 0, sizeof w);
+    assert(sst_outage_restore_pending(&back, "room/team", &w) == 1 && !sst_world_pending(&w, SST_WORLD_STORY, 293));
+    FILE *f = fopen(P[G3].carry_path, "r+b"); assert(f);
+    fseek(f, 40, SEEK_SET); fputc(0x5a, f); fclose(f);
+    assert(sst_outage_load(&back, P[G3].carry_path) == SST_HISTORY_INVALID);
+    assert(sst_outage_remove(P[G3].carry_path) && sst_outage_remove(P[G3].carry_path));
+    assert(sst_outage_load(&back, P[G3].carry_path) == SST_HISTORY_MISSING);
+    // Unarmed, nothing queued or pending: no file is kept.
+    memset(&w, 0, sizeof w); sst_scene_catchup_reset(&c);
+    sst_outage_capture(&o, &c, &w, "room/team"); assert(sst_outage_empty(&o));
+    sst_scene_catchup_arm(&c); sst_outage_capture(&o, &c, &w, "room/team"); assert(!sst_outage_empty(&o));
+    fprintf(stderr, "  outage carry: two restarts, reload drop, other session, damaged file\n");
+}
+
 int main(void) {
     const char *names[PLAYERS] = {"host", "guest1", "guest2", "guest3"};
     for (unsigned i = 0; i < PLAYERS; i++) P[i].name = names[i];
@@ -372,8 +586,14 @@ int main(void) {
     diverging_guests();
     policy_local_and_reserved();
     rewards_not_regranted();
+    restart_with_held_flags_host_alive();
+    restart_with_held_flags_everyone_restarted();
+    offline_scenes_then_restart();
+    outage_carry_edges();
+    for (unsigned i = 0; i < PLAYERS; i++) sst_outage_remove(P[i].carry_path);
     free(h);
     puts("restart resync PASS: after a host restart, guest/host offline progress and diverging guests converge; "
-         "local and reserved-reward IDs never travel; rewards are granted once");
+         "local and reserved-reward IDs never travel; rewards are granted once; a game restarted during an "
+         "outage keeps its held flags and offline scene switches");
     return 0;
 }

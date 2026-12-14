@@ -71,10 +71,7 @@ SstHistoryResult sst_scene_history_load(SstSceneHistory *h,const char *path) {
         get32(data+12)!=GAME_TAG || get32(data+16)!=checksum(data)) return SST_HISTORY_INVALID;
     memcpy(h->bits,data+HEADER,SST_WORLD_BYTES);h->dirty=false;return SST_HISTORY_OK;
 }
-bool sst_scene_history_save(SstSceneHistory *h,const char *path) {
-    uint8_t data[FILE_BYTES]={0};memcpy(data,magic,sizeof magic);
-    put32(data+8,SST_WORLD_BITS);put32(data+12,GAME_TAG);memcpy(data+HEADER,h->bits,SST_WORLD_BYTES);
-    put32(data+16,checksum(data));
+static bool write_atomic(const char *path,const uint8_t *data,size_t size) {
     char temporary[1200];
     int flags=O_WRONLY|O_CREAT|O_EXCL;
 #ifdef _WIN32
@@ -93,7 +90,7 @@ bool sst_scene_history_save(SstSceneHistory *h,const char *path) {
     if (fd<0) return false;
     FILE *f=history_fdopen(fd,"wb");
     if (!f) {history_close(fd);remove(temporary);return false;}
-    bool ok=fwrite(data,1,sizeof data,f)==sizeof data && !fflush(f) && !history_sync(fileno(f));
+    bool ok=fwrite(data,1,size,f)==size && !fflush(f) && !history_sync(fileno(f));
     if (fclose(f)) ok=false;
     if (ok) {
 #ifdef _WIN32
@@ -108,6 +105,90 @@ bool sst_scene_history_save(SstSceneHistory *h,const char *path) {
 #endif
     }
     if (!ok) remove(temporary);
-    else h->dirty=false;
     return ok;
 }
+bool sst_scene_history_save(SstSceneHistory *h,const char *path) {
+    uint8_t data[FILE_BYTES]={0};memcpy(data,magic,sizeof magic);
+    put32(data+8,SST_WORLD_BITS);put32(data+12,GAME_TAG);memcpy(data+HEADER,h->bits,SST_WORLD_BYTES);
+    put32(data+16,checksum(data));
+    if (!write_atomic(path,data,sizeof data)) return false;
+    h->dirty=false;return true;
+}
+
+// Outage carry file: magic, bit count, game tag, checksum (same header as the history), then
+// rose | pending[kinds] | session | armed.
+static const uint8_t outage_magic[8] = {'S','S','T','O','U','T','1',0};
+#define OUTAGE_BODY (SST_WORLD_BYTES*(1+SST_WORLD_KINDS)+SST_OUTAGE_SESSION+1)
+#define OUTAGE_BYTES (HEADER+OUTAGE_BODY)
+static uint32_t outage_checksum(const uint8_t *data) {
+    uint32_t h=2166136261u;
+    for (unsigned i=0;i<OUTAGE_BYTES;i++) if (i<16 || i>=HEADER) h=(h^data[i])*16777619u;
+    return h;
+}
+static bool bit_set(const uint8_t *m,unsigned b) { return m[b/8]&(1u<<(b%8)); }
+void sst_outage_capture(SstOutageCarry *o,const SstSceneCatchup *c,const SstWorld *w,const char *session) {
+    // Runs on offline bridge ticks: plain copies. Restore re-checks every bit (policy, receipts).
+    memset(o,0,sizeof *o);
+    memcpy(o->rose,c->rose,sizeof o->rose);
+    memcpy(o->pending,w->pending,sizeof o->pending);
+    snprintf(o->session,sizeof o->session,"%s",session?session:"");
+    o->armed=c->armed;
+}
+void sst_outage_merge_pending(SstOutageCarry *dst,const SstOutageCarry *restored) {
+    for (unsigned k=0;k<SST_WORLD_KINDS;k++)
+        for (unsigned i=0;i<SST_WORLD_BYTES;i++) dst->pending[k][i]|=restored->pending[k][i];
+}
+bool sst_outage_empty(const SstOutageCarry *o) {
+    if (o->armed) return false;
+    for (unsigned i=0;i<SST_WORLD_BYTES;i++) {
+        if (o->rose[i]) return false;
+        for (unsigned k=0;k<SST_WORLD_KINDS;k++) if (o->pending[k][i]) return false;
+    }
+    return true;
+}
+unsigned sst_outage_restore_scenes(const SstOutageCarry *o,SstSceneCatchup *c) {
+    unsigned n=0;
+    for (unsigned b=0;b<SST_WORLD_BITS;b++) {
+        uint8_t mask=(uint8_t)(1u<<(b%8));
+        if (!bit_set(o->rose,b) || !sst_world_flag_allowed(SST_WORLD_SCENE,b) || (c->rose[b/8]&mask)) continue;
+        c->rose[b/8]|=mask;n++;
+    }
+    if (o->armed) c->armed=true;
+    return n;
+}
+unsigned sst_outage_restore_pending(const SstOutageCarry *o,const char *session,SstWorld *w) {
+    if (!session || !o->session[0] || strcmp(session,o->session)) return 0;
+    unsigned n=0;
+    for (unsigned k=0;k<SST_WORLD_KINDS;k++)
+        for (unsigned b=0;b<SST_WORLD_BITS;b++)
+            if (bit_set(o->pending[k],b) && sst_world_receive(w,k,b,1)) n++;
+    return n;
+}
+SstHistoryResult sst_outage_load(SstOutageCarry *o,const char *path) {
+    FILE *f=fopen(path,"rb");
+    if (!f) return errno==ENOENT?SST_HISTORY_MISSING:SST_HISTORY_IO;
+    uint8_t data[OUTAGE_BYTES+1];size_t n=fread(data,1,sizeof data,f);
+    bool error=ferror(f);if (fclose(f)) error=true;
+    if (error) return SST_HISTORY_IO;
+    if (n!=OUTAGE_BYTES || memcmp(data,outage_magic,sizeof outage_magic) || get32(data+8)!=SST_WORLD_BITS ||
+        get32(data+12)!=GAME_TAG || get32(data+16)!=outage_checksum(data)) return SST_HISTORY_INVALID;
+    const uint8_t *p=data+HEADER;
+    memset(o,0,sizeof *o);
+    memcpy(o->rose,p,SST_WORLD_BYTES);p+=SST_WORLD_BYTES;
+    for (unsigned k=0;k<SST_WORLD_KINDS;k++) {memcpy(o->pending[k],p,SST_WORLD_BYTES);p+=SST_WORLD_BYTES;}
+    memcpy(o->session,p,SST_OUTAGE_SESSION);o->session[SST_OUTAGE_SESSION-1]=0;p+=SST_OUTAGE_SESSION;
+    o->armed=*p?1:0;
+    return SST_HISTORY_OK;
+}
+bool sst_outage_save(const SstOutageCarry *o,const char *path) {
+    uint8_t data[OUTAGE_BYTES]={0};
+    memcpy(data,outage_magic,sizeof outage_magic);put32(data+8,SST_WORLD_BITS);put32(data+12,GAME_TAG);
+    uint8_t *p=data+HEADER;
+    memcpy(p,o->rose,SST_WORLD_BYTES);p+=SST_WORLD_BYTES;
+    for (unsigned k=0;k<SST_WORLD_KINDS;k++) {memcpy(p,o->pending[k],SST_WORLD_BYTES);p+=SST_WORLD_BYTES;}
+    memcpy(p,o->session,SST_OUTAGE_SESSION);p[SST_OUTAGE_SESSION-1]=0;p+=SST_OUTAGE_SESSION;
+    *p=o->armed?1:0;
+    put32(data+16,outage_checksum(data));
+    return write_atomic(path,data,sizeof data);
+}
+bool sst_outage_remove(const char *path) { return remove(path)==0 || errno==ENOENT; }
