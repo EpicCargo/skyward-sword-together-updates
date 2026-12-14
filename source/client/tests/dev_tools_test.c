@@ -71,7 +71,7 @@ int sst_net_players(SstPlayer *out,int capacity){
 }
 static void near(float a,float b){assert(fabsf(a-b)<.001f);}
 int main(void){
- travel_for_everyone();switch_report();
+ switch_report();travel_for_everyone();
  sst_dev_reset();SstDevControls c=sst_dev_controls();assert(!c.moon_jump&&!c.noclip);near(c.flight_speed,600);
  c.moon_jump=c.noclip=true;c.flight_speed=NAN;sst_dev_set_controls(c);near(sst_dev_controls().flight_speed,600);
  c.flight_speed=-1;sst_dev_set_controls(c);near(sst_dev_controls().flight_speed,50);
