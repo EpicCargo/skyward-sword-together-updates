@@ -2,7 +2,7 @@
 
 Status: the client side is implemented and tested offline (wire codec, owner change detection,
 follower ownership/ordering, steering policy, client queue, embedded host, Node relay). The
-engine bridge is engine patch 0063. **On by default** for every player since engine patch 0130
+engine bridge is engine patch 0063. **On by default** for every player since engine patch 0129
 (owner decision 2026-12-13), policy `frames`; switch: **ESC -> Multiplayer -> Sync enemy
 animations** (engine patch 0119) or `SST_ENEMY_ANIM=0`/`1`. Rate mirroring stays off by default. It covers the Bokoblin
 (0x17E) only. It has run live with two full Windows clients on one PC (Faron Woods,
@@ -238,7 +238,7 @@ trial, event or native menu. It never runs on the intervening per-frame `follow_
 ### How to run
 
 The switch is the Multiplayer tab checkbox **Sync enemy animations** (saved as
-`sst_sync_enemy_anim`, default on since engine 0130), with **Also match animation speed** under it for rate mirroring
+`sst_sync_enemy_anim`, default on since engine 0129), with **Also match animation speed** under it for rate mirroring
 (`sst_sync_enemy_anim_rate`, default off; only acts while animation sync is on). Both are greyed out
 unless enemy damage and movement sharing are on. A set, non-empty `SST_ENEMY_ANIM` / `SST_ENEMY_RATE`
 overrides the saved value for that session in both directions (exactly `1` = on, anything else = off)
@@ -435,7 +435,7 @@ Fixed in this audit:
 
 ### Before ENEMY_ANIM can be on by default
 
-The owner turned it on by default on 2026-12-13 (engine 0130, policy `frames`, rate mirroring still
+The owner turned it on by default on 2026-12-13 (engine 0129, policy `frames`, rate mirroring still
 off). The items below were the open risks at that decision and still want a live look
 (the CPU-side parts of 2–4 were done 2026-12-13):
 

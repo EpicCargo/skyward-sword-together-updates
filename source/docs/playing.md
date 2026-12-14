@@ -355,7 +355,7 @@ Not yet tried on two separate PCs.
 
 <!-- Sources: client/src/sst_game.c (sst_game_enemy_anim, sst_game_enemy_anim_rate, sst_game_env_switch;
 settings sst_sync_enemy_anim, sst_sync_enemy_anim_rate); client/src/sst_enemy_anim.c (sst_anim_reset,
-sst_anim_rate_forget); engine-patches/0119 and 0130 (engine/runtime/hle/sst_world.c enemy_anim reads both per tick;
+sst_anim_rate_forget); engine-patches/0119 and 0129 (engine/runtime/hle/sst_world.c enemy_anim reads both per tick;
 engine/runtime/ui/multiplayer_tab.mm checkboxes); docs/enemy-animation-sync.md "How to run";
 client/tests/unit.c test_settings, client/tests/enemy_anim_test.c test_runtime_toggle. -->
 

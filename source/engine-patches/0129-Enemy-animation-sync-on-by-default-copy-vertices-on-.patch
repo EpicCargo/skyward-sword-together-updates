@@ -1,4 +1,4 @@
-From c6f6110be228d2b25cd394a70bf425043615e7f1 Mon Sep 17 00:00:00 2001
+From b3142143b3676bc1cb74e2580030172c6b5ca742 Mon Sep 17 00:00:00 2001
 From: SST continuation <sst-continuation@localhost>
 Date: Sun, 13 Dec 2026 19:43:04 -0500
 Subject: [PATCH] Enemy animation sync on by default; copy vertices on every PC

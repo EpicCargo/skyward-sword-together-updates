@@ -54,7 +54,7 @@ Also open for a live look: the [streamed skeleton checklist](docs/streamed-skele
 
 ## 3. Open decisions waiting for the owner
 
-Copied vertices and ENEMY_ANIM were decided on 2026-12-13 (engine 0130). The rest are unchanged and
+Copied vertices and ENEMY_ANIM were decided on 2026-12-13 (engine 0129). The rest are unchanged and
 opt-in or at their current default until you decide.
 
 - **Copied vertices default.** Copies are on automatically only on PCs under 20 GiB RAM. One live
@@ -63,10 +63,10 @@ opt-in or at their current default until you decide.
   is covered. Policy `frames` (default when on) or `loops` (one-shots left to local AI) is to be
   decided live. See [Before ENEMY_ANIM can be on by default](docs/enemy-animation-sync.md#before-enemy_anim-can-be-on-by-default).
 - **Copied vertices default.** Decided 2026-12-13: copies on every PC, whatever its RAM (engine
-  0130). One live A/B saved 2.9 GB per client at the same frame rate. `LARECOMP_VK_DIRECT_VERTICES=1`
+  0129). One live A/B saved 2.9 GB per client at the same frame rate. `LARECOMP_VK_DIRECT_VERTICES=1`
   still imports the heap. Linux on a real GPU is not measured.
 - **ENEMY_ANIM default.** Decided 2026-12-13: on for every player, policy `frames` (all clips);
-  rate mirroring stays off (engine 0130). Old settings files with the old default 0 are switched on
+  rate mirroring stays off (engine 0129). Old settings files with the old default 0 are switched on
   once. Still worth a live look: a two-PC run, sound stutter, only the Bokoblin is covered. See
   [Before ENEMY_ANIM can be on by default](docs/enemy-animation-sync.md#before-enemy_anim-can-be-on-by-default).
 - **Hide teammates in cutscenes.** Off. It also hides them during dialogue and, from recorded values,
