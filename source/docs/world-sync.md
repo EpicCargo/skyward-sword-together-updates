@@ -88,7 +88,7 @@ history, like a live rise. The queue only accumulates after an online pass in th
 save-file epoch. Solo play before the first connection and pre-existing saved tables are never
 sent. The title-screen epoch edge and runtime reset clear the queue and the arming. A game
 restarted during the outage keeps the queue and its arming through the outage carry file (engine
-0132, see "Game restarted during an outage"). Switches set while the game was closed are not
+0131, see "Game restarted during an outage"). Switches set while the game was closed are not
 recovered. Changes made with progress
 sharing off are not sampled offline, which matches the online behavior. The queue goes only to the
 same session (host, port, room and team): joining another one takes the new-session reset, which
@@ -115,12 +115,12 @@ Tests: `client/tests/restart_resync_test.c` drives the real host frame by frame 
 the bridge. `client/tests/relay_restart_resync_test.js` SIGKILLs a relay mid-session, with and
 without `--state-dir`. Both also restart games during an outage (below).
 
-### Game restarted during an outage (engine 0132, CPU check 2026-12-13)
+### Game restarted during an outage (engine 0131, CPU check 2026-12-13)
 
 A restart loses the bridge's memory; the save and `save_0/sst-scenes-v1.bin` stay. Story and item
 bits come back because every set shared bit of the save is learned and announced again. Scene
 switches come back only through the scene history, which records loaded-table switches that were
-sent or applied. The tests found two real losses before 0132:
+sent or applied. The tests found two real losses before 0131:
 
 - Scene switches set offline (catch-up queue) and saved, then a restart before reconnecting. No
   teammate ever had them, so nobody sent them again. Switches set after the restart were not
@@ -131,7 +131,7 @@ sent or applied. The tests found two real losses before 0132:
 
 With the host or relay still up, held flags were never lost: WORLD_REQUEST replays its cache.
 
-Engine 0132 keeps `save_0/sst-outage-v1.bin` (about 2.6 KiB, fixed size, checksummed) while the
+Engine 0131 keeps `save_0/sst-outage-v1.bin` (about 2.6 KiB, fixed size, checksummed) while the
 link is down: the offline scene queue, its arming, teammates' flags received but not applied, and
 the session key. A new process reads it on its first ready gameplay frame, before writing
 anything: the scene queue is restored and armed again, and the next online pass flushes it with the

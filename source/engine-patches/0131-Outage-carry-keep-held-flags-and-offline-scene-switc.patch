@@ -1,4 +1,4 @@
-From 73cf5013e9e2f817849e43e12976bbe881b5dfd0 Mon Sep 17 00:00:00 2001
+From 86ddde48658b50912935bf3a2222391e7a77ebef Mon Sep 17 00:00:00 2001
 From: SST continuation <sst-continuation@localhost>
 Date: Sun, 13 Dec 2026 22:26:05 -0500
 Subject: [PATCH] Outage carry: keep held flags and offline scene switches
@@ -15,10 +15,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 57 insertions(+)
 
 diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
-index afdceaa..91883a1 100644
+index 55a273a..b713bae 100644
 --- a/runtime/hle/sst_world.c
 +++ b/runtime/hle/sst_world.c
-@@ -2639,6 +2639,56 @@ static void enemy_anim(Cpu *c, const SstLocal *l, uint32_t load, uint64_t now) {
+@@ -2643,6 +2643,56 @@ static void enemy_anim(Cpu *c, const SstLocal *l, uint32_t load, uint64_t now) {
      }
  }
  
@@ -75,7 +75,7 @@ index afdceaa..91883a1 100644
  // Offline scene observation (COOP-REMAINING 7): the same readiness, encounter, trial and chest
  // receipt gates as the online pass, and the same scene_before/scene_primed baseline, so the
  // online/offline edges lose nothing. Rises only accumulate in scene_catchup; nothing is learned,
-@@ -2650,6 +2700,7 @@ static void offline_scenes(uint64_t now, bool progress, bool file_hold) {
+@@ -2654,6 +2704,7 @@ static void offline_scenes(uint64_t now, bool progress, bool file_hold) {
          r16(pl + 0x10) != 0xc8 || r8(pl + 0x12) != 1 || now < paused_until || file_hold) {
          scene_primed = false; return;
      }
@@ -83,7 +83,7 @@ index afdceaa..91883a1 100644
      bool event = event_active(), trial = sst_world_trial_stage(l.scene.stage), raw_boss = false;
      if (trial) { actor_count = chest_count = 0; boss_latch = false; }
      else raw_boss = find_actors(pl, l.scene.room) || sst_world_boss_stage(l.scene.stage);
-@@ -2896,6 +2947,7 @@ void sst_world_game_tick(Cpu *c) {
+@@ -2925,6 +2976,7 @@ void sst_world_game_tick(Cpu *c) {
          recovery_load_action = SST_RECOVER_NONE;
          sst_remote_set_event_hide(false);
          offline_scenes(now, progress, file_hold); // keeps scene_primed only while observing
@@ -91,7 +91,7 @@ index afdceaa..91883a1 100644
          motion_clear(); sst_net_poll_motion(NULL, NULL); goto done;
      }
      SstLocal l = sst_game_read_local(&SST_LAYOUT_SSHD_100, 0);
-@@ -2909,6 +2961,7 @@ void sst_world_game_tick(Cpu *c) {
+@@ -2938,6 +2990,7 @@ void sst_world_game_tick(Cpu *c) {
          scene_primed = false; memset(&enemy_inbox, 0, sizeof enemy_inbox); sst_net_poll_enemies(discard_enemy, NULL);
          motion_clear(); sst_net_poll_motion(NULL, NULL); goto done;
      }
@@ -99,7 +99,7 @@ index afdceaa..91883a1 100644
      bool event = event_active(), paused = native_paused(), trial = sst_world_trial_stage(l.scene.stage);
      sst_world_set_event(event || paused || trial);
      // Opt-in (default off): hide teammates during my own cutscene/dialogue, not the map or a trial.
-@@ -2973,6 +3026,7 @@ void sst_world_game_tick(Cpu *c) {
+@@ -3002,6 +3055,7 @@ void sst_world_game_tick(Cpu *c) {
          area_request_at = now + 250;
          notify("Connected: sharing world progress; boss sync off", boss);
      }
@@ -107,7 +107,7 @@ index afdceaa..91883a1 100644
      announce |= sst_net_take_world_request();
      if (area_request_at && now >= area_request_at && !boss) {
          area_request_at = 0; sst_net_request_world(); announce = true;
-@@ -3052,6 +3106,9 @@ RT_ON_RESET(sst_world_bridge_reset) {
+@@ -3081,6 +3135,9 @@ RT_ON_RESET(sst_world_bridge_reset) {
      history_path[0]=0;history_retry_at=0;
      memset(&world, 0, sizeof world); memset(&enemies, 0, sizeof enemies);
      sst_scene_catchup_reset(&scene_catchup);

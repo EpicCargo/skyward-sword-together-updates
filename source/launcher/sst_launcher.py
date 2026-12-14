@@ -12,7 +12,7 @@ MAX_ARCHIVE = 512 * 1024 * 1024
 MAX_EXPANDED = 3 * 1024 * 1024 * 1024
 RESERVED = {'save','sst-backups','user-data','exefs','mods','cache','user','.git','launcher-runtime'}
 PRIVATE = {'prod.keys','title.keys','romfs.bin','skygame.dll','skygame.so','skygame.dylib','wiiking2.sav',
-           'unsaved-world.bin','sst-scenes-v1.bin','skyrecomp.ini','launcher-config.json','launcher-state.json','launcher-session.json','installed-manifest.json'}
+           'unsaved-world.bin','sst-scenes-v1.bin','sst-outage-v1.bin','skyrecomp.ini','launcher-config.json','launcher-state.json','launcher-session.json','installed-manifest.json'}
 DEFAULT_FEED = 'https://github.com/EpicCargo/skyward-sword-together-updates/releases/latest/download/sst-updates.json'
 DEFAULT_ROOM_SERVICE = 'https://sst-opaque-rooms.sst-epiccargo.workers.dev'
 
