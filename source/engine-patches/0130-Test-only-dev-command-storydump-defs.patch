@@ -1,0 +1,86 @@
+From 14343e4753ba76c5ccbad816032972365c0e505a Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Sun, 13 Dec 2026 22:17:55 -0500
+Subject: [PATCH] Test-only dev command 'storydump [defs]'
+
+Read-only companion of storyflag (0106) for the Gate of Time research
+(docs/world-sync.md). Same gate: LARECOMP_DEBUG_DATA and the dev request
+file. 'storydump' logs every set boolean story id through the lookup
+storyflag uses; 'storydump defs' logs each id's word.bit/width so
+scripts/story-diff.py can name the bits of a save file. No setter call,
+no write, no backup. Lines carry part k/n and a final count.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ runtime/hle/sst_dev.c   |  7 +++++++
+ runtime/hle/sst_world.c | 29 +++++++++++++++++++++++++++++
+ 2 files changed, 36 insertions(+)
+
+diff --git a/runtime/hle/sst_dev.c b/runtime/hle/sst_dev.c
+index b47db40..6844f4f 100644
+--- a/runtime/hle/sst_dev.c
++++ b/runtime/hle/sst_dev.c
+@@ -186,6 +186,13 @@ static void test_input(void) {
+         if(sscanf(line,"storyflag %u %u",&id,&value)==2 && id<1202 && value<=1)sst_world_debug_storyflag(id,value);
+         else LOG("[sst-dev] storyflag refused: usage 'storyflag <id 0-1201> <0|1>'\n");
+     }
++    else if(!strcmp(command,"storydump")) {  // test-only, read-only: log set story ids, or 'storydump defs' the id table
++        char what[8]="";extern void sst_world_debug_storydump(bool defs);
++        int m=sscanf(line,"storydump %7s",what);
++        if(m<1)sst_world_debug_storydump(false);
++        else if(!strcmp(what,"defs"))sst_world_debug_storydump(true);
++        else LOG("[sst-dev] storydump refused: usage 'storydump' or 'storydump defs'\n");
++    }
+     else if(n>=1 && !strcmp(command,"rejoin") && !sst_host_port()){LOG("[sst-dev] rejoin: dropping and reconnecting the co-op link\n");sst_connect();}  // test-only, joiners only
+ }
+ static void dev_update(Cpu *c) {
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index afdceaa..55a273a 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -104,6 +104,10 @@ static int debug_story_request = -1; // test-only: id<<1|value from 'storyflag <
+ void sst_world_debug_storyflag(unsigned id, unsigned value) {
+     if (ENV("LARECOMP_DEBUG_DATA") && id < 1202 && value <= 1) debug_story_request = (int)(id << 1 | value);
+ }
++static int debug_story_dump; // test-only, read-only: 1 = set boolean ids, 2 = definitions ('storydump [defs]', sst_dev.c)
++void sst_world_debug_storydump(bool defs) {
++    if (ENV("LARECOMP_DEBUG_DATA")) debug_story_dump = defs ? 2 : 1;
++}
+ static bool debug_enemy_delay;
+ static uint16_t debug_enemy_id;
+ static bool debug_enemy_zero;
+@@ -2801,6 +2805,31 @@ void sst_world_game_tick(Cpu *c) {
+             LOG("[sst-dev] storyflag id=%u %u -> %u (read back %u)\n", id, before, value, (r16(a) & mask) != 0);
+         }
+     }
++    // Test-only, read-only: log the live boolean story ids that are set (same lookup as storyflag), or
++    // with 'defs' every id's word.bit/width so scripts/story-diff.py can name save-file bits. No setter
++    // call, no write, no backup. Each line carries part k/n and the last one a total, so a cut log shows.
++    if (debug_story_dump && !file_hold) {
++        Flags f = flags(STORY_MGR, 1202, 128);
++        if (f.mgr) {  // else wait for gameplay
++            bool defs = debug_story_dump == 2; debug_story_dump = 0;
++            unsigned per = defs ? 60 : 100, total = 0, shown = 0, part = 0; char line[1024]; size_t n = 0;
++            for (unsigned id = 0; id < 1202; id++) {
++                uint64_t a; uint16_t mask;
++                if (defs || (location(&f, id, &a, &mask) && (r16(a) & mask))) total++;
++            }
++            unsigned parts = (total + per - 1) / per;
++            for (unsigned id = 0; id < 1202; id++) {
++                uint64_t a; uint16_t mask; unsigned sw = r8(f.defs + id * 2 + 1);
++                if (defs) n += (size_t)snprintf(line + n, sizeof line - n, " %u:%u.%u/%u", id, r8(f.defs + id * 2), sw >> 4, (sw & 15) + 1);
++                else if (location(&f, id, &a, &mask) && (r16(a) & mask)) n += (size_t)snprintf(line + n, sizeof line - n, " %u", id);
++                else continue;
++                if (++shown % per == 0 || shown == total) {
++                    LOG("[sst-dev] storydump %s %u/%u:%s\n", defs ? "defs" : "set", ++part, parts, line); n = 0;
++                }
++            }
++            LOG("[sst-dev] storydump %s done: %u ids in %u lines\n", defs ? "defs" : "set", total, parts);
++        }
++    }
+     // Fault injection is confined to isolated debug-data runs and the local test mailbox.
+     // Align it before observation: native frame writeback can otherwise erase an external
+     // saved-only injection before the input hook gets a chance to see it.
+-- 
+2.43.0
+
