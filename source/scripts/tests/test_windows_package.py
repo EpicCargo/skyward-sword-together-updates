@@ -118,6 +118,41 @@ class PackagePreservationTests(unittest.TestCase):
                 builder.package_target(Path(folder) / "candidate.txt")
 
 
+class CoopSourceZipTests(unittest.TestCase):
+    """co-op-source.zip carries no build-machine file times or umask modes (legacy recipe; the snapshot recipe is covered in test_engine_patchset.py)."""
+
+    def build(self, root, name):
+        target = root / name
+        with mock.patch.object(builder, "ROOT", root), mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SOURCE_DATE_EPOCH", None)
+            builder.write_coop_source(target)
+        return target
+
+    def check(self, root, names):
+        first = self.build(root, "first.zip")
+        with zipfile.ZipFile(first) as z:
+            self.assertEqual(sorted(z.namelist()), sorted(names))
+            for info in z.infolist():
+                self.assertEqual(info.date_time, (1980, 1, 1, 0, 0, 0), info.filename)
+                self.assertEqual(info.external_attr >> 16, 0o100644, info.filename)
+                self.assertEqual(info.create_system, 3, info.filename)
+        for path in root.rglob("*"):
+            if path.is_file() and path.suffix != ".zip":
+                os.utime(path, (1e9, 1e9))
+                path.chmod(0o700)
+        self.assertEqual(self.build(root, "second.zip").read_bytes(), first.read_bytes())
+
+    def test_legacy_recipe_is_reproducible(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ("client/src/sst_a.c", "scripts/tool.py", "README.md",
+                         "engine-patches/0001-x.patch", "engine-patches/base.txt"):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_bytes(b"public fixture " + name.encode())
+            self.check(root, ["client/src/sst_a.c", "scripts/tool.py", "README.md",
+                              "engine-patches/0001-x.patch", "engine-patches/base.txt"])
+
+
 class ZipDateTests(unittest.TestCase):
     def date(self, epoch):
         with mock.patch.dict(os.environ, {"SOURCE_DATE_EPOCH": epoch}):

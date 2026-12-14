@@ -395,6 +395,95 @@ static void equivalence(void) {
            motion_same, motion_ops, enemy_same, enemy_ops, live_same, live_ops);
 }
 
+// ---- prop roster (sst_props_roster): skipping unused peer slots must leave every state byte and
+// result as the original, which re-zeroed every non-kept slot's watermarks over all 32 tracks.
+static bool roster_tombstone(const SstPropTrack *t) { return t->has_target && t->target.phase == SST_PROP_BREAK; }
+static bool roster_reference(SstPropState *s, const SstPropPresence *live, size_t count) {
+    if (!s || !s->initialized || count > SST_MAX_PLAYERS || (count && !live)) return false;
+    for (size_t i = 0; i < count; i++) {
+        if (!live[i].id) return false;
+        for (size_t j = 0; j < i; j++) if (live[i].id == live[j].id) return false;
+    }
+    bool keep[SST_MAX_PLAYERS] = {0}, mapped[SST_MAX_PLAYERS] = {0};
+    for (size_t i = 0; i < count; i++) for (unsigned slot = 0; slot < SST_MAX_PLAYERS; slot++) {
+        SstPropPeer *peer = &s->peers[slot];
+        if (peer->used && peer->active && peer->id == live[i].id && peer->generation == live[i].generation) {
+            keep[slot] = true; mapped[i] = true; break;
+        }
+    }
+    for (unsigned slot = 0; slot < SST_MAX_PLAYERS; slot++) {
+        if (keep[slot]) continue;
+        SstPropPeer old = s->peers[slot];
+        for (unsigned prop = 0; prop < SST_PROPS; prop++) {
+            SstPropTrack *track = &s->props[prop];
+            track->senders[slot] = (SstPropSequence){0};
+            if (old.used && track->has_target && track->target.from == old.id &&
+                track->owner_generation == old.generation && !roster_tombstone(track)) track->has_target = false;
+        }
+        s->peers[slot] = (SstPropPeer){0};
+    }
+    for (size_t i = 0; i < count; i++) {
+        if (mapped[i]) continue;
+        for (unsigned slot = 0; slot < SST_MAX_PLAYERS; slot++) if (!s->peers[slot].used) {
+            s->peers[slot] = (SstPropPeer){.used = true, .active = true, .id = live[i].id, .generation = live[i].generation};
+            break;
+        }
+    }
+    for (unsigned prop = 0; prop < SST_PROPS; prop++) {
+        SstPropTrack *track = &s->props[prop];
+        if (!track->used || track->has_target) continue;
+        bool evidence = false;
+        for (unsigned slot = 0; slot < SST_MAX_PLAYERS; slot++) if (track->senders[slot].seen) { evidence = true; break; }
+        if (!evidence) memset(track, 0, sizeof *track);
+    }
+    s->roster_bound = true;
+    return true;
+}
+static SstPropState roster_a, roster_b;
+static void roster_equivalence(void) {
+    SstScene areas[2] = {{.stage = "F100", .room = 1}, {.stage = "D200", .room = 3}};
+    unsigned same = 0, ops = 0, rosters = 0, accepted = 0, retired = 0;
+    sst_props_reset(&roster_a); sst_props_reset(&roster_b);
+    uint32_t sequence = 0;
+    for (unsigned step = 0; step < 60000; step++) {
+        uint64_t now = 70000 + step;
+        unsigned op = rnd() % 100;
+        if (op < 1) { // area or load change (unbinds the roster: senders allocate slots again)
+            SstScene *a = &areas[rnd() % 2]; uint32_t g = 1 + rnd() % 3;
+            sst_props_begin(&roster_a, a, g); sst_props_begin(&roster_b, a, g);
+        } else if (op < 15) { // a roster refresh: 0..6 of ids 1..10, mostly stable generations
+            SstPropPresence live[SST_MAX_PLAYERS]; size_t n = rnd() % 7;
+            for (size_t i = 0; i < n; i++) live[i] = (SstPropPresence){(uint16_t)(1 + (i * 3 + rnd() % 3) % 10), 1 + (rnd() % 8 == 0)};
+            if (rnd() % 20 == 0 && n) live[0].id = 0; // invalid rosters must agree too
+            unsigned before = 0; for (unsigned k = 0; k < SST_MAX_PLAYERS; k++) before += roster_a.peers[k].used;
+            bool ra = sst_props_roster(&roster_a, live, n), rb = roster_reference(&roster_b, live, n);
+            unsigned after = 0; for (unsigned k = 0; k < SST_MAX_PLAYERS; k++) after += roster_a.peers[k].used;
+            if (ra != rb) { ops++; continue; }
+            rosters++; if (after < before) retired++;
+        } else if (op < 18) {
+            uint16_t id = (uint16_t)(1 + rnd() % 10); uint32_t g = 1 + rnd() % 2;
+            sst_props_forget(&roster_a, id, g); sst_props_forget(&roster_b, id, g);
+        } else { // a peer's prop stream: CARRY/PLACE, now and then BREAK
+            SstScene *a = &areas[rnd() % 2]; bool big = rnd() % 4 == 0; unsigned k = rnd() % 40;
+            SstPropKey key = {.placed_id = (uint16_t)(1 + k), .profile = big ? SST_PROP_BIG_PROFILE : SST_PROP_PROFILE, .params = big ? 0 : k, .room = a->room};
+            unsigned ph = rnd() % 20;
+            SstProp p = {.scene = *a, .key = key, .sequence = ++sequence - (rnd() % 8 == 0 ? 3 : 0), .pose_tick = step,
+                         .phase = ph == 0 ? SST_PROP_BREAK : ph < 10 ? SST_PROP_CARRY : SST_PROP_PLACE, .received_ms = now};
+            p.origin[0] = (float)k * 50; p.pos[0] = p.origin[0] + 20; p.pos[1] = 40; p.matrix[0] = p.matrix[5] = p.matrix[10] = 1;
+            p.matrix[3] = p.pos[0]; p.matrix[7] = p.pos[1];
+            uint16_t from = (uint16_t)(1 + rnd() % 10); uint32_t g = 1 + (rnd() % 8 == 0);
+            bool ua = sst_props_update(&roster_a, from, g, &p, now), ub = sst_props_update(&roster_b, from, g, &p, now);
+            accepted += ua;
+            if (ua != ub) { ops++; continue; }
+        }
+        ops++;
+        if (!memcmp(&roster_a, &roster_b, sizeof roster_a)) same++;
+    }
+    CHECK(same == ops && rosters > 5000 && retired > 500 && accepted > 1000);
+    printf("frame_bench: prop roster skip equals the full re-zero: %u/%u operations (%u rosters, %u retiring, %u accepted)\n",
+           same, ops, rosters, retired, accepted);
+}
+
 // ---- pending MOTION/ANIM coalescing (on_frame_locked): the index must pick the slot and make the
 // accept decision of the original first-match scan. The reference is that scan run on a snapshot.
 static SstEnemyMotion motion_snap[512];
@@ -806,6 +895,101 @@ static void busy_remote_frames(double *per_frame, uint64_t *hash) {
     sst_remote_set_event_hide(false);
     *per_frame = total / FRAMES; *hash = h;
 }
+// The prop bridge's roster refresh (sst_props_roster): prop_tick once, prop_callback_context twice per
+// bound actor callback, so 2 * 32 + 2 a tick in a full room. 4 live players, 32 tracks with targets.
+static void busy_roster_ticks(double *per_tick, uint64_t *hash) {
+    static SstPropState st;
+    SstScene area = {.stage = "F100", .room = 1};
+    sst_props_reset(&st); sst_props_begin(&st, &area, 1);
+    SstPropPresence live[PEERS + 1] = {{1, 1}, {2, 1}, {3, 1}, {4, 1}};
+    CHECK(sst_props_roster(&st, live, PEERS + 1));
+    for (unsigned i = 0; i < SST_PROPS; i++) {
+        SstProp p = {.scene = area, .key = {.placed_id = (uint16_t)(i + 1), .profile = SST_PROP_PROFILE, .params = i, .room = 1},
+                     .sequence = 1, .phase = SST_PROP_PLACE, .received_ms = 1000};
+        p.origin[0] = (float)i * 50; p.pos[0] = p.origin[0] + 20; p.matrix[0] = p.matrix[5] = p.matrix[10] = 1; p.matrix[3] = p.pos[0];
+        CHECK(sst_props_update(&st, (uint16_t)(1 + i % (PEERS + 1)), 1, &p, 1000));
+    }
+    uint64_t h = FNV0; double total = 0; const unsigned per = 2 * SST_PROPS + 2;
+    for (unsigned t = 0; t < FRAMES / 2; t++) {
+        live[3].generation = 1 + t / 100; // teammate 4 re-enters now and then (a retirement)
+        double t0 = now_s();
+        unsigned ok = 0;
+        for (unsigned k = 0; k < per; k++) ok += sst_props_roster(&st, live, PEERS + 1);
+        total += now_s() - t0;
+        h = fnv(h, &ok, sizeof ok);
+        for (unsigned i = 0; i < SST_PROPS; i++) { h = fnv(h, &st.props[i].has_target, 1); h = fnv(h, &st.props[i].used, 1); }
+        for (unsigned k = 0; k < SST_MAX_PLAYERS; k++) h = fnv(h, &st.peers[k], sizeof st.peers[k]);
+    }
+    *per_tick = total / (FRAMES / 2); *hash = h;
+}
+// Engine-side network snapshots (sst_net_diag 448 B, sst_net_players 256 B per active peer, each
+// one take of mu). Per render frame: sst_notice_frame takes 1 diag + 1 players; the open Multiplayer
+// tab adds 2 diag + 2 players. Per 30 Hz world tick: enemy motion, anim_owner_live and prop_tick's
+// roster take 1 players each, and the prop bridge's prop_callback_context 2 more per prop actor
+// callback (before and after the original execute; up to 32 actors). Times one game-thread call each, uncontended; the "wait for mu" line above is
+// the contended cost a take can add. Time-dependent fields (ages, retry, drain age) are held at 0.
+static void busy_net_snapshots(double *diag_us, double *players_us, double *tick_us, uint64_t *hash) {
+    SstPlayer ps[PEERS];
+    pthread_mutex_lock(&mu);
+    memset(players, 0, sizeof players);
+    busy_peers(ps, 0, 1000000);
+    for (unsigned p = 0; p < PEERS; p++) players[1 + 2 * p] = ps[p]; // sparse slots, as after a leave
+    snprintf(cfg.host, sizeof cfg.host, "%s", "203.0.113.7"); cfg.port = 7777; cfg.auto_reconnect = true; cfg.use_udp = true;
+    snprintf(last_error, sizeof last_error, "%s", "Connection to 203.0.113.7:7777 timed out after 5 seconds.");
+    my_id = 1; handshakes = 0; udp_probes_sent = udp_probes_acked = 0; enemy_rx_at = motion_rx_at = 0; flags_polled_at = 0; udp_offered = udp_active = true;
+    memset(&catchup, 0, sizeof catchup);
+    pthread_mutex_unlock(&mu);
+    atomic_store(&status, SST_ONLINE); atomic_store(&phase, SST_PHASE_ONLINE);
+    {   // Twin: the snapshot is exactly the active slots in slot order.
+        SstPlayer got[SST_MAX_PLAYERS]; int n = sst_net_players(got, SST_MAX_PLAYERS);
+        CHECK(n == PEERS);
+        for (int k = 0; k < n && k < PEERS; k++) CHECK(!memcmp(&got[k], &ps[k], sizeof got[k]));
+        CHECK(sst_net_players(got, 2) == 2 && !memcmp(&got[1], &ps[1], sizeof got[1]));
+    }
+    enum { CALLS = 20000, TICK_PLAYERS = 3 + 2 * SST_PROPS };
+    uint64_t h = FNV0; double t0, best_d = 1e30, best_p = 1e30, best_t = 1e30;
+    SstPlayer out[SST_MAX_PLAYERS];
+    for (unsigned round = 0; round < 5; round++) {
+        uint64_t hd = FNV0, hp = FNV0;
+        t0 = now_s();
+        for (unsigned i = 0; i < CALLS; i++) {
+            SstNetDiag d = sst_net_diag();
+            if (!i) {
+                hd = fnv(hd, &d.status, sizeof d.status); hd = fnv(hd, &d.phase, sizeof d.phase); hd = fnv(hd, d.host, strlen(d.host));
+                hd = fnv(hd, &d.port, 2); hd = fnv(hd, &d.my_id, 2); hd = fnv(hd, d.last_error, strlen(d.last_error));
+                hd = fnv(hd, &d.next_retry_in_ms, 8); hd = fnv(hd, &d.since_handshake_ms, 8); hd = fnv(hd, &d.udp_state, 4);
+                hd = fnv(hd, &d.session_full, 1); hd = fnv(hd, &d.catchup.pending, 4); hd = fnv(hd, &d.catchup.drain_age_ms, 8);
+            }
+        }
+        double v = (now_s() - t0) / CALLS; if (v < best_d) best_d = v;
+        t0 = now_s();
+        for (unsigned i = 0; i < CALLS; i++) {
+            int n = sst_net_players(out, SST_MAX_PLAYERS);
+            if (!i) { // field by field: struct padding is not part of the result
+                hp = fnv(hp, &n, sizeof n);
+                for (int k = 0; k < n; k++) {
+                    const SstPlayer *q = &out[k];
+                    hp = fnv(hp, &q->id, 2); hp = fnv(hp, &q->presence_generation, 4); hp = fnv(hp, q->name, strlen(q->name));
+                    hp = fnv(hp, q->scene.stage, strlen(q->scene.stage)); hp = fnv(hp, &q->scene.room, 1); hp = fnv(hp, &q->pose.pos, 12);
+                    hp = fnv(hp, &q->pose.health, 2); hp = fnv(hp, &q->pose.equip_flags, 1); hp = fnv(hp, &q->pose_time_ms, 8);
+                }
+            }
+        }
+        v = (now_s() - t0) / CALLS; if (v < best_p) best_p = v;
+        t0 = now_s();
+        unsigned seen = 0;
+        for (unsigned i = 0; i < CALLS / TICK_PLAYERS; i++)
+            for (unsigned k = 0; k < TICK_PLAYERS; k++) seen += (unsigned)sst_net_players(out, SST_MAX_PLAYERS);
+        v = (now_s() - t0) / (CALLS / TICK_PLAYERS); if (v < best_t) best_t = v;
+        CHECK(seen == (CALLS / TICK_PLAYERS) * TICK_PLAYERS * PEERS);
+        uint64_t hr = fnv(fnv(FNV0, &hd, 8), &hp, 8);
+        if (round) CHECK(hr == h); // same snapshot every round
+        h = hr;
+    }
+    pthread_mutex_lock(&mu); memset(players, 0, sizeof players); pthread_mutex_unlock(&mu);
+    atomic_store(&status, SST_OFFLINE); atomic_store(&phase, SST_PHASE_IDLE);
+    *diag_us = best_d * 1e6; *players_us = best_p * 1e6; *tick_us = best_t * 1e6; *hash = h;
+}
 // Save binding's identity check (sst_save_locate, twice: both world buffers) runs on the game
 // thread once per load and every 5 s while the save is unidentified (a new game before its first
 // save). Sparse synthetic slots, as in save_bind_test; the save in play is on no slot.
@@ -871,6 +1055,20 @@ static void busy_room(unsigned repeat) {
     printf("frame_bench:   render frame: remote sample with event hide               %8.2f us  hash %016llx\n", best[6], (unsigned long long)hashes[6]);
     printf("frame_bench:   save identity check (3 lookups), 64 KiB save image        %8.3f ms  hash %016llx\n", save_ms[0], (unsigned long long)save_hash[0]);
     printf("frame_bench:   save identity check (3 lookups), 1 MiB save image         %8.3f ms  hash %016llx\n", save_ms[1], (unsigned long long)save_hash[1]);
+    double roster_best = 1e30; uint64_t roster_hash = 0;
+    for (unsigned r = 0; r < repeat; r++) {
+        double v; uint64_t hs; busy_roster_ticks(&v, &hs); v *= 1e6;
+        if (v < roster_best) roster_best = v;
+        if (r && hs != roster_hash) { failures++; fprintf(stderr, "FAIL prop roster hash differs between repeats\n"); }
+        checks++; roster_hash = hs;
+    }
+    printf("frame_bench:   world tick: prop roster refresh x%u (bridge, 4 live)      %8.2f us  hash %016llx\n", 2 * SST_PROPS + 2, roster_best, (unsigned long long)roster_hash);
+    double diag_us, players_us, tick_us; uint64_t net_hash;
+    busy_net_snapshots(&diag_us, &players_us, &tick_us, &net_hash);
+    printf("frame_bench:   engine snapshot: one sst_net_diag (uncontended mu)        %8.3f us  hash %016llx\n", diag_us, (unsigned long long)net_hash);
+    printf("frame_bench:   engine snapshot: one sst_net_players, 3 peers             %8.3f us\n", players_us);
+    printf("frame_bench:   render frame: notice + Multiplayer tab (3 diag + 3 players) %6.2f us\n", 3 * diag_us + 3 * players_us);
+    printf("frame_bench:   world tick: %u sst_net_players (3 + 2 per prop callback)    %8.2f us\n", 3u + 2 * SST_PROPS, tick_us);
 }
 
 int main(int argc, char **argv) {
@@ -882,6 +1080,7 @@ int main(int argc, char **argv) {
 #ifdef SST_FRAME_BENCH_EQUIVALENCE
     equivalence();
     pending_equivalence();
+    roster_equivalence();
 #ifdef SST_ANIM_HINTS
     anim_equivalence();
 #endif

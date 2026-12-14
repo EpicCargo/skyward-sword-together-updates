@@ -179,6 +179,9 @@ $(B)/world_test: tests/world_test.c $(LIB) $(HDR) src/sst_story_policy.inc | $(B
 
 $(B)/save_bind_test: tests/save_bind_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ tests/save_bind_test.c $(LIB) $(LDLIBS)
+# Unsanitized twin for timings (./build/save_bind_bench [repeats]): the save_identify file-read replay.
+$(B)/save_bind_bench: tests/save_bind_test.c $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -o $@ tests/save_bind_test.c $(LIB) $(LDLIBS)
 
 $(B)/motion_test: tests/motion_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/motion_test.c $(LIB) $(LDLIBS)

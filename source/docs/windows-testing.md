@@ -116,6 +116,11 @@ a teammate's area entrance. Full story routes and separate-PC internet play rema
 
 Each step refuses rather than guessing; nothing below edits saves or game files.
 
+When the Windows support cache has to be rebuilt ([support cache](windows-support-cache.md)), the
+7 files public sources cannot rebuild come from `windows-support-rebuild.yml`. That workflow is
+dispatch-only (`workflow_dispatch`, no push trigger), and GitHub only runs a dispatch workflow whose
+file is on the repository's default branch: merge it there first, then dispatch it.
+
 1. Freeze the source: regenerate `SOURCE-SHA256.json`, commit, and check it with
    `python3 scripts/verify-source.py`. Every later step is tied to this file's sha256.
 2. Run the CI Windows runtime job on that commit and download its artifact folder
