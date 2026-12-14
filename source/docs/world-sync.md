@@ -90,8 +90,9 @@ sent. The title-screen epoch edge and runtime reset clear the queue and the armi
 restarted during the outage keeps the queue and its arming through the outage carry file (engine
 0132, see "Game restarted during an outage"). Switches set while the game was closed are not
 recovered. Changes made with progress
-sharing off are not sampled offline, which matches the online behavior. The queue goes to the
-next session joined, even if that is a different room.
+sharing off are not sampled offline, which matches the online behavior. The queue goes only to the
+same session (host, port, room and team): joining another one takes the new-session reset, which
+drops it.
 
 ## Host and relay restart (CPU check 2026-12-12)
 
@@ -134,13 +135,24 @@ Engine 0132 keeps `save_0/sst-outage-v1.bin` (about 2.6 KiB, fixed size, checksu
 link is down: the offline scene queue, its arming, teammates' flags received but not applied, and
 the session key. A new process reads it on its first ready gameplay frame, before writing
 anything: the scene queue is restored and armed again, and the next online pass flushes it with the
-usual "still set in the loaded save" and admission checks. The held flags are handed over only if
-the first session joined is the same host, port, room and team; they go through
-`sst_world_receive` again, so policy and receipt protection apply. The file is removed on the first
-online pass. A damaged file is ignored and replaced. Limits: like the scene history, the file is
-per save folder, not per save slot. A restart that loads another slot can flush the queue into
-that slot's session, but only for bits that slot also has set. A game closed while online writes
-no file (the host replays the cache). Chest claims received but not granted are not carried.
+usual "still set in the loaded save" and admission checks. Both halves are
+used only if the first session joined is the same host, port, room and team: the carried session
+key seeds the bridge's, so another session takes the existing new-session reset (queue and arming
+dropped) and the held flags are not handed over. Held flags go through `sst_world_receive` again,
+so policy and receipt protection apply. The file is removed on the first online pass. A damaged
+file is ignored and replaced.
+
+Limits: like the scene history, the file is per save folder, not per save slot. A restart that
+loads another slot keeps the arming, so that slot's own offline switches are queued too; the flush
+still sends only bits the loaded slot has set. A game closed while online writes no file; the host
+replays its cache, but if the host player quits too, the other-table case above is still lost.
+Chest claims received but not granted are not carried.
+
+Needs one live check (the engine wiring was only syntax-checked on CPU). With `SST_TRACE=1`:
+join, cut the link (stop the relay or unplug), set a scene switch (open a door, hit a crystal),
+save, quit the game, start it again, load the same file and reconnect. Pass: the log shows
+`outage carry restored: 1 offline scene changes queued`, then `outage carry: 0 held flags handed
+over` and `reconnect catch-up announced 1`, and the teammate's switch is set.
 
 ## Late joiner story application (audit 2026-12-11)
 
