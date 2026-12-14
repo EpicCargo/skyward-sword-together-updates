@@ -2,7 +2,6 @@
 #include "sst_destinations.h"
 #include <math.h>
 #include <pthread.h>
-#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,23 +11,14 @@ static SstDevControls controls={.flight_speed=600};
 static SstDevRequest request;
 static SstDevStatus status;
 static uint32_t serial;
-static atomic_int unlocked_cache=-1;
-bool sst_dev_tools_gate(const char *debug_data,const char *dev_tools) {
-    // Any LARECOMP_DEBUG_DATA value counts, exactly as the dev request file reader treats it.
-    return debug_data || (dev_tools && dev_tools[0]=='1' && !dev_tools[1]);
-}
-bool sst_dev_tools_unlocked(void) {
-    int value=atomic_load(&unlocked_cache);
-    if(value<0){value=sst_dev_tools_gate(getenv("LARECOMP_DEBUG_DATA"),getenv("SST_DEV_TOOLS"));atomic_store(&unlocked_cache,value);}
-    return value!=0;
-}
+// Owner decision 2026-12-13: the travel tools are available to every player; nothing gates them.
+// Kept as a function because engine patch 0125 (Developer tab, game thread, diagnostics) calls it.
+bool sst_dev_tools_unlocked(void) {return true;}
 SstDevControls sst_dev_controls(void) {
     pthread_mutex_lock(&mutex);SstDevControls out=controls;pthread_mutex_unlock(&mutex);
-    if(!sst_dev_tools_unlocked())out.moon_jump=out.noclip=false;
     return out;
 }
 void sst_dev_set_controls(SstDevControls value) {
-    if(!sst_dev_tools_unlocked())value.moon_jump=value.noclip=false;
     if(!isfinite(value.flight_speed))value.flight_speed=600;
     value.flight_speed=fmaxf(50,fminf(3000,value.flight_speed));
     pthread_mutex_lock(&mutex);controls=value;pthread_mutex_unlock(&mutex);
@@ -40,7 +30,7 @@ static bool queue(SstDevRequest value) {
     pthread_mutex_unlock(&mutex);return accept;
 }
 bool sst_dev_queue_destination(size_t index) {
-    if(!sst_dev_tools_unlocked() || !sst_destination_at(index))return false;
+    if(!sst_destination_at(index))return false;
     return queue((SstDevRequest){.kind=SST_DEV_DESTINATION,.destination=index});
 }
 bool sst_dev_queue_peer(uint16_t peer) {
@@ -76,11 +66,10 @@ void sst_dev_finish(bool success,const char *text) {
 }
 void sst_dev_reset(void) {
     pthread_mutex_lock(&mutex);controls=(SstDevControls){.flight_speed=600};request=(SstDevRequest){0};status=(SstDevStatus){0};serial=0;pthread_mutex_unlock(&mutex);
-    atomic_store(&unlocked_cache,-1);
 }
 // docs/debug-switches.md holds the full inventory; this table is what the start-up warning names.
 static const SstDebugSwitch switches[]={
-    {"LARECOMP_DEBUG_DATA",SST_SWITCH_PROGRESS|SST_SWITCH_TEST},{"SST_DEV_TOOLS",SST_SWITCH_PROGRESS},
+    {"LARECOMP_DEBUG_DATA",SST_SWITCH_PROGRESS|SST_SWITCH_TEST},
     {"SST_DEV_REQUEST_FILE",SST_SWITCH_PROGRESS|SST_SWITCH_TEST},{"SST_STORY_TRIAL",SST_SWITCH_PROGRESS},
     {"SST_PICKUP_TEST_FILE",SST_SWITCH_PROGRESS|SST_SWITCH_TEST},{"SST_RECOVERY_FILE",SST_SWITCH_PROGRESS|SST_SWITCH_TEST},
     {"SST_ENEMY_PROBE",SST_SWITCH_HEAVY},{"SST_MESH_CENSUS",SST_SWITCH_HEAVY},{"SST_POSE_PROBE",SST_SWITCH_HEAVY},

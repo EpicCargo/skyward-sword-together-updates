@@ -316,6 +316,23 @@ future cutscene/dialogue split; engine/runtime/ui/multiplayer_tab.mm checkbox);
 client/tests/remote_frame_test.c event_hide, client/tests/unit.c test_settings;
 docs/streamed-skeletons.md "Event words" (live-queue-results/20261213T163518/15-event_trace). -->
 
+## Developer travel tools
+
+Every player has the travel tools in ESC -> Developer, with no setting or switch to turn on:
+
+- Moon jump and Noclip / free flight (with a Flight speed slider). Both start off each session.
+- Teleport anywhere: pick an arrival from the list, then press Teleport to selected arrival.
+
+Teleport to player in the Multiplayer tab is separate and unchanged.
+
+Using them can move story progress for the whole team. Story progress is shared, so a story step
+you reach early with a teleport or noclip reaches your teammates too, and they cannot undo it. Agree
+with your team before using them in a real playthrough.
+
+<!-- Sources: owner decision 2026-12-13; client/src/sst_dev_tools.c (sst_dev_tools_unlocked always
+true); engine-patches/0011 and 0028 (Developer tab labels), 0125 (tab and game thread ask the client);
+docs/debug-switches.md "Developer travel tools". -->
+
 ## Enemy animation sync (experimental)
 
 Off by default. With it off, every player's game animates enemies on its own, so a Bokoblin can

@@ -8,10 +8,21 @@ keeps their own save and game simulation; remote Links replay locally observed l
 This is an initial shared-world implementation, not verified support for a complete four-player
 playthrough.
 
+Owner decisions (2026-12-13), settled, not open:
+
+- Sky Keep opens for everyone after one player finishes Hylia's trial, by design (gate 22 below).
+- Teammates stay visible during your cutscenes by default; hiding them
+  (`SST_HIDE_PEERS_IN_EVENTS=1` or the Multiplayer tab option) stays opt-in and off.
+- Moon jump, Noclip and Teleport anywhere (ESC -> Developer) are available to every player; story
+  steps reached with them are shared like played ones.
+
 Revision coop56 also treats blank Room and `public` as the same built-in-host default.
 Custom room names remain exact. **ESC -> Developer** exposes bounded connection, source
 pose, rendered-mode, cache and wrist diagnostics, with snapshot freeze/capture and clipboard
-copy. These controls do not mutate guest state or upload a report. The idle fallback does
+copy. These diagnostics do not mutate guest state or upload a report. The same tab has Moon jump,
+Noclip and Teleport anywhere for every player (owner decision 2026-12-13, see
+[debug-switches.md](debug-switches.md)); those do move the local player, and story steps reached
+with them are shared like played ones. The idle fallback does
 not implement missing actions, independent outfits/equipment or movable-object replication.
 
 **Update (2026-12):** small pots now replicate pickup, carry, throw, put-down and break through PROP_EVENT 0x36 (see [protocol](protocol.md) and COOP-REMAINING item 4). Normal barrels and big pots use the same path; remote carry of a normal barrel was seen live once (Academy hall, layer 2), and big pots are not verified live. Quest barrels stay excluded. The paragraph below is history and describes the earlier state.
@@ -43,7 +54,7 @@ implementation.
 | Single Gratitude Crystals | All 15 vanilla permanent pickups use native counter 38 and personal scene receipts. Saved collections recover without visiting the source; duplicate representations share one receipt. All thirteen NPC five-crystal rewards (fifteen receipt routes) are covered separately below; Batreaux’s reviewed threshold rewards share separately; his Cursed Medal chest shares through its container receipt. |
 | NPC Gratitude Crystal packs | Wryna, Sparrot, Orielle, Bertie, Fledge, Dodoh, Mallara, Kina, Beedle, Owlan and the Item Check quest use personal story receipts and native five-crystal grants. Mallara includes her auxiliary completion flag (her 20 rupees stay with the collector, engine 0005); Bertie includes his introduction flag. Completed receipts repair missing live/saved completion and auxiliary flags without granting inventory again. Peatrice and Peater are two endings of one pack: either recorded ending satisfies incoming copies of the other, preserving the local choice and preventing a second grant. Peatrice also repairs story 635. Owlan repairs story 481 together with completion 482. Beedle completion 477 is shared; discount-used flag 478 stays personal. Cawlin’s letter uses actual reward receipts 553/561, treating both endings as one pack; cleanup flag 558 alone cannot announce a reward. Each recipient first chooses a personal hand-over (552/555); incoming packs translate into that route, and wait if no unique choice exists. Pipit’s six post-reward flags repair together. Letter ownership, hand-over and branch prerequisites stay personal. Parrow’s final pack includes one empty bottle only if the personal loan receipt 382 is absent; a full/locked pouch holds the whole bundle. Existing completion repairs the loan receipt without another grant. Saved receipts recover without visiting; other reviewed NPC completion flags remain local to preserve their unclaimed rewards. |
 | Batreaux threshold rewards | Scene receipts 70–75 in table 0 pair with Medium/Big/Giant Wallets, one heart piece and 300/600-rupee bundles. The rupee tiers only mark the receipt on teammates; the rupees stay with the collector (engine 0005). Story 360 pairs human transformation with the Tycoon Wallet. Receipts prevent duplicates; stronger wallets, personal extra-wallet capacity and rupees are preserved. Wallet flags can repair from completed receipts. Wallet receipts wait for the native wallet capacity to commit; the separate Cursed Medal chest now uses a native pouch transaction. |
-| Silent Realm completion | All four trials pair personal completion receipts with Scale, Earrings, Clawshots and the Stone of Trials. Saved completions recover ownership and wheel state without refilling ammo. Active trial simulations hold incoming progress until return. Story 210 remains personal. Sky Keep opening waits for personal Hylia completion and Stone ownership. |
+| Silent Realm completion | All four trials pair personal completion receipts with Scale, Earrings, Clawshots and the Stone of Trials. Saved completions recover ownership and wheel state without refilling ammo. Active trial simulations hold incoming progress until return. Story 210 remains personal. Sky Keep opening (22) waits for Hylia completion (209) and Stone ownership (item 180) on each player; one player finishing Hylia's trial gives every player both, so Sky Keep opens for the team (by design, owner decision 2026-12-13). |
 | Traversal gear | Digging Mitts, Mogma Mitts, Water Dragon’s Scale and Fireshield Earrings use checked native ownership and personal container receipts. These passive grants preserve the item-wheel unlock, ammunition and pouch. The saved Fire Sanctuary Mogma Mitts chest also recovers without a visit. |
 | Dungeon tools | Bomb Bag, all Bow and Beetle variants, Clawshots, Slingshot/Scattershot, both Nets, Gust Bellows and Whip use native ownership setters with a personal chest receipt and item-wheel unlock. Original saved receipts support recovery across areas. First Bow/Slingshot acquisition and upgrades supply base ammunition; existing ownership preserves spent ammunition and upgrades. Bomb Bag receipts preserve the existing bomb count. Upgrade chains include base ownership; resync repairs missing lower tiers without refilling ammo. Other inventory and equipped selection are preserved. |
 | Regular placed enemies | Matching stage/room/layer, profile, placed object ID and parameters. Health decreases are sent as damage; receiving them updates the comparison baseline to prevent echoes. Concurrent hits add. Native menus/dialogue hold up to 512 matching events, bound to their original actor instances and room visit. Re-enabling enemy sharing requests fresh health independently of story sharing. Remote deaths use native actor deletion, mark enemy-defeat state and suppress duplicate drops. |
@@ -146,7 +157,8 @@ Live checks. Host: a late-game save. Joiner: a fresh file. Run with `SST_TRACE=1
    52/69 early. Pass: the joiner's own boss fight and post-boss sequence (Skyview Spring, return
    to Faron) complete without a hang, and they can leave Faron. Note whether the Machi/Kikwi Elder
    scene still plays.
-4. **Sky Keep gate.** 22 must not apply until the joiner owns item 180 and story 209 (existing gate);
+4. **Sky Keep gate.** 22 must not apply until the joiner owns item 180 and story 209 (existing gate;
+   one player's finished trial grants both to everyone, so Sky Keep opening for all is by design);
    the joiner's `[sst-trial] granted flag=209 item=180` line must come before its 22 apply.
 5. **Reload safety.** Save and reload after the burst. Pass: the same IDs remain set and no applied
    line repeats for them.

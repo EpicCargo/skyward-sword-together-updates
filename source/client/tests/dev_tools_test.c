@@ -13,23 +13,25 @@ static void env(const char *name,const char *value){
  assert(!(value?setenv(name,value,1):unsetenv(name)));
 #endif
 }
-// Release gate (docs/debug-switches.md): with no debug switch a player cannot reach moon jump,
-// noclip or Teleport anywhere; Teleport to player stays a normal feature.
-static void release_gate(void){
- assert(!sst_dev_tools_gate(NULL,NULL)&&!sst_dev_tools_gate(NULL,"")&&!sst_dev_tools_gate(NULL,"0")&&!sst_dev_tools_gate(NULL,"yes")&&!sst_dev_tools_gate(NULL,"11"));
- assert(sst_dev_tools_gate(NULL,"1")&&sst_dev_tools_gate("1",NULL)&&sst_dev_tools_gate("1","0"));
- env("LARECOMP_DEBUG_DATA",NULL);env("SST_DEV_TOOLS",NULL);sst_dev_reset();assert(!sst_dev_tools_unlocked());
- SstDevControls c=sst_dev_controls();c.moon_jump=c.noclip=true;c.flight_speed=900;sst_dev_set_controls(c);
- c=sst_dev_controls();assert(!c.moon_jump&&!c.noclip);near(c.flight_speed,900);
- assert(!sst_dev_queue_destination(0));assert(!sst_dev_status().busy);
- SstDevRequest q={0};assert(!sst_dev_take_request(&q));
+// Owner decision 2026-12-13 (docs/debug-switches.md): moon jump, noclip and Teleport anywhere are
+// available to every player with no switch, and a leftover SST_DEV_TOOLS neither gates nor warns.
+static void travel_for_everyone(void){
+ env("LARECOMP_DEBUG_DATA",NULL);env("SST_DEV_TOOLS",NULL);sst_dev_reset();assert(sst_dev_tools_unlocked());
+ SstDevControls c=sst_dev_controls();assert(!c.moon_jump&&!c.noclip); // available, not enabled
+ c.moon_jump=c.noclip=true;c.flight_speed=900;sst_dev_set_controls(c);
+ c=sst_dev_controls();assert(c.moon_jump&&c.noclip);near(c.flight_speed,900);
+ assert(sst_dev_queue_destination(0));SstDevRequest q={0};
+ assert(sst_dev_take_request(&q)&&q.kind==SST_DEV_DESTINATION);sst_dev_finish(true,"warp");
  assert(sst_dev_queue_peer(2));assert(sst_dev_take_request(&q)&&q.kind==SST_DEV_PEER);sst_dev_finish(true,"peer");
- // The harness switch alone (launch-client.ps1 sets LARECOMP_DEBUG_DATA=1) keeps warp/moon/noclip.
- env("LARECOMP_DEBUG_DATA","1");sst_dev_reset();assert(sst_dev_tools_unlocked());
- c=sst_dev_controls();c.moon_jump=c.noclip=true;sst_dev_set_controls(c);c=sst_dev_controls();assert(c.moon_jump&&c.noclip);
- assert(sst_dev_queue_destination(0));assert(sst_dev_take_request(&q)&&q.kind==SST_DEV_DESTINATION);
- // Controls latched on do not survive losing the gate.
- env("LARECOMP_DEBUG_DATA",NULL);sst_dev_reset();c=sst_dev_controls();assert(!c.moon_jump&&!c.noclip);
+ char banner[768]="x";
+ env("SST_DEV_TOOLS","1");sst_dev_reset();assert(sst_dev_tools_unlocked());
+ assert(!sst_debug_switches_banner(banner,sizeof banner)&&!banner[0]); // the tools never raise the warning
+ env("SST_DEV_TOOLS","0");sst_dev_reset();assert(sst_dev_tools_unlocked()); // ignored, not an off switch
+ c=sst_dev_controls();c.noclip=true;sst_dev_set_controls(c);assert(sst_dev_controls().noclip);
+ env("SST_DEV_TOOLS",NULL);
+ // A real debug switch still warns.
+ env("LARECOMP_DEBUG_DATA","1");assert(sst_debug_switches_banner(banner,sizeof banner)==1&&strstr(banner,"LARECOMP_DEBUG_DATA"));
+ env("LARECOMP_DEBUG_DATA",NULL);sst_dev_reset();assert(!sst_dev_controls().moon_jump&&!sst_dev_controls().noclip);
 }
 // Active-switch report: one table, heavy and progress classes flagged, nothing when clean.
 static void switch_report(void){
@@ -69,7 +71,7 @@ int sst_net_players(SstPlayer *out,int capacity){
 }
 static void near(float a,float b){assert(fabsf(a-b)<.001f);}
 int main(void){
- release_gate();switch_report();env("SST_DEV_TOOLS","1");
+ travel_for_everyone();switch_report();
  sst_dev_reset();SstDevControls c=sst_dev_controls();assert(!c.moon_jump&&!c.noclip);near(c.flight_speed,600);
  c.moon_jump=c.noclip=true;c.flight_speed=NAN;sst_dev_set_controls(c);near(sst_dev_controls().flight_speed,600);
  c.flight_speed=-1;sst_dev_set_controls(c);near(sst_dev_controls().flight_speed,50);

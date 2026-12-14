@@ -20,8 +20,9 @@ docs/world-sync.md intro ("not verified support for a complete four-player playt
 
 - **Story progress is shared.** When one player finishes a story step, the others get it within
   seconds, once they are out of menus, dialogue, cutscenes, boss fights and Silent Realms. You do
-  not see the teammate's cutscene. Doors and puzzles that only check progress when an area loads
-  may need **ESC -> Multiplayer -> Resync and reload area**.
+  not see the teammate's cutscene. Teammates stay visible during your own cutscenes unless you
+  turn on the opt-in hide option (owner decision, 2026-12-13). Doors and puzzles that only check
+  progress when an area loads may need **ESC -> Multiplayer -> Resync and reload area**.
 - **Key items are shared.** Swords (you keep your strongest tier), Sailcloth, Harp, the three
   tablets, songs, dungeon tools, traversal gear, small keys, dungeon maps, boss keys and
   chest heart pieces reach everyone. Dungeon keys, maps and boss keys arrive when you enter that
@@ -34,6 +35,9 @@ docs/world-sync.md intro ("not verified support for a complete four-player playt
   materials stay with the opener.
 - **Puzzles are only partly shared.** Permanent switches are; movable blocks and other resettable
   puzzle state are not. Expect to solve some rooms yourself.
+- **Developer travel tools are for everyone.** Moon jump, Noclip and Teleport anywhere in
+  ESC -> Developer need no switch (owner decision, 2026-12-13). A story step reached early with
+  them is shared like any other, so it moves the whole team on.
 - **Play the same campaign.** Start from saves at the same point, stay together for big story
   steps, and let whoever starts a multi-part quest step finish it.
 
@@ -189,7 +193,7 @@ receipt 5378). -->
   small keys, map and room progress, the three Triforce pieces and the finished Triforce.
 - Yours: the trial run, the minibosses, and moving the rooms in your own game.
 - Note: after one player finishes the trial, everyone receives the Stone of Trials, and Sky Keep
-  opens for each player once they hold it. That is by design.
+  opens for each player once they hold it. That is by design (owner decision, 2026-12-13).
 - Checked: the Stone reaching a teammate, and Sky Keep not opening for a team without it:
   *live* (test command). The check on the receiving player's side is *code*. Six of seven
   room-entry steps reached a teammate *live*; one (the Fire Sanctuary room) did not arrive in

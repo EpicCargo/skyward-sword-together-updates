@@ -61,19 +61,23 @@ All of these are unchanged and opt-in or at their current default until you deci
 - **ENEMY_ANIM default.** Off. Blockers: a two-PC run, a listen for sound stutter, only the Bokoblin
   is covered. Policy `frames` (default when on) or `loops` (one-shots left to local AI) is to be
   decided live. See [Before ENEMY_ANIM can be on by default](docs/enemy-animation-sync.md#before-enemy_anim-can-be-on-by-default).
-- **Hide teammates in cutscenes.** Off. It also hides them during dialogue and, from recorded values,
-  for ~3 s after a warp; no cutscene-only signal exists yet.
 - **Save binding.** Off. Without it, team progress is written into any save file loaded while
   connected (after that file's backup).
 - **Quest hold.** Off. Only `SST_QUEST_HOLD=476` (Beedle's cage) is recommended for a trial.
 - **Update feed signing.** Not signed; the update path is HTTPS-only and pinned to GitHub hosts.
 - **Old releases and home paths.** The package guard now refuses home paths (including WSL drive
   mounts and UTF-16 text). What to do about releases published before that is your call.
-- **Sky Keep opens for all after one trial.** One player finishing Hylia's trial gives everyone the
-  Stone of Trials, so Sky Keep opens for the team. The playthrough guide calls it by design;
-  COOP-REMAINING lists it as an open question.
-- **Dev travel tools.** Moon jump, Noclip and Teleport anywhere now need `SST_DEV_TOOLS=1` (or the
-  test switch). Teleport to player is unchanged. See [debug switches](docs/debug-switches.md).
+
+### Decided by the owner (2026-12-13)
+
+- **Sky Keep opens for everyone after one trial, by design.** One player finishing Hylia's trial
+  gives everyone the Stone of Trials, so Sky Keep opens for the team.
+- **Teammates stay visible during your cutscenes by default.** The **Hide teammates during my
+  cutscenes** option stays opt-in and off. It also hides them during dialogue and, from recorded
+  values, for ~3 s after a warp; no cutscene-only signal exists yet.
+- **Developer travel tools are available to everyone.** Moon jump, Noclip and Teleport anywhere are
+  in ESC > Developer with no switch; `SST_DEV_TOOLS` is ignored and the tools raise no warning.
+  Using them can move story progress for the team. See [debug switches](docs/debug-switches.md).
 
 ## 4. How to cut a release
 

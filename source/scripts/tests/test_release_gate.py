@@ -38,19 +38,19 @@ class ReleaseGate(unittest.TestCase):
         for name in sorted(seen):
             self.assertIn(f"`{name}", DOC, f"{name} is read by client/src but not in docs/debug-switches.md")
 
-    def test_developer_travel_is_gated_everywhere(self):
-        # Client layer: every entry point of the movement and free-travel tools asks the gate.
-        self.assertRegex(TOOLS, r"sst_dev_queue_destination\(size_t index\) \{\s*if\(!sst_dev_tools_unlocked\(\)")
-        self.assertEqual(TOOLS.count("if(!sst_dev_tools_unlocked())"), 2, "controls getter and setter both mask")
-        peer = TOOLS[TOOLS.index("bool sst_dev_queue_peer"):TOOLS.index("bool sst_dev_take_request")]
-        self.assertNotIn("sst_dev_tools_unlocked", peer, "Teleport to player is a normal feature")
-        # Engine layer: the tab hides the tools and the game thread refuses a queued destination.
+    def test_developer_travel_is_available_to_everyone(self):
+        # Owner decision 2026-12-13: Moon jump, Noclip and Teleport anywhere need no switch.
+        self.assertRegex(TOOLS, r"bool sst_dev_tools_unlocked\(void\) \{return true;\}")
+        self.assertNotIn("if(!sst_dev_tools_unlocked())", TOOLS, "no client entry point masks the tools")
+        self.assertNotIn("SST_DEV_TOOLS", TOOLS, "SST_DEV_TOOLS is neither read nor named by the warning")
+        self.assertNotIn("SST_DEV_TOOLS=1", DOC, "docs/debug-switches.md still tells players to set it")
+        # Engine patch 0125 still asks sst_dev_tools_unlocked() in the tab and on the game thread; it is
+        # always true now, so the tools draw and run. The warning banner stays for real debug switches.
         tab = "\n".join(added_lines("runtime/ui/developer_tab.mm"))
         self.assertRegex(tab, r"if\(sst_dev_tools_unlocked\(\)\) \{\s*ImGui::TextUnformatted\(\"Developer tools\"\);"
                               r"\s*draw_movement_tools\(scale\);\s*draw_destination_tools\(scale\);")
         self.assertIn("sst_debug_switches_banner(", tab)
         dev = "\n".join(added_lines("runtime/hle/sst_dev.c"))
-        self.assertIn("request.kind!=SST_DEV_PEER && !sst_dev_tools_unlocked()", dev)
         # The dev command mailbox keeps its own switch pair, which the live harness sets.
         self.assertIn('if(!ENV("LARECOMP_DEBUG_DATA"))return;', dev)
         self.assertIn('ENV("SST_DEV_REQUEST_FILE")', dev)

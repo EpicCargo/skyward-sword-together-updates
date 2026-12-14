@@ -1,6 +1,6 @@
 # Debug, test and diagnostic switches
 
-Release-hardening inventory (2026-12-13, engine patches 0001-0125, protocol 47). It lists every
+Release-hardening inventory (2026-12-13, engine patches 0001-0128, protocol 47). It lists every
 switch that is not a normal player setting, how it can be turned on, what it can harm, and how a
 release build guards it.
 
@@ -15,24 +15,27 @@ release build guards it.
   variable, so they need the variable first.
 - **Settings file (`skyrecomp.ini`).** Only the `sst_*` keys behind the Multiplayer tab, plus the
   base engine's keys. None of them is a debug switch (see "Base engine" for the one that was).
-- **In-game menu.** ESC > Developer. Diagnostics are read-only. Movement and travel tools are now
-  gated (next section).
+- **In-game menu.** ESC > Developer. Diagnostics are read-only. Moon jump, Noclip and Teleport
+  anywhere are there for every player (next section); they are not debug switches.
 
-## Release gate
+## Developer travel tools (available to everyone)
 
-`sst_dev_tools_unlocked()` (`client/src/sst_dev_tools.c`) is true only when the process started
-with `LARECOMP_DEBUG_DATA` set (any value, the test-harness switch) or `SST_DEV_TOOLS=1`.
+Owner decision (2026-12-13): Moon jump, Noclip and Teleport anywhere are shown in ESC > Developer
+and usable by every player, with no switch. `sst_dev_tools_unlocked()` (`client/src/sst_dev_tools.c`)
+is always true; engine patch 0125 still asks it before drawing the tools and before the game thread
+runs a destination request, so nothing in the engine changed. The old `SST_DEV_TOOLS` variable is
+ignored: it unlocks nothing, locks nothing and does not raise the warning below.
 
-| Tool | Normal play | Unlocked |
-| --- | --- | --- |
-| Moon jump, Noclip (Developer tab, `moon`/`noclip` dev commands) | hidden; `sst_dev_set_controls` and `sst_dev_controls` force both off | available |
-| Teleport anywhere (Developer tab, `warp` dev command) | hidden; `sst_dev_queue_destination` refuses, the game thread refuses again | available |
-| Teleport to player (Multiplayer tab) | available, a normal feature | available |
-| Developer diagnostics, Copy diagnostics | available | available |
+| Tool | Every session |
+| --- | --- |
+| Moon jump, Noclip (Developer tab) | shown, off until ticked, reset when the session resets |
+| Teleport anywhere (Developer tab) | shown and usable |
+| Teleport to player (Multiplayer tab) | shown and usable |
+| Developer diagnostics, Copy diagnostics | shown |
 
-Why: free travel and noclip let one player reach story triggers out of order, and with progress
-sharing on those flags reach the whole team. Tests: `client/tests/dev_tools_test.c`,
-`scripts/tests/test_release_gate.py`.
+Using them is not a warning case, but free travel and noclip can reach story triggers out of order,
+and with progress sharing on those flags reach the whole team. [Playing](playing.md) says so.
+Tests: `client/tests/dev_tools_test.c`, `scripts/tests/test_release_gate.py`.
 
 ## Warning when a switch is active
 
@@ -75,8 +78,7 @@ only. Classes: P changes save or shared progress, H heavy, L logging, T test plu
 
 | Switch | Class | What it does | Gate | Risk |
 | --- | --- | --- | --- | --- |
-| `LARECOMP_DEBUG_DATA` | P T | master test switch: unlocks dev commands, fault injection, probes, developer tools | itself | everything below it |
-| `SST_DEV_TOOLS=1` | P | unlocks Moon jump, Noclip, Teleport anywhere in the Developer tab only | itself | sequence breaks shared with the team |
+| `LARECOMP_DEBUG_DATA` | P T | master test switch: unlocks dev commands, fault injection and probes | itself | everything below it |
 | `SST_DEV_REQUEST_FILE` | P T | dev command mailbox (above) | debug | save and team progress |
 | `SST_STORY_TRIAL=<ids>` | P | adds up to 16 story IDs to the shared set (research) | debug | shares story flags the policy holds back; a teammate without the same list ignores them (`sst_world_flag_allowed` filters on receive) |
 | `SST_RECOVERY_FILE` | P T | recovery mailbox and fault injection (above) | faults: debug | local state faults |
@@ -149,9 +151,9 @@ them.
 
 ## Residual exposure
 
-- A player who sets `LARECOMP_DEBUG_DATA` or `SST_DEV_TOOLS=1` on their own machine can still
-  change story state that their client then shares. Teammates cannot tell: protocol 47 carries no
-  debug marker, and adding one needs a protocol bump. The sender's log, netdiag file and Developer
-  tab show the warning.
+- Any player can use Teleport anywhere or Noclip to reach a story trigger early, and a player who
+  sets `LARECOMP_DEBUG_DATA` can change story state with dev commands; their client then shares it.
+  Teammates cannot tell: protocol 47 carries no debug marker, and adding one needs a protocol bump.
+  Only the debug switch shows a warning (log, netdiag file, Developer tab).
 - `SST_MESH_CENSUS`, `SST_TRACE`, `SST_PERF` and the trace switches are not behind the debug
   switch; they are read-only and are named by the warning.
