@@ -1156,7 +1156,8 @@ function createRelay({ log = () => {}, maxId = 0xfff0, udp = true, idleTimeoutMs
     for (const off of [4, 8, 12, 24]) { const v = p.pose.readFloatLE(off); if (!Number.isFinite(v) || Math.abs(v) > 1000000) return false; }
     const ticks = (p.pose.readUInt32LE(0) - prop.poseTick) | 0;
     // A defeat DROP (0092) can trail the health-0/event pose: DROP only releases, so it skips health and 0x40.
-    const drop = prop.phase === PROP.DROP;
+    // BREAK too (the breaker dies or enters an event that tick): it is never retried. Same as sst_host.c.
+    const drop = prop.phase === PROP.DROP || prop.phase === PROP.BREAK;
     return (drop || p.pose.readUInt16LE(30) > 0) && !(p.pose[34] & (drop ? 0x80 : 0xc0)) && ticks >= -45 && ticks <= 45 &&
       sameArea(p.scene, prop.scene) && !bossStage(prop.scene.stage);
   }

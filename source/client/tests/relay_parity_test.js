@@ -442,7 +442,7 @@ const scenarios = [
     for (const b of ignored) await s.send('A', PROP_EVENT, b);
     await s.send('A', PROP_EVENT, prop(PH.THROW, 5, { pos: [1500, 0, 0], matrix: [0, -1, 0, 1500, 1, 0, 0, 0, 0, 0, 1, 0], velocity: [0, 2999, 0] }));
     await s.pose('B', { flags: 0x60 });
-    await s.send('B', PROP_EVENT, prop(PH.BREAK, 1, { placed: 7 }));   // event state: not eligible
+    await s.send('B', PROP_EVENT, prop(PH.THROW, 1, { placed: 7 }));   // event state: THROW not eligible
     await s.pose('B');
     await s.send('A', PROP_EVENT, prop(PH.BREAK, 6));
     await s.send('B', PROPS_ALL, prop(PH.CARRY, 2));                    // tombstoned key: dropped
@@ -457,20 +457,25 @@ const scenarios = [
     assert.strictEqual(count(t.C, PROP_EVENT, 'B'), 1);
     for (const n of ['A', 'B', 'C', 'D']) assert.strictEqual(t[n].at(-1), 'open');
   } },
-  { name: 'PROP_EVENT 0x36 defeat DROP from a dead or dead-in-event carrier', async run(s) {
+  { name: 'PROP_EVENT 0x36 defeat DROP and last BREAK from a dead or in-event carrier', async run(s) {
     await s.join('A', 'B');
     for (const n of ['A', 'B']) { await s.place(n, 'F001r', 1, 1, 5); await s.pose(n); }
     await s.pose('A', { health: 0 });
     await s.send('A', PROP_EVENT, prop(PH.THROW, 1));                  // dead: THROW refused
-    await s.send('A', PROP_EVENT, prop(PH.BREAK, 2, { placed: 7 }));   // dead: BREAK refused
+    await s.send('A', PROP_EVENT, prop(PH.BREAK, 2, { placed: 7 }));   // dead: BREAK passes
     await s.send('A', PROP_EVENT, prop(PH.DROP, 3, { placed: 8 }));    // dead: DROP passes
     await s.pose('A', { health: 0, flags: 0x60 });
     await s.send('A', PROP_EVENT, prop(PH.DROP, 4, { placed: 9 }));    // dead in event: DROP passes
+    await s.send('A', PROP_EVENT, prop(PH.BREAK, 5, { placed: 11 }));  // dead in event: BREAK passes
+    await s.send('A', PROP_EVENT, prop(PH.THROW, 6, { placed: 12 }));  // dead in event: THROW refused
+    await s.pose('A', { flags: 0x60 });
+    await s.send('A', PROP_EVENT, prop(PH.BREAK, 7, { placed: 13 }));  // alive in event: BREAK passes
     await s.pose('A', { health: 0, flags: 0xa0 });
-    await s.send('A', PROP_EVENT, prop(PH.DROP, 5, { placed: 10 }));   // boss flag: DROP refused
+    await s.send('A', PROP_EVENT, prop(PH.DROP, 8, { placed: 10 }));   // boss flag: DROP refused
+    await s.send('A', PROP_EVENT, prop(PH.BREAK, 9, { placed: 14 }));  // boss flag: BREAK refused
     await s.sync();
   }, check(t) {
-    assert.strictEqual(count(t.B, PROP_EVENT, 'A'), 2);
+    assert.strictEqual(count(t.B, PROP_EVENT, 'A'), 5);
     for (const n of ['A', 'B']) assert.strictEqual(t[n].at(-1), 'open');
   } },
   { name: 'PROP_EVENT 0x36 contention REVOKE and resend spacing', async run(s) {

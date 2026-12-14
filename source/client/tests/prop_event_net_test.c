@@ -58,7 +58,7 @@ int main(void) {
     SstProp away = t; away.scene.room = away.key.room = 2; incoming(&away, 2); CHECK(!prop_event_n);
     away = r; away.scene.room = away.key.room = 2; incoming(&away, 0); CHECK(!prop_event_n);
     snprintf(players[0].team, sizeof players[0].team, "other"); incoming(&t, 2); CHECK(!prop_event_n);
-    source(); players[0].pose.health = 0; incoming(&t, 2); incoming(&k, 2); CHECK(!prop_event_n);
+    source(); players[0].pose.health = 0; incoming(&t, 2); CHECK(!prop_event_n);
     source(); players[0].pose.equip_flags = 0x40; incoming(&t, 2); CHECK(!prop_event_n);
     // Defeat while carrying (engine 0092): the holder's DROP is sent the tick health reaches 0,
     // inside the death event, so its health-0/event POSE may arrive first. The release still lands.
@@ -66,8 +66,15 @@ int main(void) {
         source(); players[0].pose.health = 0; players[0].pose.equip_flags = flags ? 0x40 : 0;
         incoming(&d, 2); CHECK(prop_event_n == 1 && in_prop_events[0].phase == SST_PROP_DROP);
     }
+    // A BREAK from a breaker that dies or enters an event the same tick lands the same way.
+    for (unsigned c = 0; c < 3; c++) {
+        source(); players[0].pose.health = c < 2 ? 0 : 24; players[0].pose.equip_flags = c ? 0x40 : 0;
+        incoming(&k, 2); CHECK(prop_event_n == 1 && in_prop_events[0].phase == SST_PROP_BREAK);
+    }
     // ...but never from a boss-flagged, stale or different-incarnation source.
-    source(); players[0].pose.equip_flags = 0x80; incoming(&d, 2); CHECK(!prop_event_n);
+    source(); players[0].pose.equip_flags = 0x80; incoming(&d, 2); incoming(&k, 2); CHECK(!prop_event_n);
+    source(); players[0].pose.health = 0; players[0].pose_time_ms = sst_now_ms() - SST_PROP_FRESH_MS - 1;
+    incoming(&k, 2); CHECK(!prop_event_n);
     source(); players[0].pose.health = 0; players[0].pose_time_ms = sst_now_ms() - SST_PROP_FRESH_MS - 1;
     incoming(&d, 2); CHECK(!prop_event_n);
     // Truncated or oversized frames are ignored (never fatal on the client).

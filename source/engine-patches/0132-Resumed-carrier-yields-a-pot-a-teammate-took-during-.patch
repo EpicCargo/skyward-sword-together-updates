@@ -1,0 +1,60 @@
+From 0ebc59764ce26bdd5def0a820148cd0904028573 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Sun, 13 Dec 2026 22:28:10 -0500
+Subject: [PATCH] Resumed carrier yields a pot a teammate took during its pause
+
+A carrier that pauses (menu, map, event) stops sending CARRY and peers
+park the object. If a teammate lifts it and the carrier resumes with the
+higher ID, its own receiver state refuses its CARRY, so nothing reaches
+the host and no REVOKE comes back: it kept a local-only object.
+
+prop_send now treats that refusal (own CARRY refused while another
+player's CARRY or THROW is the active hold for the key) like a REVOKE:
+sst_prop_local_yield marks the claim revoked and the next actor callback
+runs the same native put-down. The put-down PLACE stays off the wire.
+SST_PROP_REVOKE_PUTDOWN=0 keeps the object in hand, as for REVOKE.
+New counter sst_prop_lifecycle_stats.yielded.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ runtime/hle/sst_prop_bridge.h | 17 ++++++++++++++++-
+ 1 file changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/runtime/hle/sst_prop_bridge.h b/runtime/hle/sst_prop_bridge.h
+index 779504e..bd8d17a 100644
+--- a/runtime/hle/sst_prop_bridge.h
++++ b/runtime/hle/sst_prop_bridge.h
+@@ -58,7 +58,7 @@ struct {uint64_t received,carry_denied,carried_presented,placed_presented,last_s
+     sst_prop_presentation_stats;
+ struct {uint64_t walks,last_nodes,last_bindings,failures;} sst_prop_discovery_stats;
+ // Optional 0x36 lifecycle counters. Kept off the [sst-props] trace line so its format is stable.
+-struct {uint64_t events,snapshots,revoked,denied,drops_sent,drops_refused,drop_presented,break_seen,breaks_sent,revoke_putdowns,reclaimed;}
++struct {uint64_t events,snapshots,revoked,denied,drops_sent,drops_refused,drop_presented,break_seen,breaks_sent,revoke_putdowns,reclaimed,yielded;}
+     sst_prop_lifecycle_stats;
+ 
+ // Sender ledger (docs/object-sync-next.md, wiring step 1). A new transport session never
+@@ -614,6 +614,21 @@ static void prop_send(PropBinding *b, bool held, uint64_t now) {
+     }
+     // Local observations participate in the same bounded ownership/replay policy.
+     if (!sst_props_update(&props_bridge.state, sst_net_my_id(), props_bridge.generation, &p, now)) {
++        // Refused because a teammate's hold is active here (resumed from a pause after they lifted
++        // the parked object, and this player has the higher ID). Nothing reaches the host, so no
++        // REVOKE will come: yield the claim as a REVOKE would and put the object down natively.
++        // The ledger keeps the claim revoked, so its put-down PLACE stays off the wire as well.
++        SstProp owner;
++        if (held && sst_props_get_any(&props_bridge.state, &b->key, now, &owner) && owner.from &&
++            owner.from != sst_net_my_id() && (owner.phase == SST_PROP_CARRY || owner.phase == SST_PROP_THROW) &&
++            sst_prop_local_yield(ledger, &b->key)) {
++            bool putdown = prop_revoke_putdown_enabled();
++            if (putdown) b->revoke_putdown = true;
++            sst_prop_lifecycle_stats.yielded++;
++            LOG("[sst-prop] yield id=%u holder=%u: %s\n", b->key.placed_id, owner.from,
++                putdown ? "native put-down queued" : "kept in hand locally (SST_PROP_REVOKE_PUTDOWN=0)");
++            return;
++        }
+         *ledger = approved; return; // never sent: the ledger must not record it
+     }
+     if (!held) props_bridge.place_at = now;
+-- 
+2.43.0
+

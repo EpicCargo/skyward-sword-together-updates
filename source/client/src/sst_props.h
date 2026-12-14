@@ -142,6 +142,12 @@ bool sst_prop_local_outgoing(SstPropLocal *l, const SstProp *p);
 // Host REVOKE (sender0). True exactly once per affected acquisition: the caller must release the
 // native held object now; later outgoing for that acquisition is suppressed.
 bool sst_prop_local_revoke(SstPropLocal *l, const SstProp *revoke, uint16_t mine);
+// The holder's own receiver state refused its CARRY because a teammate's hold is active (it
+// resumed from a pause after the teammate lifted the parked object, with the higher ID). That
+// CARRY never reaches the host, so no REVOKE comes: the claim yields here instead. True exactly
+// once per held, unrevoked claim, with the same result as a REVOKE: the caller releases the
+// native held object, and outgoing() suppresses the rest of the acquisition.
+bool sst_prop_local_yield(SstPropLocal *l, const SstPropKey *key);
 // Before announcing a different area: emits DROP (sequence last+1) for every held, unrevoked
 // key of the old area, then clears the ledger and adopts next. Returns the DROP count.
 size_t sst_prop_local_leave(SstPropLocal *l, const SstScene *next, SstProp *drops, size_t capacity);

@@ -122,17 +122,33 @@ int main(void) {
     CHECK(count(&h->peer[0], PROPS_ALL) == 1 && !count(&h->peer[3], PROP_EVENT)); // no 1.5s wait, no revoke
     // Defeat while carrying (engine 0092): the DROP is sent the tick health reaches 0, inside the
     // death event, so the health-0/event POSE can reach the host first. The holder's own release
-    // must still be relayed and free the object; dead/event senders still cannot THROW or BREAK.
+    // must still be relayed and free the object; dead/event senders still cannot THROW.
     for (unsigned order = 0; order < 2; order++) {
         setup(h); send_all(h, 2, &lift);
         h->peer[2].pose[30] = 0; h->peer[2].pose[34] = order ? 0x40 : 0;
         clear(h); SstProp dead_throw = sample(SST_PROP_THROW, 3); send_event(h, 2, &dead_throw);
-        SstProp dead_break = sample(SST_PROP_BREAK, 3); send_event(h, 2, &dead_break);
         CHECK(!count(&h->peer[0], PROP_EVENT));
         SstProp defeat = sample(SST_PROP_DROP, 3); send_event(h, 2, &defeat);
         b = frame(&h->peer[0], PROP_EVENT, 0, &n); CHECK(b); out = event_body(b, n, &from);
         CHECK(from == 3 && out.phase == SST_PROP_DROP && !h->peer[2].closing);
         clear(h); send_all(h, 3, &take); CHECK(count(&h->peer[0], PROPS_ALL) == 1 && !count(&h->peer[3], PROP_EVENT));
+    }
+    // BREAK ends the object like DROP ends the hold: a breaker that dies or enters an event the
+    // same tick (dead, dead in event, alive in event) is still relayed, and the tombstone holds.
+    for (unsigned order = 0; order < 3; order++) {
+        setup(h); send_all(h, 2, &lift);
+        h->peer[2].pose[30] = order < 2 ? 0 : 24; h->peer[2].pose[34] = order ? 0x40 : 0;
+        clear(h); SstProp last_break = sample(SST_PROP_BREAK, 3); send_event(h, 2, &last_break);
+        b = frame(&h->peer[0], PROP_EVENT, 0, &n); CHECK(b); out = event_body(b, n, &from);
+        CHECK(from == 3 && out.phase == SST_PROP_BREAK && !h->peer[2].closing);
+        clear(h); send_all(h, 3, &take); CHECK(!count(&h->peer[0], PROPS_ALL)); // broken: no lift
+    }
+    { // ...but not from a boss-flagged or stale breaker.
+        SstProp last_break = sample(SST_PROP_BREAK, 3);
+        setup(h); send_all(h, 2, &lift); h->peer[2].pose[34] = 0x80;
+        clear(h); send_event(h, 2, &last_break); CHECK(!count(&h->peer[0], PROP_EVENT));
+        setup(h); send_all(h, 2, &lift); h->peer[2].pose[30] = 0; h->peer[2].last_pose = sst_now_ms() - SST_PROP_FRESH_MS - 1;
+        clear(h); send_event(h, 2, &last_break); CHECK(!count(&h->peer[0], PROP_EVENT));
     }
     // A boss-flagged, stale or far-tick sender is still refused, even for DROP.
     setup(h); send_all(h, 2, &lift); h->peer[2].pose[34] = 0x80;

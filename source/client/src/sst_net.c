@@ -717,8 +717,9 @@ static bool prop_source_current(const SstProp *prop, uint64_t now) {
     SstPlayer *source = player(prop->from, false);
     int32_t ticks = source ? (int32_t)(source->pose.tick - prop->pose_tick) : 0;
     // A holder's DROP is a release, sent the tick its health reaches 0 inside the death event
-    // (engine 0092); its health-0/event POSE can arrive first. Same exemption as the host.
-    bool release = prop->phase == SST_PROP_DROP;
+    // (engine 0092); its health-0/event POSE can arrive first. Same exemption as the host, and
+    // the same for BREAK: the breaker can die or enter an event that tick and never retries.
+    bool release = prop->phase == SST_PROP_DROP || prop->phase == SST_PROP_BREAK;
     return status == SST_ONLINE && have_scene && source && source->has_pose &&
         source->presence_generation == prop->presence_generation &&
         !strcmp(source->team, cfg.team) && (release || source->pose.health) &&

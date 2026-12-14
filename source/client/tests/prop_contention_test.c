@@ -238,6 +238,56 @@ static void room_change(uint16_t profile) {
           drops[0].velocity[2] == 0 && sst_prop_event_valid(&drops[0]));
 }
 
+// What the bridge does with an own sample (prop_send): ledger, then the sender's own receiver
+// state, then the wire. A CARRY its own state refuses because a teammate's hold is active never
+// reaches the host, so no REVOKE can come: the ledger yields instead (release[from], the native
+// put-down) exactly as a REVOKE would have made it.
+static bool own(World *w, uint16_t from, const SstProp *p, uint64_t now) {
+    SstPropLocal approved = w->local[from];
+    if (!sst_prop_local_outgoing(&w->local[from], p)) return false;
+    if (!sst_props_update(&w->view[from], from, 1, p, now)) {
+        SstProp owner;
+        if (p->phase == SST_PROP_CARRY && sst_props_get_any(&w->view[from], &p->key, now, &owner) &&
+            owner.from && owner.from != from && (owner.phase == SST_PROP_CARRY || owner.phase == SST_PROP_THROW) &&
+            sst_prop_local_yield(&w->local[from], &p->key)) { w->release[from] = true; return false; }
+        w->local[from] = approved; return false;
+    }
+    return emit(w, from, p, now); // asks the ledger again: the same answer for an approved sample
+}
+// A paused carrier resumes after a teammate lifted the parked object.
+static void resumed_carrier(uint16_t profile) {
+    for (unsigned higher = 0; higher < 2; higher++) {
+        World w; world(&w); uint16_t paused = higher ? 4 : 2, taker = higher ? 2 : 4;
+        SstProp carry = ev(profile, 30, SST_PROP_CARRY, 1);
+        CHECK(own(&w, paused, &carry, 1000)); carry.sequence = 2; CHECK(own(&w, paused, &carry, 1033));
+        SstProp take = ev(profile, 30, SST_PROP_CARRY, 1);
+        CHECK(own(&w, taker, &take, 5000) && !w.release[taker] && !w.release[paused]);
+        take.sequence = 2; CHECK(own(&w, taker, &take, 5390));
+        unsigned forwarded = w.forwarded; carry.sequence = 3;
+        // Higher ID: refused locally, nothing reached the host. Lower ID: sent, and the host revoked it.
+        CHECK(own(&w, paused, &carry, 5400) == !higher && w.release[paused]);
+        CHECK(w.forwarded == forwarded && w.revokes[paused] == (higher ? 0u : 1u) && !w.revokes[taker]);
+        for (uint16_t to = 1; to <= 4; to++)
+            if (higher || to != paused) CHECK(seen_holder(&w, to, &carry.key, 5400) == taker);
+        // Either way the loser is silent from here: CARRY, the put-down PLACE, then nothing to drop.
+        carry.sequence = 4; CHECK(!own(&w, paused, &carry, 5433) && w.forwarded == forwarded);
+        SstProp revoke = carry; revoke.phase = SST_PROP_REVOKE; revoke.holder = taker;
+        CHECK(!sst_prop_local_revoke(&w.local[paused], &revoke, paused)); // a late REVOKE: no second put-down
+        SstProp place = ev(profile, 30, SST_PROP_PLACE, 5);
+        CHECK(!own(&w, paused, &place, 5600) && w.forwarded == forwarded);
+        SstScene next = hall; next.room = 1; SstProp drops[SST_PROP_LOCAL];
+        CHECK(sst_prop_local_leave(&w.local[paused], &next, drops, SST_PROP_LOCAL) == 0);
+        CHECK(seen_holder(&w, 1, &carry.key, 5600) == taker);
+    }
+    // Yield needs a held, unrevoked claim: nothing to yield for an unknown key or a second time.
+    SstPropLocal l; sst_prop_local_reset(&l);
+    SstProp carry = ev(profile, 31, SST_PROP_CARRY, 1), other = ev(profile, 32, SST_PROP_CARRY, 1);
+    CHECK(!sst_prop_local_yield(&l, &carry.key) && !sst_prop_local_yield(NULL, &carry.key));
+    CHECK(sst_prop_local_outgoing(&l, &carry) && !sst_prop_local_yield(&l, &other.key));
+    CHECK(sst_prop_local_yield(&l, &carry.key) && !sst_prop_local_yield(&l, &carry.key));
+    CHECK(!sst_prop_local_outgoing(&l, &carry));
+}
+
 static void ledger_bounds(void) {
     SstPropLocal l = {0}; SstProp drops[SST_PROP_LOCAL + 2];
     for (unsigned i = 0; i < SST_PROP_LOCAL + 2; i++) {
@@ -262,9 +312,9 @@ static void ledger_bounds(void) {
 }
 
 int main(void) {
-    for (unsigned c = 0; c < 3; c++) { simultaneous(profiles[c]); room_change(profiles[c]); }
+    for (unsigned c = 0; c < 3; c++) { simultaneous(profiles[c]); room_change(profiles[c]); resumed_carrier(profiles[c]); }
     late_contender(); settled_and_broken(); ledger_bounds();
     printf("prop contention PASS (%u checks): deterministic host arbitration both orders, loser release/suppression, "
-           "late contender, tombstones/snapshots/prune, room-change DROP for small/big/barrel\n", checks);
+           "late contender, tombstones/snapshots/prune, room-change DROP and resumed-carrier yield for small/big/barrel\n", checks);
     return 0;
 }

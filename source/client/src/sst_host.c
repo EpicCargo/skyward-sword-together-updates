@@ -298,8 +298,10 @@ static bool prop_eligible(const Peer *p, const SstProp *prop, uint64_t now) {
     int32_t ticks = (int32_t)(rd32(p->pose) - prop->pose_tick);
     // DROP only releases (the arbiter refuses it for an object someone else holds). Engine 0092
     // sends it the tick health reaches 0, inside the death event, so the health-0/event POSE can
-    // arrive first; refusing it left the object held until freshness expiry or SCENE.
-    bool release = prop->phase == SST_PROP_DROP;
+    // arrive first; refusing it left the object held until freshness expiry or SCENE. BREAK ends
+    // the object the same way (a breaker that dies or enters an event that tick): refused once, it
+    // was never retried and peers kept a ghost. Boss, area, freshness and tick checks stay.
+    bool release = prop->phase == SST_PROP_DROP || prop->phase == SST_PROP_BREAK;
     return p->has_pose && p->id && p->fd != SST_INVALID_SOCKET && !p->closing &&
         now >= p->last_pose && now - p->last_pose <= SST_PROP_FRESH_MS &&
         sst_udp_pose_valid(p->pose, sizeof p->pose) && (release || rd16(p->pose + 30) > 0) &&

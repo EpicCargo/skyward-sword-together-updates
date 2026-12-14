@@ -447,6 +447,13 @@ bool sst_prop_local_revoke(SstPropLocal *l, const SstProp *r, uint16_t mine) {
     t->revoked = true;
     return true;
 }
+bool sst_prop_local_yield(SstPropLocal *l, const SstPropKey *key) {
+    if (!l || !l->initialized || !key) return false;
+    SstPropLocalTrack *t = local_track(l, key, NULL);
+    if (!t || t->revoked || !held_phase(t->last.phase)) return false;
+    t->revoked = true;
+    return true;
+}
 // DROP for a held, unrevoked track: its last allowed sample (holder's in-hand pose), next sequence.
 static bool local_drop(const SstPropLocalTrack *t, SstProp *out) {
     if (!t->used || t->revoked || !held_phase(t->last.phase)) return false;
