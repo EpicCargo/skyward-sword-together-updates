@@ -1,0 +1,252 @@
+From c6f6110be228d2b25cd394a70bf425043615e7f1 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Sun, 13 Dec 2026 19:43:04 -0500
+Subject: [PATCH] Enemy animation sync on by default; copy vertices on every PC
+
+Owner decisions. The Multiplayer tab box "Sync enemy animations" is
+now on by default (policy frames); "Also match animation speed" stays
+off. settings_load calls sst_settings_loaded() after its pass so the
+client can migrate a pre-version sst_sync_enemy_anim = 0 to on once.
+
+Vulkan: every host copies vertex / index data by default, whatever its
+RAM (patch 0093 copied only under 20 GiB or low commit). The heap
+import pinned ~3.9 GB per client against ~1.1 GB copying at the same
+fps. LARECOMP_VK_DIRECT_VERTICES=1 still imports the heap;
+LARECOMP_VK_COPY_VERTICES=1 still forces copies.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/hle/sst_world.c            |  6 ++---
+ runtime/nvn/vulkan/exec.c          | 24 +++++------------
+ runtime/nvn/vulkan/vertex_source.h | 26 ++++++------------
+ runtime/settings.c                 |  1 +
+ runtime/ui/multiplayer_tab.mm      |  6 ++---
+ tools/test_vk_vertex_source.c      | 42 ++++++++----------------------
+ 6 files changed, 32 insertions(+), 73 deletions(-)
+
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index 773ead4..afdceaa 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -2380,7 +2380,7 @@ static void follow_frame_body(uint64_t now) {
+     }
+ }
+ 
+-// ---- ENEMY_ANIM 0x35 engine bridge (Multiplayer tab or SST_ENEMY_ANIM=1, docs/enemy-animation-sync.md) ----
++// ---- ENEMY_ANIM 0x35 engine bridge (Multiplayer tab, default on; SST_ENEMY_ANIM overrides; docs/enemy-animation-sync.md) ----
+ // SSHD 1.0.0 native addresses, identified from the recompiled main image (see the doc):
+ //   d3d::AnmMdlWrapper vtables (and AnmMdlWrapper2, which only overrides setAnm). Slot +0x18 is
+ //   setFrame(f32) = mdlAnmChr::setFrame (mAnm.setFrameOnly: AnmObj::SetFrame + mCurrentFrame)
+@@ -2414,7 +2414,7 @@ static void anim_clear(void) {
+     sst_anim_reset(&anim_tx, &anim_rx);
+     anim_rate_was_on = false;
+ }
+-// Default OFF. On/off and rate mirroring come from the Multiplayer tab settings, overridden by a
++// Sync default ON, rate mirroring default OFF. Both come from the Multiplayer tab settings, overridden by a
+ // set SST_ENEMY_ANIM / SST_ENEMY_RATE (exactly "1" = on, other non-empty = off):
+ // sst_game_enemy_anim() / sst_game_enemy_anim_rate(). Both are read once per tick, so a toggle
+ // takes effect on the next tick. SST_ENEMY_ANIM_DRYRUN=1 logs frame writes instead of making them.
+@@ -3026,7 +3026,7 @@ void sst_world_game_tick(Cpu *c) {
+     }
+     if (enemy && sst_motion_enabled() && !boss && !trial && !event && !paused) {
+         double t1 = perf_us(); movement(&l, load, now); double t2 = perf_us();
+-        enemy_anim(c, &l, load, now); // Multiplayer tab or SST_ENEMY_ANIM=1; default off
++        enemy_anim(c, &l, load, now); // Multiplayer tab (default on) or SST_ENEMY_ANIM
+         perf.move += t2 - t1; perf.anim += perf_us() - t2;
+     } else {
+         motion_clear(); sst_net_poll_motion(NULL, NULL);
+diff --git a/runtime/nvn/vulkan/exec.c b/runtime/nvn/vulkan/exec.c
+index 0afdcd2..9fc5de3 100644
+--- a/runtime/nvn/vulkan/exec.c
++++ b/runtime/nvn/vulkan/exec.c
+@@ -2490,34 +2490,22 @@ void vc_flush(void) {
+ 
+ // Vertex / index data from the imported guest heap (renderer.m bind_guest reads g_guest_buffer the same way): the
+ // device-local cache above, else read in place - no per-draw copy, no index scan for the copy size. The game fences its
+-// CPU writes as on the Switch. Falls back to copies outside the heap or without the import; LARECOMP_VK_COPY_VERTICES=1
+-// forces copies, LARECOMP_VK_DIRECT_VERTICES=1 skips the Windows memory checks (vertex_source.h).
++// CPU writes as on the Switch. Used only with LARECOMP_VK_DIRECT_VERTICES=1: every host copies by default (vertex_source.h;
++// the import keeps the whole heap resident). LARECOMP_VK_COPY_VERTICES=1 forces copies even then.
+ static bool guest_direct(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSize *off) {
+     static int copy = -1;
+     if (copy < 0) {
+         VkVertexSourceInput in = {.copy_env = getenv("LARECOMP_VK_COPY_VERTICES") != NULL,
+                                   .direct_env = getenv("LARECOMP_VK_DIRECT_VERTICES") != NULL,
+-                                  .software_device = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU,
+-                                  .heap_size = kernel_heap_size()};
+-#ifdef _WIN32
+-        MEMORYSTATUSEX memory = {.dwLength = sizeof memory};
+-        if (GlobalMemoryStatusEx(&memory)) {
+-            in.memory_known = true;
+-            in.avail_commit = memory.ullAvailPageFile;
+-            in.total_phys = memory.ullTotalPhys;
+-        }
+-#endif
++                                  .software_device = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU};
+         VkVertexSource source = vk_vertex_source(&in);
+         copy = source != VK_VERTEX_DIRECT;
+         // llvmpipe's imported guest vertex/index buffers lose UI and scene geometry: the transient-copy path restores both.
+         if (source == VK_VERTEX_COPY_SOFTWARE) LOG("[vk] using copied vertices for software Vulkan\n");
+-        // WDDM charges another heap-sized commitment for this optional zero-copy import.
+-        if (source == VK_VERTEX_COPY_COMMIT) LOG("[vk] using copied vertices to preserve Windows memory headroom\n");
+-        // The import pins the whole heap resident; small-RAM hosts keep only the pages the game touches.
+-        if (source == VK_VERTEX_COPY_SMALL_RAM)
+-            LOG("[vk] using copied vertices on a %llu MB host (LARECOMP_VK_DIRECT_VERTICES=1: import the heap)\n",
+-                (unsigned long long)(in.total_phys >> 20));
++        // The import pins the whole heap resident; copies keep only the pages the game touches.
++        if (source == VK_VERTEX_COPY_DEFAULT) LOG("[vk] using copied vertices (LARECOMP_VK_DIRECT_VERTICES=1: import the heap)\n");
+         if (source == VK_VERTEX_COPY_ENV) LOG("[vk] using copied vertices (LARECOMP_VK_COPY_VERTICES)\n");
++        if (source == VK_VERTEX_DIRECT) LOG("[vk] using direct vertices from the imported guest heap (LARECOMP_VK_DIRECT_VERTICES)\n");
+     }
+     if (copy || addr < HEAP_BASE) return false;
+     if (addr + size > HEAP_BASE + gmem_size && kernel_heap_size() != gmem_tried) {
+diff --git a/runtime/nvn/vulkan/vertex_source.h b/runtime/nvn/vulkan/vertex_source.h
+index 8a439c7..58fc077 100644
+--- a/runtime/nvn/vulkan/vertex_source.h
++++ b/runtime/nvn/vulkan/vertex_source.h
+@@ -3,39 +3,29 @@
+ //
+ // The zero-copy path imports the whole guest heap (SetHeapSize: 3220 MB for Skyward Sword HD) as one host-pointer
+ // Vulkan allocation. The import commits the whole heap (WDDM charges a second heap-sized commitment) and, on the
+-// NVIDIA Windows driver, appears to keep it resident: importing clients measured ~3.9 GB working set against ~1.2 GB
+-// for a copying client (different builds; pending a same-build A/B). Copies keep only the pages the game touches.
+-// Shaders that read or write global memory still import the heap on first use either way.
++// NVIDIA Windows driver, keeps it resident: a client measured 3951 MiB working set importing against 1069 MiB
++// copying, at the same 59 fps (live 2026-12-11). Copies keep only the pages the game touches, so every host copies
++// by default; LARECOMP_VK_DIRECT_VERTICES opts back into the import. Shaders that read or write global memory
++// still import the heap on first use either way.
+ #pragma once
+ #include <stdbool.h>
+-#include <stdint.h>
+-
+-#define VK_VERTEX_COMMIT_RESERVE (4ull << 30)       // commit left free after the import's double charge
+-#define VK_VERTEX_SMALL_HOST_RAM (20ull << 30)      // hosts below this (8/16 GB machines) copy by default
+ 
+ typedef struct {
+     bool copy_env;          // LARECOMP_VK_COPY_VERTICES set (any value): always copy
+-    bool direct_env;        // LARECOMP_VK_DIRECT_VERTICES set (any value): skip the memory heuristic below
++    bool direct_env;        // LARECOMP_VK_DIRECT_VERTICES set (any value): import the heap instead of copying
+     bool software_device;   // VK_PHYSICAL_DEVICE_TYPE_CPU: llvmpipe loses imported geometry
+-    bool memory_known;      // the host reported its memory (Windows GlobalMemoryStatusEx)
+-    uint64_t avail_commit;  // ullAvailPageFile
+-    uint64_t total_phys;    // ullTotalPhys
+-    uint64_t heap_size;     // guest heap the import would pin
+ } VkVertexSourceInput;
+ 
+ typedef enum {
+     VK_VERTEX_DIRECT = 0,
+     VK_VERTEX_COPY_ENV,
+     VK_VERTEX_COPY_SOFTWARE,
+-    VK_VERTEX_COPY_COMMIT,     // too little commit for the import's double charge
+-    VK_VERTEX_COPY_SMALL_RAM,  // pinning the heap would take too large a share of physical memory
++    VK_VERTEX_COPY_DEFAULT,    // every host, whatever its RAM, unless LARECOMP_VK_DIRECT_VERTICES is set
+ } VkVertexSource;
+ 
+ static inline VkVertexSource vk_vertex_source(const VkVertexSourceInput *in) {
+     if (in->copy_env) return VK_VERTEX_COPY_ENV;
+     if (in->software_device) return VK_VERTEX_COPY_SOFTWARE;
+-    if (in->direct_env || !in->memory_known) return VK_VERTEX_DIRECT;
+-    if (in->avail_commit < in->heap_size * 2 + VK_VERTEX_COMMIT_RESERVE) return VK_VERTEX_COPY_COMMIT;
+-    if (in->total_phys < VK_VERTEX_SMALL_HOST_RAM) return VK_VERTEX_COPY_SMALL_RAM;
+-    return VK_VERTEX_DIRECT;
++    if (in->direct_env) return VK_VERTEX_DIRECT;
++    return VK_VERTEX_COPY_DEFAULT;
+ }
+diff --git a/runtime/settings.c b/runtime/settings.c
+index 3f773db..b9335e5 100644
+--- a/runtime/settings.c
++++ b/runtime/settings.c
+@@ -256,6 +256,7 @@ void settings_load(void) {
+         else bind_settings_load(key, val);  // bind_pad_* / bind_key_*: runtime/hle/bindings.c
+     }
+     fclose(f);
++    sst_settings_loaded();  // (version migration of SST defaults, runtime/sst/sst_game.c)
+     if (!tip_key) g_settings.menu_tip_seen = true;  // (a settings file from before the note: not a first launch)
+     if (!aspect_key) g_settings.aspect_asked = true;  // (likewise: the aspect ratio was chosen already)
+     if (g_settings.volume < 0) g_settings.volume = 0;
+diff --git a/runtime/ui/multiplayer_tab.mm b/runtime/ui/multiplayer_tab.mm
+index a4f84bf..c581c5c 100644
+--- a/runtime/ui/multiplayer_tab.mm
++++ b/runtime/ui/multiplayer_tab.mm
+@@ -157,18 +157,18 @@ void tab_multiplayer(float scale) {
+     if (ImGui::Checkbox("Share regular enemy movement", &g_sst.sync_enemy_motion)) settings_save();
+     ImGui::EndDisabled();
+     {
+-        // Experimental, default off. A set SST_ENEMY_ANIM / SST_ENEMY_RATE overrides the saved value:
++        // Animation sync default on, speed matching default off. A set SST_ENEMY_ANIM / SST_ENEMY_RATE overrides the saved value:
+         // the box then shows the effective state, greyed out, and the saved value is left alone.
+         const char *anim_env = sst_game_env_override("SST_ENEMY_ANIM");
+         const char *rate_env = sst_game_env_override("SST_ENEMY_RATE");
+         bool anim_on = sst_game_enemy_anim(), rate_on = sst_game_enemy_anim_rate();
+         ImGui::Indent();
+         ImGui::BeginDisabled(!g_sst.sync_enemies || !g_sst.sync_enemy_motion || anim_env);
+-        if (ImGui::Checkbox("Sync enemy animations (experimental)", anim_env ? &anim_on : &g_sst.sync_enemy_anim)) settings_save();
++        if (ImGui::Checkbox("Sync enemy animations", anim_env ? &anim_on : &g_sst.sync_enemy_anim)) settings_save();
+         ImGui::EndDisabled();
+         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+             if (anim_env) ImGui::SetTooltip("Set by SST_ENEMY_ANIM for this session; the saved choice is unchanged.");
+-            else ImGui::SetTooltip("Off by default. Followers play the enemy owner's animation frame, so Bokoblins move in step on every screen. Bokoblins only for now. Needs enemy movement sharing.");
++            else ImGui::SetTooltip("On by default. Followers play the enemy owner's animation frame, so Bokoblins move in step on every screen. Bokoblins only for now. Needs enemy movement sharing.");
+         }
+         ImGui::Indent();
+         ImGui::BeginDisabled(!g_sst.sync_enemies || !g_sst.sync_enemy_motion || !anim_on || rate_env);
+diff --git a/tools/test_vk_vertex_source.c b/tools/test_vk_vertex_source.c
+index 0eabe66..caf4a83 100644
+--- a/tools/test_vk_vertex_source.c
++++ b/tools/test_vk_vertex_source.c
+@@ -4,41 +4,21 @@
+ 
+ #include "../runtime/nvn/vulkan/vertex_source.h"
+ 
+-#define GiB (1ull << 30)
+-#define MiB (1ull << 20)
+-
+ int main(void) {
+-    const uint64_t heap = 3220 * MiB;
+-    // Linux / macOS (no host memory report): zero-copy, as before.
+-    VkVertexSourceInput in = {.heap_size = heap};
++    // Default on every host (Windows, Linux, any RAM size): copies.
++    VkVertexSourceInput in = {0};
++    assert(vk_vertex_source(&in) == VK_VERTEX_COPY_DEFAULT);
++    // LARECOMP_VK_DIRECT_VERTICES imports the heap instead.
++    in.direct_env = true;
+     assert(vk_vertex_source(&in) == VK_VERTEX_DIRECT);
+-    // Any LARECOMP_VK_COPY_VERTICES value wins over everything, including the direct override.
+-    in.copy_env = true; in.direct_env = true; in.software_device = true;
+-    assert(vk_vertex_source(&in) == VK_VERTEX_COPY_ENV);
+     // llvmpipe copies even when direct is requested.
+-    in.copy_env = false;
++    in.software_device = true;
+     assert(vk_vertex_source(&in) == VK_VERTEX_COPY_SOFTWARE);
+-    in.software_device = false; in.direct_env = false;
+-
+-    // Windows, 32 GB host with plenty of commit: zero-copy, as before.
+-    in.memory_known = true; in.total_phys = 32 * GiB - 200 * MiB; in.avail_commit = 40 * GiB;
+-    assert(vk_vertex_source(&in) == VK_VERTEX_DIRECT);
+-    // The existing commit rule, unchanged: below 2 x heap + 4 GiB, copy; at the boundary, import.
+-    in.avail_commit = heap * 2 + VK_VERTEX_COMMIT_RESERVE - 1;
+-    assert(vk_vertex_source(&in) == VK_VERTEX_COPY_COMMIT);
+-    in.avail_commit = heap * 2 + VK_VERTEX_COMMIT_RESERVE;
+-    assert(vk_vertex_source(&in) == VK_VERTEX_DIRECT);
+-    // 16 GB (reported ~15.8) and 8 GB hosts copy; 20 GiB and above import.
+-    in.avail_commit = 40 * GiB;
+-    in.total_phys = 16 * GiB - 200 * MiB;
+-    assert(vk_vertex_source(&in) == VK_VERTEX_COPY_SMALL_RAM);
+-    in.total_phys = 8 * GiB;
+-    assert(vk_vertex_source(&in) == VK_VERTEX_COPY_SMALL_RAM);
+-    in.total_phys = VK_VERTEX_SMALL_HOST_RAM;
+-    assert(vk_vertex_source(&in) == VK_VERTEX_DIRECT);
+-    // LARECOMP_VK_DIRECT_VERTICES overrides only the memory heuristics.
+-    in.total_phys = 8 * GiB; in.avail_commit = 1 * GiB; in.direct_env = true;
+-    assert(vk_vertex_source(&in) == VK_VERTEX_DIRECT);
++    // Any LARECOMP_VK_COPY_VERTICES value wins over everything, including the direct override.
++    in.copy_env = true;
++    assert(vk_vertex_source(&in) == VK_VERTEX_COPY_ENV);
++    in.software_device = false;
++    assert(vk_vertex_source(&in) == VK_VERTEX_COPY_ENV);
+     puts("Vulkan vertex source PASS");
+     return 0;
+ }
+-- 
+2.43.0
+

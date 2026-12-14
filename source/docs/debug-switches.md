@@ -93,7 +93,7 @@ only. Classes: P changes save or shared progress, H heavy, L logging, T test plu
 | `SST_SOURCE74_HIDE_SWITCH`, `SST_VIS71_METHODS`, `SST_VIS71_SEGMENT`, `SST_VIS72_MODEL_METHODS`, `SST_VIS73_QUEUE_MODELS`, `SST_VIS73_QUEUE_LOG`, `SST_VIS73_QUEUE_SWITCH` | T | first-person/source-model research hooks and logs | debug, except the hide switch file | can hide the local model; logs |
 | `SST_TEST_MODEL_BIRTH_LOG`, `SST_TEST_MODEL_RECOVERY`, `SST_TEST_SOURCE_GPU_DRAIN`, `SST_TEST_SOURCE_GPU_DEFER`, `SST_TEST_SOURCE_HARD_STOP`, `SST_TEST_DELAY_SOURCE_REQUEST`, `SST_TEST_DELAY_SOURCE_EXECUTE`, `SST_TEST_RECOVERY_OLD_RECORD`, `SST_TEST_AVATAR_REQUEST`, `SST_TEST_RIGID_DROP_FILE` | T | renderer and avatar fault injection for isolated verification | debug, except `SST_TEST_MODEL_RECOVERY` with `SST_TEST_SOURCE_GPU_DRAIN`, which turn on the first-person model recovery path alone | visual faults only |
 
-Not debug switches (session plumbing or opt-in features, listed so nothing is unexplained):
+Not debug switches (session plumbing or feature switches, listed so nothing is unexplained):
 `SST_AUTOCONNECT`, `SST_AUTOHOST`, `SST_HOST_BIND`, `SST_SESSION_SERVER`, `SST_SESSION_ROOM`,
 `SST_SESSION_ROLE`, `SST_SESSION_LEASE_FILE`, `SST_CONNECT_TIMEOUT_MS`,
 `SST_HANDSHAKE_TIMEOUT_MS`, `SST_BUILD_JOBS`, `SST_NETDIAG_LOG` (path, or `off`),

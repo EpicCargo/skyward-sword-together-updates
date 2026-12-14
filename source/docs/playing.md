@@ -233,7 +233,7 @@ Every box in **ESC -> Multiplayer**, as it is labelled there. Each choice is sav
 | **Only share progress with the save file I joined with** | off | See [Save safety](#save-safety). |
 | **Share regular enemy damage and defeats** | on | Enemies row above. |
 | **Share regular enemy movement** | on | One player drives each area's enemies. |
-| **Sync enemy animations (experimental)** | off | See [below](#enemy-animation-sync-experimental). |
+| **Sync enemy animations** | on | See [below](#enemy-animation-sync). |
 | **Also match animation speed** | off | Only while animation sync is on. |
 
 <!-- Sources: engine/runtime/ui/multiplayer_tab.mm (Checkbox labels and tooltips; Lock is
@@ -316,14 +316,17 @@ future cutscene/dialogue split; engine/runtime/ui/multiplayer_tab.mm checkbox);
 client/tests/remote_frame_test.c event_hide, client/tests/unit.c test_settings;
 docs/streamed-skeletons.md "Event words" (live-queue-results/20261213T163518/15-event_trace). -->
 
-## Enemy animation sync (experimental)
+## Enemy animation sync
 
-Off by default. With it off, every player's game animates enemies on its own, so a Bokoblin can
-swing on one screen and walk on another. To try matching them, tick **Sync enemy animations
-(experimental)** in **ESC -> Multiplayer** (under enemy movement sharing, which must be on). The
-**Also match animation speed** box under it also copies how fast each animation plays.
+On by default. Each enemy's animation frame follows the player who drives that area's enemies, so a
+Bokoblin moves in step on every screen. The box is **Sync enemy animations** in **ESC ->
+Multiplayer** (under enemy movement sharing, which must be on). The **Also match animation speed**
+box under it, off by default, also copies how fast each animation plays.
 
-- Every player should turn it on. A player with it off neither sends nor follows.
+- Leave it on for everyone. A player with it off neither sends nor follows; if that player drives
+  the enemies, the others' enemies animate on their own again within a second. Nothing breaks.
+- A settings file from an older build, where this was off by default, is switched on once. If
+  you turn it off after that, it stays off.
 - Only Bokoblins are covered so far. Enemies still choose their own attacks on each screen.
 - You can turn it on or off during play. It takes effect at once. An enemy may keep a copied
   speed until its next move.
@@ -334,7 +337,7 @@ Not yet tried on two separate PCs.
 
 <!-- Sources: client/src/sst_game.c (sst_game_enemy_anim, sst_game_enemy_anim_rate, sst_game_env_switch;
 settings sst_sync_enemy_anim, sst_sync_enemy_anim_rate); client/src/sst_enemy_anim.c (sst_anim_reset,
-sst_anim_rate_forget); engine-patches/0119 (engine/runtime/hle/sst_world.c enemy_anim reads both per tick;
+sst_anim_rate_forget); engine-patches/0119 and 0130 (engine/runtime/hle/sst_world.c enemy_anim reads both per tick;
 engine/runtime/ui/multiplayer_tab.mm checkboxes); docs/enemy-animation-sync.md "How to run";
 client/tests/unit.c test_settings, client/tests/enemy_anim_test.c test_runtime_toggle. -->
 
@@ -405,8 +408,8 @@ Also:
 
 - Story flags 292, 293, 294 and 581 stay unshared until they are checked live. 296 and 399 stay
   per-player for good.
-- Each Windows client used about 3.9 GB of memory in testing. PCs with less than 20 GiB RAM use a
-  lighter mode; in one live test it cut a client to about 1.1 GB at the same frame rate.
+- Each Windows client used about 3.9 GB of memory in older builds. Every PC now uses a lighter
+  mode by default; in one live test it cut a client to about 1.1 GB at the same frame rate.
 - Windows Smart App Control can block unsigned SST builds.
 - The connection is not encrypted and has no accounts. Room names are not passwords.
 
@@ -414,7 +417,7 @@ Also:
 two-PC internet session has not been run yet"), priorities 2 (cutscenes and death transitions not live
 tested), 5 (room and event changes while carrying not live tested), 6 (relay blackout tests on one PC),
 7 (campaign progress untested live; flags 292/294/296/399/581 open; offline scene catch-up needs a live
-check), 7a (uncatalogued chest behaviour change), 7b (~3.9 GB, 20 GiB threshold, not measured live),
+check), 7a (uncatalogued chest behaviour change), 7b (~3.9 GB importing; copies on every PC by default),
 7c (3-4 player session needs live), 7e/7h (live checks: death and warp while carrying, link-lost
 toast, copied vertices ~1069 MiB), 10 (Smart App Control); docs/hosting.md ("Neither transport
 currently provides encryption or account authentication. Room names separate groups; they are not
