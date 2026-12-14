@@ -1,6 +1,6 @@
 # Release readiness
 
-Status on 2026-12-13 (engine patches 0001-0128, protocol 47). Plain summary for the owner; the
+Status on 2026-12-13 (engine patches 0001-0129, protocol 47). Plain summary for the owner; the
 detail is in [COOP-REMAINING.md](COOP-REMAINING.md), [CHANGES-2026-12-12.md](CHANGES-2026-12-12.md)
 and the live receipts [windows-live-20261211.json](validation/windows-live-20261211.json) and
 [windows-live-20261212.json](validation/windows-live-20261212.json).
@@ -11,19 +11,23 @@ run with a current build. Everything "live" below is two full game clients on on
 ## 1. What works and how it was verified
 
 **Live, one PC, two clients** (`run-windows-pair.py` / `live-queue.py`). Newest fully live-tested
-build: `3b62c2d` (2026-12-13). The tip of this branch (engine 0128) has not had a live run.
+build: `811c9c6` (engine 0001-0127, 2026-12-13): all 13 pass/fail checks pass
+([windows-live-20261212.json](validation/windows-live-20261212.json), `build_811c9c6`).
+The tip `bd2f341` (engine 0129, new defaults: enemy animation sync on, copied vertices on every PC)
+passed checks 1-8 (memory A/B 2882 MiB per client); checks 9-15 on it are still pending.
+**Engine 0128 and 0129 have only this partial live coverage so far.**
 
 | Check | Result | Builds |
 | --- | --- | --- |
-| Link-lost / reconnect notice on screen | pass | bd32904, 4bc078f, c39f739, 3b62c2d |
+| Link-lost / reconnect notice on screen | pass | bd32904, 4bc078f, c39f739, 3b62c2d, 811c9c6 |
 | Carrying a small pot | pass | same |
 | Death while carrying releases the pot (under ~0.8 s) | pass | same |
 | Warping while carrying sends DROP first | pass | same |
 | Blocked UDP announced; movement falls back to TCP | pass | same |
 | Copied vertices: 3951 to 1069 MiB per client at the same ~59 fps | pass | same |
-| Shared story IDs reach the teammate within ~5 s; per-player and reward IDs never do | pass | bd32904, 4bc078f, c39f739, 3b62c2d |
+| Shared story IDs reach the teammate within ~5 s; per-player and reward IDs never do | pass | bd32904, 4bc078f, c39f739, 3b62c2d, 811c9c6 |
 | Sky Keep gate (22) waits for the Stone of Trials | pass | same |
-| Save binding (guest save identified and bound), quest hold (476 held until 477), teleport refused while carrying | pass, first live run | 3b62c2d only |
+| Save binding (guest save identified and bound), quest hold (476 held until 477), teleport refused while carrying | pass | 3b62c2d, 811c9c6 |
 
 Story checks set each step with a test command; nobody played the trial or dungeon. Sky Keep room
 flags: six of seven reached the teammate (696 did not). The Gate of Time trial and the event-word
@@ -40,6 +44,9 @@ first-run launcher errors, reproducible packaging and the package guard.
 
 ## 2. What only the owner can test
 
+Play these in order with the single checklist [owner-session.md](docs/owner-session.md); the
+table below says where each step comes from.
+
 | Test | How |
 | --- | --- |
 | Two PCs over the internet | [First internet session checklist](docs/hosting.md#first-internet-session-checklist), with the room-code Plan B ready |
@@ -52,42 +59,37 @@ first-run launcher errors, reproducible packaging and the package guard.
 Also open for a live look: the [streamed skeleton checklist](docs/streamed-skeletons.md#live-checklist)
 (cutscenes with a teammate, swim, climb, Loftwing), and pause, bomb or void-out while carrying.
 
-## 3. Open decisions waiting for the owner
-
-Copied vertices and ENEMY_ANIM were decided on 2026-12-13 (engine 0129). The rest are unchanged and
-opt-in or at their current default until you decide.
-
-- **Copied vertices default.** Copies are on automatically only on PCs under 20 GiB RAM. One live
-  A/B saved 2.9 GB per client at the same frame rate. Whether to copy everywhere is open.
-- **ENEMY_ANIM default.** Off. Blockers: a two-PC run, a listen for sound stutter, only the Bokoblin
-  is covered. Policy `frames` (default when on) or `loops` (one-shots left to local AI) is to be
-  decided live. See [Before ENEMY_ANIM can be on by default](docs/enemy-animation-sync.md#before-enemy_anim-can-be-on-by-default).
-- **Copied vertices default.** Decided 2026-12-13: copies on every PC, whatever its RAM (engine
-  0129). One live A/B saved 2.9 GB per client at the same frame rate. `LARECOMP_VK_DIRECT_VERTICES=1`
-  still imports the heap. Linux on a real GPU is not measured.
-- **ENEMY_ANIM default.** Decided 2026-12-13: on for every player, policy `frames` (all clips);
-  rate mirroring stays off (engine 0129). Old settings files with the old default 0 are switched on
-  once. Still worth a live look: a two-PC run, sound stutter, only the Bokoblin is covered. See
-  [Before ENEMY_ANIM can be on by default](docs/enemy-animation-sync.md#before-enemy_anim-can-be-on-by-default).
-- **Hide teammates in cutscenes.** Off. It also hides them during dialogue and, from recorded values,
-  for ~3 s after a warp; no cutscene-only signal exists yet.
-- **Save binding.** Off. Without it, team progress is written into any save file loaded while
-  connected (after that file's backup).
-- **Quest hold.** Off. Only `SST_QUEST_HOLD=476` (Beedle's cage) is recommended for a trial.
-- **Update feed signing.** Not signed; the update path is HTTPS-only and pinned to GitHub hosts.
-- **Old releases and home paths.** The package guard now refuses home paths (including WSL drive
-  mounts and UTF-16 text). What to do about releases published before that is your call.
+## 3. Owner decisions
 
 ### Decided by the owner (2026-12-13)
 
-- **Sky Keep opens for everyone after one trial, by design.** One player finishing Hylia's trial
-  gives everyone the Stone of Trials, so Sky Keep opens for the team.
-- **Teammates stay visible during your cutscenes by default.** The **Hide teammates during my
-  cutscenes** option stays opt-in and off. It also hides them during dialogue and, from recorded
-  values, for ~3 s after a warp; no cutscene-only signal exists yet.
+- **Copied vertices on every PC**, whatever its RAM (engine 0129). One live A/B saved about 2.9 GB
+  per client at the same frame rate; on `bd2f341` it measured 2882 MiB.
+  `LARECOMP_VK_DIRECT_VERTICES=1` still imports the heap. Linux on a real GPU is not measured.
+- **Enemy animation sync (ENEMY_ANIM) on by default** for every player, policy `frames` (all
+  clips); rate mirroring stays off (engine 0129). Old settings files with the old default 0 are
+  switched on once. Still worth a live look: a two-PC run, sound stutter, only the Bokoblin is
+  covered. See [Before ENEMY_ANIM can be on by default](docs/enemy-animation-sync.md#before-enemy_anim-can-be-on-by-default).
+- **Teammates stay visible during your cutscenes.** The **Hide teammates during my cutscenes**
+  option stays opt-in and off. It also hides them during dialogue and, from recorded values, for
+  ~3 s after a warp; no cutscene-only signal exists yet.
+- **Sky Keep opens for everyone after one trial.** One player finishing Hylia's trial gives
+  everyone the Stone of Trials, so Sky Keep opens for the team.
 - **Developer travel tools are available to everyone.** Moon jump, Noclip and Teleport anywhere are
   in ESC > Developer with no switch; `SST_DEV_TOOLS` is ignored and the tools raise no warning.
   Using them can move story progress for the team. See [debug switches](docs/debug-switches.md).
+
+### Still open
+
+These stay at their current default until you decide.
+
+- **Update feed signing.** Not signed; the update path is HTTPS-only and pinned to GitHub hosts.
+- **Save binding default.** Off. Without it, team progress is written into any save file loaded
+  while connected (after that file's backup). Passed live on `3b62c2d` and `811c9c6`.
+- **Old releases with a home path.** The package guard now refuses home paths (including WSL drive
+  mounts and UTF-16 text). What to do about releases published before that is your call.
+
+Quest hold stays off; only `SST_QUEST_HOLD=476` (Beedle's cage) is recommended for a trial.
 
 ## 4. How to cut a release
 

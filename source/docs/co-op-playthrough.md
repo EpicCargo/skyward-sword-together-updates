@@ -3,7 +3,9 @@
 Last reviewed 2026-12-13 against protocol 47 and [story-sync-policy.tsv](story-sync-policy.tsv).
 This walks the main quest in order and says, per segment, what the team shares, what each player
 does alone, and where to be careful. For install, joining and the general rules see
-[playing.md](playing.md); for the technical detail see [world-sync.md](world-sync.md).
+[playing.md](playing.md); for the technical detail see [world-sync.md](world-sync.md). The owner's
+ordered test list for real sessions (including the open story checks below) is
+[owner-session.md](owner-session.md).
 
 **Read this first: nobody has played the mod start to finish yet.** All live testing used two
 clients on one PC. Each segment ends with a **Checked** line:

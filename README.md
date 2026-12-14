@@ -2,13 +2,25 @@
 
 Four-player co-op prototype for **Skyward Sword HD** on SkyRecomp 2.0.2.
 
-[Published downloads](https://github.com/EpicCargo/skyward-sword-together-updates/releases) · [Current source](source/) · [Recent fixes and validation](source/CHANGES-2026-11-08.md)
+[Published downloads](https://github.com/EpicCargo/skyward-sword-together-updates/releases) · [Current source](source/) · [Recent fixes and validation](source/CHANGES-2026-12-12.md)
 
 [Release readiness (owner summary)](source/RELEASE-READINESS.md) · [Remaining bugs and gameplay checks, in priority order](source/COOP-REMAINING.md) · [Co-op playthrough guide](source/docs/co-op-playthrough.md)
 
 [![Source and co-op checks](https://github.com/EpicCargo/skyward-sword-together-updates/actions/workflows/source-checks.yml/badge.svg)](https://github.com/EpicCargo/skyward-sword-together-updates/actions/workflows/source-checks.yml)
 
-## Latest source update — November 15, 2026
+## Current state (December 13, 2026)
+
+Branch `wip/skel59-20261208`: engine patches 0001-0129, protocol 47 (mixed builds are refused
+with `Update the mod: protocol mismatch`). Two full game clients on one Windows PC have been
+live-tested: build `811c9c6` passed all 13 pass/fail checks (link-lost notices, carrying and
+dropping props, death and warp while carrying, UDP fallback, copied vertices, story sharing, Sky
+Keep gate, save binding, quest hold, teleport refusal). The tip `bd2f341` (enemy animation sync
+on by default, copied vertices on every PC) passed checks 1-8; engine 0128 and 0129 have only
+that partial live coverage so far. **Nobody has played start to finish, and no two-PC internet
+session has been run with a current build.** Owner summary: [release readiness](source/RELEASE-READINESS.md);
+the owner's own test sessions: [owner session checklist](source/docs/owner-session.md).
+
+## Earlier source update — November 15, 2026
 
 The independent animation evaluator now supports six masked quaternion layers, defaults applied after blending, and linked joints for separate hand models. Its synthetic fixtures pass81,708 assertions under sanitizers. Owned-resource checks cover57 masked idle/carry poses and25 controlled transitions with both hand models, with exact wrist links. Actual native layer-state observation, callbacks, the complete geometry manifest and live pose comparison remain before connecting this path to the renderer; fresh-client carry display is still unresolved. [Implementation, evidence and tested limits](source/docs/resource-layers.md).
 

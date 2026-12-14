@@ -1,6 +1,6 @@
 # Debug, test and diagnostic switches
 
-Release-hardening inventory (2026-12-13, engine patches 0001-0128, protocol 47). It lists every
+Release-hardening inventory (2026-12-13, engine patches 0001-0129, protocol 47). It lists every
 switch that is not a normal player setting, how it can be turned on, what it can harm, and how a
 release build guards it.
 
