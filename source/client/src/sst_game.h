@@ -113,8 +113,11 @@ typedef struct {
     bool show_notices; // on-screen co-op link/teammate notices (SST_NO_NOTICES=1 also hides them)
     bool hide_peers_in_events; // opt-in, default off: hide teammates during my cutscenes and dialogue
     bool save_bind; // opt-in: pause progress sharing in a save file other than the one joined with (SST_SAVE_BIND=1 too)
-    bool sync_enemy_anim;      // experimental, default off: ENEMY_ANIM 0x35 (SST_ENEMY_ANIM overrides)
+    bool sync_enemy_anim;      // default on: ENEMY_ANIM 0x35 (SST_ENEMY_ANIM overrides)
     bool sync_enemy_anim_rate; // experimental, default off: also mirror the owner's rate (SST_ENEMY_RATE overrides)
+    // One settings_load pass (sst_settings_load ... sst_settings_loaded); reset by sst_settings_loaded.
+    bool load_saw_version;     // sst_settings_version >= SST_SETTINGS_VERSION was in the file
+    bool load_anim_off;        // sst_sync_enemy_anim = 0 was in the file
 } SstSettings;
 
 extern SstSettings g_sst;
@@ -139,7 +142,12 @@ void sst_game_set_scene_leave(SstSceneLeaveFn fn);
 void sst_frame(uint64_t frame);
 
 // settings.c integration: keys start with "sst_".
+// Settings file version written by sst_settings_save. Version 1: sst_sync_enemy_anim defaults on; an
+// explicit 0 from a file without a version (older builds, default off) is ignored once.
+#define SST_SETTINGS_VERSION 1
 bool sst_settings_load(const char *key, const char *val);
+// Called once after each settings_load pass: applies the version migration above.
+void sst_settings_loaded(void);
 // Opt-in teammate hiding during the local player's scripted events: the saved setting or
 // SST_HIDE_PEERS_IN_EVENTS=1 (any value other than empty or "0"). Default off.
 bool sst_game_hide_peers_in_events(void);

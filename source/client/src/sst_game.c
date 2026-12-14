@@ -52,7 +52,7 @@ const SstGameLayout SST_LAYOUT_SSHD_100 = {
 
 SstSettings g_sst = {.server = "127.0.0.1:7623", .auto_reconnect = true, .use_udp = true, .show_names = true, .show_avatars = true,
     .sync_progress = true, .sync_enemies = true, .sync_enemy_motion = true, .host_port = 7623, .sync_props = true, .sync_pickups = true,
-    .show_notices = true};
+    .show_notices = true, .sync_enemy_anim = true};
 
 #define RD(T, a) (*(const T *)(uintptr_t)(a))
 
@@ -606,7 +606,8 @@ bool sst_settings_load(const char *key, const char *val) {
     else if (!strcmp(key, "show_notices")) g_sst.show_notices = atoi(val) != 0;
     else if (!strcmp(key, "hide_peers_in_events")) g_sst.hide_peers_in_events = atoi(val) != 0;
     else if (!strcmp(key, "save_bind")) g_sst.save_bind = atoi(val) != 0;
-    else if (!strcmp(key, "sync_enemy_anim")) g_sst.sync_enemy_anim = atoi(val) != 0;
+    else if (!strcmp(key, "settings_version")) g_sst.load_saw_version = atoi(val) >= SST_SETTINGS_VERSION;
+    else if (!strcmp(key, "sync_enemy_anim")) g_sst.load_anim_off = !(g_sst.sync_enemy_anim = atoi(val) != 0);
     else if (!strcmp(key, "sync_enemy_anim_rate")) g_sst.sync_enemy_anim_rate = atoi(val) != 0;
     else if (!strcmp(key, "host_port")) {
         long port = strtol(val, NULL, 10);
@@ -615,7 +616,15 @@ bool sst_settings_load(const char *key, const char *val) {
     return true;
 }
 
+void sst_settings_loaded(void) {
+    // Files from before version 1 wrote sst_sync_enemy_anim = 0 as the old default whether or not the
+    // player chose it: turn it on. The next save writes the version, so a later explicit 0 is kept.
+    if (g_sst.load_anim_off && !g_sst.load_saw_version) g_sst.sync_enemy_anim = true;
+    g_sst.load_saw_version = g_sst.load_anim_off = false;
+}
+
 void sst_settings_save(FILE *f) {
+    fprintf(f, "sst_settings_version = %d\n", SST_SETTINGS_VERSION);
     fprintf(f, "sst_name = %s\nsst_room = %s\nsst_team = %s\nsst_server = %s\n", g_sst.name, g_sst.room, g_sst.team,
             g_sst.server);
     fprintf(f, "sst_auto_reconnect = %d\nsst_show_names = %d\n", g_sst.auto_reconnect, g_sst.show_names);

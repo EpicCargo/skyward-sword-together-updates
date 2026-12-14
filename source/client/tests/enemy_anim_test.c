@@ -371,6 +371,12 @@ static void test_bridge_helpers(void) {
     CHECK(sst_anim_clip_ref(0x7010000040ull, 0, 0) == 0);
     SstAnimPolicy p = SST_ANIM_POLICY_STATES;
     CHECK(sst_anim_policy_parse(NULL, &p) && p == SST_ANIM_POLICY_FRAMES);
+    // Shipped default (sync on for everyone): full frame sync of every clip, not loops-only. Both an
+    // unset/empty SST_ENEMY_ANIM_POLICY and a zeroed follower select FRAMES.
+    p = SST_ANIM_POLICY_LOOPS;
+    CHECK(sst_anim_policy_parse("", &p) && p == SST_ANIM_POLICY_FRAMES);
+    CHECK(sst_anim_policy_parse("loops", &p) && p == SST_ANIM_POLICY_LOOPS);
+    { SstAnimState zero; memset(&zero, 0, sizeof zero); CHECK(zero.policy == SST_ANIM_POLICY_FRAMES); }
     CHECK(sst_anim_policy_parse("clips", &p) && p == SST_ANIM_POLICY_CLIPS);
     CHECK(sst_anim_policy_parse("states", &p) && p == SST_ANIM_POLICY_STATES);
     CHECK(sst_anim_policy_parse("frames", &p) && p == SST_ANIM_POLICY_FRAMES);

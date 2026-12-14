@@ -421,7 +421,7 @@ static void test_parse_server(void) {
 
 static void test_settings(void) {
     puts("settings round trip");
-    CHECK(!g_sst.sync_enemy_anim && !g_sst.sync_enemy_anim_rate); // shipped default: off
+    CHECK(g_sst.sync_enemy_anim && !g_sst.sync_enemy_anim_rate); // shipped default: anim on, rate off
     char path[] = "/tmp/sst-settings-XXXXXX";
     int fd = mkstemp(path);
     FILE *f = fdopen(fd, "w+");
@@ -450,6 +450,7 @@ static void test_settings(void) {
     }
     fclose(f);
     unlink(path);
+    sst_settings_loaded();
     CHECK(!strcmp(g_sst.name, "Jo") && !strcmp(g_sst.server, "relay.example.org:9000") && !g_sst.auto_reconnect);
     CHECK(g_sst.host_port == 9001 && g_sst.show_avatars);
     CHECK(g_sst.sync_enemy_motion);
@@ -470,10 +471,47 @@ static void test_settings(void) {
     setenv("SST_HIDE_PEERS_IN_EVENTS", "", 1); CHECK(!sst_game_hide_peers_in_events());
     setenv("SST_HIDE_PEERS_IN_EVENTS", "1", 1); CHECK(sst_game_hide_peers_in_events());
     unsetenv("SST_HIDE_PEERS_IN_EVENTS");
-    // Enemy animation sync stays an experimental opt-in: off by default (shipped defaults and absent
-    // keys); a set, non-empty env var overrides the saved setting both ways and is never saved.
+    // Enemy animation sync is on by default; rate mirroring stays an opt-in. A set, non-empty env var
+    // overrides the saved setting both ways and is never saved.
     unsetenv("SST_ENEMY_ANIM"); unsetenv("SST_ENEMY_RATE");
-    CHECK(!sst_game_enemy_anim() && !sst_game_enemy_anim_rate()); // absent keys: off
+    CHECK(!sst_game_enemy_anim() && !sst_game_enemy_anim_rate()); // zeroed struct: off
+    {
+        // A file from before SST_SETTINGS_VERSION wrote the old default 0: migrated to on, and the
+        // same file loaded again (a reboot) migrates again.
+        for (int pass = 0; pass < 2; pass++) {
+            g_sst.sync_enemy_anim = true;
+            CHECK(sst_settings_load("sst_sync_enemy_anim", "0") && sst_settings_load("sst_sync_enemy_anim_rate", "0"));
+            sst_settings_loaded();
+            CHECK(g_sst.sync_enemy_anim && !g_sst.sync_enemy_anim_rate); // rate is not migrated
+        }
+        // A versioned file keeps an explicit 0, whichever order the keys come in.
+        g_sst.sync_enemy_anim = true;
+        CHECK(sst_settings_load("sst_settings_version", "1") && sst_settings_load("sst_sync_enemy_anim", "0"));
+        sst_settings_loaded(); CHECK(!g_sst.sync_enemy_anim);
+        g_sst.sync_enemy_anim = true;
+        CHECK(sst_settings_load("sst_sync_enemy_anim", "0") && sst_settings_load("sst_settings_version", "1"));
+        sst_settings_loaded(); CHECK(!g_sst.sync_enemy_anim);
+        // The pass flags do not leak into the next pass: an old file after a versioned one still migrates.
+        sst_settings_load("sst_sync_enemy_anim", "0"); sst_settings_loaded(); CHECK(g_sst.sync_enemy_anim);
+        // Save writes the version first, so an explicit off survives a round trip.
+        g_sst.sync_enemy_anim = false;
+        char p3[] = "/tmp/sst-settings-XXXXXX";
+        FILE *g = fdopen(mkstemp(p3), "w+");
+        sst_settings_save(g); rewind(g);
+        char line3[256], first[256] = "";
+        while (fgets(line3, sizeof line3, g)) {
+            line3[strcspn(line3, "\n")] = 0;
+            if (!first[0]) snprintf(first, sizeof first, "%s", line3);
+            char *eq = strstr(line3, " = ");
+            if (!eq) continue;
+            *eq = 0;
+            sst_settings_load(line3, eq + 3);
+        }
+        fclose(g); unlink(p3);
+        sst_settings_loaded();
+        CHECK(!strcmp(first, "sst_settings_version = 1") && !g_sst.sync_enemy_anim);
+        g_sst.sync_enemy_anim = false;
+    }
     CHECK(sst_settings_load("sst_sync_enemy_anim", "1") && sst_game_enemy_anim() && !sst_game_enemy_anim_rate());
     CHECK(sst_settings_load("sst_sync_enemy_anim_rate", "1") && sst_game_enemy_anim_rate());
     CHECK(!sst_game_env_override("SST_ENEMY_ANIM"));

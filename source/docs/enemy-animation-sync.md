@@ -2,8 +2,9 @@
 
 Status: the client side is implemented and tested offline (wire codec, owner change detection,
 follower ownership/ordering, steering policy, client queue, embedded host, Node relay). The
-engine bridge is engine patch 0063 (default off; switch: **ESC -> Multiplayer -> Sync enemy
-animations (experimental)** or `SST_ENEMY_ANIM=1`, engine patch 0119). It covers the Bokoblin
+engine bridge is engine patch 0063. **On by default** for every player since engine patch 0130
+(owner decision 2026-12-13), policy `frames`; switch: **ESC -> Multiplayer -> Sync enemy
+animations** (engine patch 0119) or `SST_ENEMY_ANIM=0`/`1`. Rate mirroring stays off by default. It covers the Bokoblin
 (0x17E) only. It has run live with two full Windows clients on one PC (Faron Woods,
 2026-12-09; see "Remaining work"). What it does live and what is still dry-run: see "Engine
 bridge (patch 0063)" below. Last reviewed 2026-12-12 (protocol 47).
@@ -236,13 +237,18 @@ trial, event or native menu. It never runs on the intervening per-frame `follow_
 
 ### How to run
 
-The switch is the Multiplayer tab checkbox **Sync enemy animations (experimental)** (saved as
-`sst_sync_enemy_anim`, default off), with **Also match animation speed** under it for rate mirroring
+The switch is the Multiplayer tab checkbox **Sync enemy animations** (saved as
+`sst_sync_enemy_anim`, default on since engine 0130), with **Also match animation speed** under it for rate mirroring
 (`sst_sync_enemy_anim_rate`, default off; only acts while animation sync is on). Both are greyed out
 unless enemy damage and movement sharing are on. A set, non-empty `SST_ENEMY_ANIM` / `SST_ENEMY_RATE`
 overrides the saved value for that session in both directions (exactly `1` = on, anything else = off)
 and is never saved; the checkbox then shows the effective state, greyed out. Policy and dry run stay
-environment-only.
+environment-only; the shipped policy is `frames` (every clip, not loops-only).
+
+Settings migration: `sst_settings_save` writes `sst_settings_version = 1` first. A file without that
+key comes from a build where the default was off, so its `sst_sync_enemy_anim = 0` is ignored once
+(`sst_settings_loaded`, called by engine `settings_load` after its pass); the next save records the
+version, and an off chosen after that is kept. `SST_ENEMY_ANIM=0` still forces off.
 
 Toggling at runtime is safe and takes effect on the next world tick. Off: the owner stops sending
 (its sequences are kept, so followers that stayed on accept its next packet), and the follower drops
@@ -429,7 +435,9 @@ Fixed in this audit:
 
 ### Before ENEMY_ANIM can be on by default
 
-Not changed here: the default stays off. Open items (the CPU-side parts of 2–4 were done 2026-12-13):
+The owner turned it on by default on 2026-12-13 (engine 0130, policy `frames`, rate mirroring still
+off). The items below were the open risks at that decision and still want a live look
+(the CPU-side parts of 2–4 were done 2026-12-13):
 
 1. A session on two separate PCs with the feature on. All live evidence is two clients on one PC.
 2. Sound. Every `setFrame` re-syncs the actor's sound source. Frame hysteresis cut the CPU-model
@@ -439,8 +447,8 @@ Not changed here: the default stays off. Open items (the CPU-side parts of 2–4
    write for larger drift; under `frames` this includes playing one-shots) are not visible.
 3. One-shots. A frame write can move a follower's attack or damage clip across a frame that native
    AI tests for (hit window, sound, state end). The finished-owner case is fixed, and policy `loops`
-   (opt-in) leaves all one-shots to local AI. Decide live which of `frames` and `loops` should be
-   the default.
+   (opt-in) leaves all one-shots to local AI. The owner chose `frames` as the default (2026-12-13);
+   `loops` stays available.
 4. Coverage. Only the Bokoblin (0x17E) has a layout row. The table is now data
    (`sst_enemy_anim_layouts.inc`) with per-row validation; other enemies stay local until their
    offsets are confirmed with probe 0060.
@@ -450,7 +458,11 @@ Not changed here: the default stays off. Open items (the CPU-side parts of 2–4
    attacks, so the main complaint (different actions on each screen) is only partly addressed.
 
 Mixed settings are safe: a client with the feature off sends nothing as owner and ignores ANIM as
-follower.
+follower. There is no handshake: the owner sends only when its own switch is on, and the host and
+relay forward ANIM from the current motion owner to every same-team peer in that area, without any
+opt-in. So with the default on, every client
+syncs; an owner that turned it off (or runs an older build) only leaves followers on native
+animation after 600 ms.
 
 ## Live verification plan (debug-data-only, existing saves only, never New Game)
 
