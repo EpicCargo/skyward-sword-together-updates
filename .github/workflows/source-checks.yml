@@ -215,6 +215,11 @@ jobs:
             client/src/sst_props.c client/src/sst_world.c -lpthread -lm \
             -o build/source-checks/prop-bigobject
           for mode in {1..5}; do build/source-checks/prop-bigobject "$mode"; done
+          clang "${flags[@]}" -Wno-unused-function -ffunction-sections -fdata-sections \
+            -Wl,--gc-sections -I engine/runtime tests/prop_bridge_bench_test.c \
+            client/src/sst_props.c client/src/sst_world.c -lpthread -lm \
+            -o build/source-checks/prop-bench
+          build/source-checks/prop-bench 1
           clang "${flags[@]}" -I client/src validation/prop_capacity_test.c \
             client/src/sst_props.c -lm -o build/source-checks/prop-capacity
           for mode in 1 2 3; do build/source-checks/prop-capacity "$mode"; done

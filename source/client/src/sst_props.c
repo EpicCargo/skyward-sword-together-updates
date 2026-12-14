@@ -223,6 +223,11 @@ bool sst_props_roster(SstPropState *s, const SstPropPresence *live, size_t count
     for (unsigned slot = 0; slot < SST_MAX_PLAYERS; slot++) {
         if (keep[slot]) continue;
         SstPropPeer old = s->peers[slot];
+        // An unused slot is all zero and owns no watermarks: sst_props_update records a sender only
+        // in a used slot, and only reset or this retirement frees one (both clear its watermarks).
+        // The prop bridge refreshes the roster twice per actor callback (up to 64 per tick), so the
+        // 12+ empty slots of a 4-player room are skipped instead of re-zeroed over all 32 tracks.
+        if (!old.used) continue;
         for (unsigned prop = 0; prop < SST_PROPS; prop++) {
             SstPropTrack *track = &s->props[prop];
             track->senders[slot] = (SstPropSequence){0};

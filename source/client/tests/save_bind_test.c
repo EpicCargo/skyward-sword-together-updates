@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
 static int failures, checks;
 #define CHECK(c) do { checks++; if (!(c)) { failures++; fprintf(stderr, "  FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
@@ -247,7 +249,59 @@ static void test_locate_matches_reference(void) {
             same, cases, identified, capped);
 }
 
-int main(void) {
+// The engine's save_identify (runtime/hle/sst_world.c) replayed on a real file: malloc(1 MiB), fopen,
+// fread of save_0/wiiking2.sav, fclose, two lookups (both FileMgr buffers), free. Runs on the game
+// thread once per save-file epoch and every 5 s while the save is unidentified, never per frame.
+// Twin: the bytes read equal the image written and both lookups equal the in-memory ones. The file
+// is a synthetic image in TMPDIR (warm page cache); time it from build/save_bind_bench, not ASan.
+static double now_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + (double)t.tv_nsec * 1e-9; }
+static unsigned identify_repeat = 1;
+static double identify_ms[2];
+static void test_identify_file_read(void) {
+    enum { CAP = 1 << 20 };
+    const char *tmp = getenv("TMPDIR");
+    char path[512];
+    snprintf(path, sizeof path, "%s/sst-save-bind-XXXXXX", tmp && *tmp ? tmp : "/tmp");
+    int fd = mkstemp(path);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    make_disk();
+    CHECK(write(fd, disk, DISK) == (ssize_t)DISK);
+    close(fd);
+    static uint8_t second[SLOT];
+    memcpy(play, slot(1), SLOT); play_a_little(12); // buffer 1: the save in play, just loaded
+    fill_slot(second, 98, 1500);                    // buffer 2: on no slot
+    unsigned m1 = 0, d1 = 0, m2 = 0, d2 = 0;
+    uint32_t want1 = sst_save_locate(play, SLOT, disk, DISK, 85, 0, &m1, &d1);
+    uint32_t want2 = sst_save_locate(second, SLOT, disk, DISK, 85, 0, &m2, &d2);
+    CHECK(want1 == id_of(1) && want2 == 0);
+    for (unsigned variant = 0; variant < 2; variant++) {
+        double best = 1e30;
+        for (unsigned r = 0; r < identify_repeat; r++) {
+            double t0 = now_s();
+            uint8_t *image = malloc(CAP);
+            FILE *f = image ? fopen(path, "rb") : NULL;
+            size_t m = 0;
+            if (f) { m = fread(image, 1, CAP, f); fclose(f); }
+            unsigned a1 = 0, b1 = 0, a2 = 0, b2 = 0; uint32_t id1 = 0, id2 = 0;
+            if (m && variant) { // variant 1: the read plus both lookups; variant 0: the read alone
+                id1 = sst_save_locate(play, SLOT, image, m, 85, 0, &a1, &b1);
+                id2 = sst_save_locate(second, SLOT, image, m, 85, 0, &a2, &b2);
+            }
+            double t = now_s() - t0;
+            CHECK(m == DISK && !memcmp(image, disk, DISK));
+            if (variant) CHECK(id1 == want1 && a1 == m1 && b1 == d1 && id2 == want2 && a2 == m2 && b2 == d2);
+            free(image);
+            if (t < best) best = t;
+        }
+        identify_ms[variant] = best * 1e3;
+    }
+    unlink(path);
+    fprintf(stderr, "  save_identify replay, %u-byte image (best of %u): read %.3f ms, read + 2 lookups %.3f ms\n",
+            (unsigned)DISK, identify_repeat, identify_ms[0], identify_ms[1]);
+}
+
+int main(int argc, char **argv) {
     RUN(test_locate_slots);
     RUN(test_locate_unknown);
     RUN(test_locate_copied_file);
@@ -258,6 +312,8 @@ int main(void) {
     RUN(test_unknown_file_never_binds);
     RUN(test_default_off_is_unchanged);
     RUN(test_guard_status_and_join_serial);
+    identify_repeat = argc > 1 && atoi(argv[1]) > 0 ? (unsigned)atoi(argv[1]) : 1;
+    RUN(test_identify_file_read);
     fprintf(stderr, "%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }
