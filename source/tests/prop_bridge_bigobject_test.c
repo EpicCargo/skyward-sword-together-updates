@@ -156,11 +156,29 @@ static void refused_unload_breaks(const SstPropNativeDescriptor *d) {
     printf("profile%u: refused unload PLACE falls back to BREAK PASS\n", d->profile);
 }
 
+// 9: the host revoked this acquisition just before the released object unloads out of range. The
+// ledger refuses the resting PLACE, and that refusal must also refuse the fallback BREAK: the
+// loser's ending must neither move nor destroy the winner's object.
+static void revoked_unload_sends_nothing(const SstPropNativeDescriptor *d) {
+    local_carry(d);
+    release_moving(30,1.5f,20,10); now_ms = 1050; execute(); assert(event_sends == 1);
+    SstPropLocal *ledger = prop_ledger(); unsigned revoked = 0;
+    for (unsigned i = 0; i < SST_PROP_LOCAL; i++)
+        if (ledger->tracks[i].used) { ledger->tracks[i].revoked = true; revoked++; }
+    assert(revoked == 1);
+    actual_pose(SST_PROP_UNLOAD_REACH + 700,1.5f,20); now_ms = 1084; execute(); // out of THROW reach: no sample
+    unsigned places = sends, events = event_sends;
+    unlink_actor(); now_ms = 1150; tick();
+    assert(sends == places && event_sends == events && !sst_prop_lifecycle_stats.breaks_sent);
+    printf("profile%u: revoked acquisition that unloads sends neither PLACE nor BREAK PASS\n", d->profile);
+}
+
 int main(int argc, char **argv) {
     unsigned mode = argc > 1 ? (unsigned)atoi(argv[1]) : 0;
     void (*cases[])(const SstPropNativeDescriptor *) = {quest_barrel_excluded, throw_stream_then_place,
         thrown_object_breaks, long_roll, invalid_throw_places, far_unload_places,
-        break_after_link_jump, refused_unload_breaks};
+        break_after_link_jump, refused_unload_breaks,
+        revoked_unload_sends_nothing};
     const unsigned count = sizeof cases / sizeof cases[0];
     for (unsigned c = 1; c <= count; c++) {
         if (mode && mode != c) continue;

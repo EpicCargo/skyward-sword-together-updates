@@ -300,6 +300,17 @@ class PersonalInfoTests(Fixture):
             with self.subTest(encoding=encoding):
                 found = self.assertBlocked(self.put('pii/early-' + encoding + '.txt', b'plain ascii line\r\n' + line.encode(encoding)), 'email')
                 self.assertTrue(any('quinn' in f.reason for f in found), [str(f) for f in found])
+        # A big-endian run at the very start, a run that begins just before the 8 KiB sample ends, and
+        # units next to the run that hold a zero byte (U+4E00, U+3000) are text too.
+        address = mail('quinn', 'gmail.com').decode()
+        for encoding in ('utf-16-le', 'utf-16-be'):
+            cases = {'start': line.encode(encoding) + b'plain ascii appended later\n',
+                     'cjk': b'note\n' + ('\u4e00\u3000' + address + '\u3000\u4e00\r\n').encode(encoding)}
+            for offset in (8179, 8180, 8190, 8191):
+                cases['cut%d' % offset] = b'a' * offset + line.encode(encoding) + b'tail\n'
+            for label, data in cases.items():
+                with self.subTest(encoding=encoding, case=label):
+                    self.assertBlocked(self.put('pii/%s-%s.log' % (label, encoding), data), 'quinn')
         # Real binary content under a text suffix still skips the address check.
         self.assertClean(self.put('pii/binary.txt', b'\x00\x01\x02\x00' * 64 + mail('quinn', 'gmail.com') + b'\x00\x00' + line.encode('utf-16-le')))
 
@@ -330,6 +341,10 @@ class PersonalInfoTests(Fixture):
                 self.assertClean(self.put('placeholder/doc.md', b'logs live in ' + text + b'\n'))
         # A name in a legacy single-byte code page decodes to replacement characters only: still caught.
         self.assertBlocked(self.put('placeholder/cp1251.txt', home('') + chr(0x416).encode('cp1251') * 5 + b'/x'), 'home folder')
+        # Brackets around a real name are no placeholder; only a generic word inside them is.
+        for text in (home(chr(0xab) + 'quinn' + chr(0xbb)) + b'/x', home(chr(0x2039) + 'j.doe' + chr(0x203a), 'win') + b'\\AppData'):
+            with self.subTest(text=text):
+                self.assertBlocked(self.put('placeholder/bracketed.md', b'logs live in ' + text + b'\n'), 'home folder')
         # A real name next to the placeholder form is still caught.
         self.assertBlocked(self.put('placeholder/real.md', home('quinn' + ellipsis, 'win') + b'\\x'), 'quinn')
 

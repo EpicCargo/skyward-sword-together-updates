@@ -127,7 +127,7 @@ All of it sits behind the existing props-sharing setting and the online check.
   unchanged.
 - Fixtures: `tests/prop_bridge_lifecycle_test.c`, modes 1 to 11, and
   `tests/prop_bridge_carry_events_test.c`, modes 1 to 14 (see the audit below), and
-  `tests/prop_bridge_bigobject_test.c`, modes 1 to 8 (big pots and barrels, below).
+  `tests/prop_bridge_bigobject_test.c`, modes 1 to 9 (big pots and barrels, below).
 
 ## Carry endings other than a put-down (audit 2026-12-12, engine 0109)
 
@@ -177,6 +177,7 @@ arbiter and receiver rules are profile-blind (`client/tests/prop_contention_test
 | 6 | Released object unloaded, not broken (gone from the tree last seen over 3000 units from Link: rolled out of range) | **Fixed in 0123.** The 0120 BREAK window (up to 14 s after the release) announced it as BREAK and it vanished for teammates; it now sends one resting PLACE at its last observed pose. A held object, or a released one that vanishes near Link (including a same-area cull within 3000 units), still sends BREAK. The 3000-unit bound is not measured live yet |
 | 7 | Released pot breaks near where it was thrown while Link is suddenly far away (void-out or respawn inside the 4 s window) | **Fixed in 0128.** 0123 measured only from Link's current position and sent a resting PLACE, leaving a ghost for teammates. The object must now also be over 3000 units from where Link released it; otherwise BREAK |
 | 8 | Out-of-range release whose resting PLACE is refused (invalid last pose, ledger or state refusal) | **Fixed in 0128.** Nothing was sent; it now falls back to BREAK |
+| 9 | Host revoked the acquisition just before the released object unloads out of range | Test only (review5). The ledger refuses the resting PLACE and, because 0128 restores the ledger on that refusal, the fallback BREAK too: nothing is sent, the winner's object is neither moved nor destroyed |
 
 Remote carry pose: big pots and barrels report the unsupported pose context (their lift is not
 clip 431). `sst_remote.c` `carrying()` accepts any carry context when the source and the drawn

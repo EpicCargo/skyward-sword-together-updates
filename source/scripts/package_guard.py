@@ -133,15 +133,16 @@ GENERIC_USERS = {
     'yourusername', 'your_user', 'your-user',
 }
 # Documentation placeholders are no user name: a home folder written as an ellipsis (U+2026) or as a
-# bracketed placeholder (<name> never matches HOME_PATH; U+2039 name U+203A or U+00AB user U+00BB do).
+# bracketed generic word (<name> never matches HOME_PATH; U+2039 name U+203A or U+00AB user U+00BB do).
 _PLACEHOLDER_BRACKETS = {'\u2039': '\u203a', '\u00ab': '\u00bb', '\u3008': '\u3009', '\u27e8': '\u27e9', '\uff1c': '\uff1e'}
 
 
-def placeholder_user(user):
+def placeholder_user(user, allowed=GENERIC_USERS):
     # Only ellipses: a legacy code-page name decodes to U+FFFD and must still count as a name.
-    if all(c in '\u2026\u22ef' for c in user):
+    if user and all(c in '\u2026\u22ef' for c in user):
         return True
-    return len(user) > 2 and _PLACEHOLDER_BRACKETS.get(user[0]) == user[-1]
+    # Brackets make no placeholder of a real name: the word inside must be a generic one.
+    return len(user) > 2 and _PLACEHOLDER_BRACKETS.get(user[0]) == user[-1] and user[1:-1].strip().casefold() in allowed
 
 
 # "/home/" inside a URL (https://host/home/page) is a web page, not a home folder.
@@ -347,13 +348,29 @@ def wide_runs(window, emails=False):
     return views
 
 
-def binary_head(sample):
-    """True when sample holds a NUL byte outside BOM-less UTF-16 runs (text with such a run stays text)."""
-    for pattern in WIDE_RUN.values():
-        if b'\0' not in sample:
-            break
-        sample = pattern.sub(b'', sample)
-    return b'\0' in sample
+# binary_head: the same runs with up to 64 code units of any script before them too, so a unit next
+# to the run that holds a zero byte (U+4E00, U+3000) is part of the text.
+_HEAD_RUN = [re.compile(_WIDE_TAIL + pattern.pattern, re.S) for pattern in WIDE_RUN.values()]
+TEXT_SAMPLE = 8192
+
+
+def binary_head(head):
+    """True when the first TEXT_SAMPLE bytes hold a NUL byte outside BOM-less UTF-16 runs.
+
+    Text with such a run stays text. Runs of both byte orders are found independently in the whole
+    head (one order must not strand a byte of the other, and a run that starts just before the
+    sample ends is still a run); only NUL bytes that no run covers make the file binary.
+    """
+    sample = bytearray(head[:TEXT_SAMPLE])
+    for patterns in (WIDE_RUN.values(), _HEAD_RUN):
+        if 0 not in sample:
+            return False
+        for pattern in patterns:
+            for match in pattern.finditer(head):
+                start, end = match.start(), min(match.end(), len(sample))
+                if start < end:
+                    sample[start:end] = b'\x01' * (end - start)
+    return 0 in sample
 
 
 def is_notice(relative):
@@ -400,7 +417,7 @@ class Scanner:
                 self.scan_zip_file(nested, location + '!', depth + 1)
             return
         wide = utf16_codec(head)
-        text_like = PurePosixPath(relative).suffix.lower() in TEXT_SUFFIXES and (wide or not binary_head(head[:8192]))
+        text_like = PurePosixPath(relative).suffix.lower() in TEXT_SUFFIXES and (wide or not binary_head(head))
         check_email = self.pii != 'off' and text_like and not is_notice(relative)
         users, emails = set(), set()
         key_buffer = bytearray() if size <= KEY_SCAN_LIMIT else None
@@ -423,7 +440,7 @@ class Scanner:
                     if URL_BEFORE.search(view, max(0, match.start() - 256), match.start()):
                         continue
                     user = match.group(1).decode('utf-8', 'replace').strip()
-                    if user.casefold() not in self.allowed and not placeholder_user(user):
+                    if user.casefold() not in self.allowed and not placeholder_user(user, self.allowed):
                         users.add(user)
                 if check_email:
                     for match in EMAIL.finditer(view):
@@ -462,7 +479,7 @@ class Scanner:
                 continue
             if not URL_BEFORE.search(data, max(0, match.start() - 256), match.start()):
                 user = match.group(1).decode('utf-8', 'replace').strip()
-                if user.casefold() not in self.allowed and user.casefold() not in UPSTREAM_USERS and not placeholder_user(user):
+                if user.casefold() not in self.allowed and user.casefold() not in UPSTREAM_USERS and not placeholder_user(user, self.allowed):
                     users.add(user)
         for user in sorted(users):
             self.personal(location, 'personal home folder path for user "' + user + '"')
