@@ -1,0 +1,179 @@
+From b60c9a16fc276f0d556afc4a4ab69268b2395e9f Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Mon, 14 Dec 2026 21:14:11 -0500
+Subject: [PATCH] Outage carry expiry, read retry and backoff; restrict the
+ resumed-carrier yield
+
+- sst_world.c: the outage carry is driven by SstOutageKeeper
+  (client/src/sst_scene_history.c). A carry older than 24 hours after
+  the link was last up is dropped at start; a failed read is retried and
+  an unread file is never replaced or removed; failed writes and removals
+  back off up to 60 s; a late read of another session's carry is dropped.
+- sst_prop_bridge.h: sst_prop_local_yield takes the refused sample and
+  the active state. Only a claim older than the refused sample yields, so
+  a fresh lift during a teammate's THROW is just refused again; a
+  teammate's BREAK during the pause yields too, and the BREAK then
+  deletes the put-down copy.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/hle/sst_prop_bridge.h | 15 ++++---
+ runtime/hle/sst_world.c       | 85 +++++++++++++++--------------------
+ 2 files changed, 45 insertions(+), 55 deletions(-)
+
+diff --git a/runtime/hle/sst_prop_bridge.h b/runtime/hle/sst_prop_bridge.h
+index bd8d17a..436c84c 100644
+--- a/runtime/hle/sst_prop_bridge.h
++++ b/runtime/hle/sst_prop_bridge.h
+@@ -614,14 +614,15 @@ static void prop_send(PropBinding *b, bool held, uint64_t now) {
+     }
+     // Local observations participate in the same bounded ownership/replay policy.
+     if (!sst_props_update(&props_bridge.state, sst_net_my_id(), props_bridge.generation, &p, now)) {
+-        // Refused because a teammate's hold is active here (resumed from a pause after they lifted
+-        // the parked object, and this player has the higher ID). Nothing reaches the host, so no
+-        // REVOKE will come: yield the claim as a REVOKE would and put the object down natively.
+-        // The ledger keeps the claim revoked, so its put-down PLACE stays off the wire as well.
++        // Refused while resuming a claim from before a pause: a teammate lifted the parked object
++        // (and this player has the higher ID) or broke it. Nothing reaches the host, so no REVOKE
++        // will come: yield the claim as a REVOKE would and put the object down natively (a broken
++        // one is then deleted by its BREAK). The ledger keeps the claim revoked, so its put-down
++        // PLACE stays off the wire as well. A fresh lift refused by a THROW in flight is only
++        // refused (sst_prop_local_yield): it starts once the flight has landed.
+         SstProp owner;
+-        if (held && sst_props_get_any(&props_bridge.state, &b->key, now, &owner) && owner.from &&
+-            owner.from != sst_net_my_id() && (owner.phase == SST_PROP_CARRY || owner.phase == SST_PROP_THROW) &&
+-            sst_prop_local_yield(ledger, &b->key)) {
++        if (held && sst_props_get_any(&props_bridge.state, &b->key, now, &owner) &&
++            sst_prop_local_yield(ledger, &p, &owner, sst_net_my_id())) {
+             bool putdown = prop_revoke_putdown_enabled();
+             if (putdown) b->revoke_putdown = true;
+             sst_prop_lifecycle_stats.yielded++;
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index 32736ce..26dfb9f 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -2648,51 +2648,41 @@ static void enemy_anim(Cpu *c, const SstLocal *l, uint32_t load, uint64_t now) {
+ // next to the scene history holds what a game restart would lose: offline scene rises, the catch-up
+ // arming and teammates' flags received but not applied yet. A new process reads it on its first
+ // ready gameplay frame (title and loading excluded, so the title epoch reset cannot drop it) and
+-// never writes before reading. Pending flags are handed over on the first online pass, only to the
+-// carried session; the file is removed then.
+-static SstOutageCarry outage_restored, outage_written, outage_now;
+-static bool outage_loaded, outage_restore, outage_clean;
+-static char outage_path[1200];
+-static uint64_t outage_retry_at;
+-static void outage_first_ready(void) {
+-    if (outage_loaded) return;
+-    outage_loaded = true;
+-    extern const char *g_save_dir;
+-    int n = snprintf(outage_path, sizeof outage_path, "%s/save_0/sst-outage-v1.bin", g_save_dir);
+-    if (n < 0 || (size_t)n >= sizeof outage_path) { outage_path[0] = 0; return; }
+-    SstHistoryResult r = sst_outage_load(&outage_restored, outage_path);
+-    if (r != SST_HISTORY_OK) {
+-        memset(&outage_restored, 0, sizeof outage_restored);
+-        outage_clean = r == SST_HISTORY_MISSING;
+-        if (r != SST_HISTORY_MISSING) LOG("[sst-world] outage carry unreadable (result=%u); ignored\n", r);
+-        return;
+-    }
+-    unsigned rose = sst_outage_restore_scenes(&outage_restored, &scene_catchup);
+-    if (!session_key[0]) snprintf(session_key, sizeof session_key, "%s", outage_restored.session);
+-    outage_restore = true; outage_written = outage_restored;
+-    LOG("[sst-world] outage carry restored: %u offline scene changes queued, held flags wait for the same session\n", rose);
++// never writes or removes it before reading it (a failed read is retried, then left alone). A carry
++// older than SST_OUTAGE_MAX_AGE_S is dropped unread into the bridge. Pending flags are handed over on
++// the first online pass, only to the carried session; the file is removed then (with backoff).
++// The logic is SstOutageKeeper (client/src/sst_scene_history.c, client/tests/outage_keeper_test.c).
++static SstOutageKeeper outage;
++static bool outage_started;
++static void outage_first_ready(uint64_t now) {
++    if (!outage_started) {
++        outage_started = true;
++        extern const char *g_save_dir;
++        char path[sizeof outage.path];
++        int n = snprintf(path, sizeof path, "%s/save_0/sst-outage-v1.bin", g_save_dir);
++        sst_outage_keeper_init(&outage, n < 0 || (size_t)n >= sizeof path ? "" : path);
++    }
++    unsigned rose = 0;
++    SstOutageEvent e = sst_outage_keeper_ready(&outage, &scene_catchup, session_key, sizeof session_key,
++                                               now, (uint64_t)time(NULL), &rose);
++    if (e == SST_OUTAGE_RESTORED)
++        LOG("[sst-world] outage carry restored: %u offline scene changes queued, held flags wait for the same session\n", rose);
++    else if (e == SST_OUTAGE_EXPIRED)
++        LOG("[sst-world] outage carry older than %u h: dropped (solo play is not sent)\n", SST_OUTAGE_MAX_AGE_S / 3600u);
++    else if (e == SST_OUTAGE_OTHER_SESSION) LOG("[sst-world] outage carry of another session: dropped\n");
++    else if (e == SST_OUTAGE_INVALID) LOG("[sst-world] outage carry invalid; ignored and replaced\n");
++    else if (e == SST_OUTAGE_RETRY) LOG("[sst-world] outage carry unreadable; retrying\n");
++    else if (e == SST_OUTAGE_GAVE_UP) LOG("[sst-world] outage carry unreadable; left untouched for this run\n");
+ }
+ static void outage_offline(uint64_t now) {
+-    if (!outage_loaded || !outage_path[0] || now < outage_retry_at) return; // never overwrite an unread file
+-    sst_outage_capture(&outage_now, &scene_catchup, &world, session_key);
+-    if (outage_restore) sst_outage_merge_pending(&outage_now, &outage_restored);
+-    bool empty = sst_outage_empty(&outage_now);
+-    if (empty ? outage_clean : !outage_clean && !memcmp(&outage_now, &outage_written, sizeof outage_now)) return;
+-    if (empty ? sst_outage_remove(outage_path) : sst_outage_save(&outage_now, outage_path)) {
+-        outage_written = outage_now; outage_clean = empty; outage_retry_at = 0;
+-    } else outage_retry_at = now + 5000;
+-}
+-static void outage_online(void) {
+-    if (!outage_loaded || !outage_path[0]) return;
+-    if (outage_restore) {
+-        unsigned n = sst_outage_restore_pending(&outage_restored, session_key, &world);
+-        LOG("[sst-world] outage carry: %u held flags handed over%s\n", n,
+-            strcmp(session_key, outage_restored.session) ? " (different session: dropped)" : "");
+-        outage_restore = false; memset(&outage_restored, 0, sizeof outage_restored);
+-    }
+-    if (!outage_clean && sst_outage_remove(outage_path)) {
+-        outage_clean = true; memset(&outage_written, 0, sizeof outage_written);
+-    }
++    if (outage_started)
++        sst_outage_keeper_offline(&outage, &scene_catchup, &world, session_key, now, (uint64_t)time(NULL));
++}
++static void outage_online(uint64_t now) {
++    if (!outage_started) return;
++    bool restoring = outage.restore, dropped = false;
++    unsigned n = sst_outage_keeper_online(&outage, session_key, &world, now, (uint64_t)time(NULL), &dropped);
++    if (restoring) LOG("[sst-world] outage carry: %u held flags handed over%s\n", n, dropped ? " (different session: dropped)" : "");
+ }
+ // Offline scene observation (COOP-REMAINING 7): the same readiness, encounter, trial and chest
+ // receipt gates as the online pass, and the same scene_before/scene_primed baseline, so the
+@@ -2705,7 +2695,7 @@ static void offline_scenes(uint64_t now, bool progress, bool file_hold) {
+         r16(pl + 0x10) != 0xc8 || r8(pl + 0x12) != 1 || now < paused_until || file_hold) {
+         scene_primed = false; return;
+     }
+-    outage_first_ready();
++    outage_first_ready(now);
+     bool event = event_active(), trial = sst_world_trial_stage(l.scene.stage), raw_boss = false;
+     if (trial) { actor_count = chest_count = 0; boss_latch = false; }
+     else raw_boss = find_actors(pl, l.scene.room) || sst_world_boss_stage(l.scene.stage);
+@@ -2991,7 +2981,7 @@ void sst_world_game_tick(Cpu *c) {
+         scene_primed = false; memset(&enemy_inbox, 0, sizeof enemy_inbox); sst_net_poll_enemies(discard_enemy, NULL);
+         motion_clear(); sst_net_poll_motion(NULL, NULL); goto done;
+     }
+-    outage_first_ready();
++    outage_first_ready(now);
+     bool event = event_active(), paused = native_paused(), trial = sst_world_trial_stage(l.scene.stage);
+     sst_world_set_event(event || paused || trial);
+     // Opt-in (default off): hide teammates during my own cutscene/dialogue, not the map or a trial.
+@@ -3056,7 +3046,7 @@ void sst_world_game_tick(Cpu *c) {
+         area_request_at = now + 250;
+         notify("Connected: sharing world progress; boss sync off", boss);
+     }
+-    outage_online(); // after the session check above: another team's carry is not handed over
++    outage_online(now); // after the session check above: another team's carry is not handed over
+     announce |= sst_net_take_world_request();
+     if (area_request_at && now >= area_request_at && !boss) {
+         area_request_at = 0; sst_net_request_world(); announce = true;
+@@ -3137,8 +3127,7 @@ RT_ON_RESET(sst_world_bridge_reset) {
+     memset(&world, 0, sizeof world); memset(&enemies, 0, sizeof enemies);
+     sst_scene_catchup_reset(&scene_catchup);
+     // The last offline tick already wrote the carry; the next first ready frame reads it again.
+-    outage_loaded = outage_restore = outage_clean = false; outage_retry_at = 0; outage_path[0] = 0;
+-    memset(&outage_restored, 0, sizeof outage_restored); memset(&outage_written, 0, sizeof outage_written);
++    outage_started = false; memset(&outage, 0, sizeof outage);
+     memset(&enemy_inbox, 0, sizeof enemy_inbox);
+     motion_clear();
+     anim_clear(); memset(&anim_stats, 0, sizeof anim_stats); anim_layout_logged = false;
+-- 
+2.43.0
+

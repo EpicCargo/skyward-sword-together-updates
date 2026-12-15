@@ -142,7 +142,7 @@ bridge. Fixtures: `tests/prop_bridge_carry_events_test.c` (actual bridge, modes 
 | Defeat | DROP on the tick health reaches 0 (0092) | Live 2026-12-11 |
 | Natural release in play (bomb blast, knockback, ledge grab, water) | The same PLACE, THROW or BREAK as a put-down or throw, from the actor callback | CPU; needs a live check that each of these really releases the object |
 | Cutscene/event, item pouch, map, pause | Nothing is sent. Peers park the object when the last CARRY is 1.5 s old; the host hold goes stale at the same time | Expiry only, by design: a DROP on pause entry would flicker the object on every short menu |
-| Pause ends, still holding | CARRY resumes. If a teammate lifted the parked object meanwhile and the resumed carrier's CARRY reaches the host (it has the lower ID), the host revokes it and it puts the object down natively. With the higher ID its own state refuses the CARRY, so no REVOKE comes. **Fixed in 0132:** the bridge then yields the claim itself (`sst_prop_local_yield`) and runs the same native put-down a REVOKE does, once; its put-down PLACE is not sent (`SST_PROP_REVOKE_PUTDOWN=0` keeps the object in hand, as for REVOKE) | CPU (pause fixture mode 8, `prop_contention_test.c`); the put-down itself needs a live check |
+| Pause ends, still holding | CARRY resumes. If a teammate lifted the parked object meanwhile and the resumed carrier's CARRY reaches the host (it has the lower ID), the host revokes it and it puts the object down natively. With the higher ID its own state refuses the CARRY, so no REVOKE comes. **Fixed in 0132:** the bridge then yields the claim itself (`sst_prop_local_yield`) and runs the same native put-down a REVOKE does, once; its put-down PLACE is not sent (`SST_PROP_REVOKE_PUTDOWN=0` keeps the object in hand, as for REVOKE). **0134:** only a claim older than the refused sample yields, so a fresh lift while a teammate's THROW is in flight is just refused and starts after the flight, as before 0132; a teammate's BREAK during the pause also yields, and the BREAK then deletes the put-down copy | CPU (pause fixture modes 8-11, `prop_contention_test.c`); the put-down itself needs a live check |
 | Object released or gone during a pause | PLACE (or BREAK if the actor is gone) on the first tick after the pause | CPU |
 | Event ends in another area | Exactly one DROP, from the paused tick or the render thread | CPU |
 | Boss/trial latch or a failed discovery while holding | **Fixed in 0109.** These wipe the bindings but not the ledger, so a release inside the window was never announced. After the next complete discovery the ledger hands each held key back to its actor (`prop_reclaim`): the CARRY continues or the release goes out. If the actor is gone, one DROP. If a teammate owns the object by then, the old claim ends silently. A claim its actor still follows is never ended this way, so a contested lift keeps waiting for the host's REVOKE (lifecycle mode 11) | CPU |
@@ -158,8 +158,8 @@ for an object someone else holds. No protocol change.
 
 Known limits, left as they are:
 
-- A paused carrier with the higher ID yields only when a teammate's CARRY or THROW is the active
-  hold in its own state at resume. If that teammate has paused too (its stream is stale), the
+- A paused carrier yields only when a teammate's CARRY or THROW is the active hold in its own
+  state at resume (higher ID), or the object is broken. If that teammate has paused too (its stream is stale), the
   resumed carrier's CARRY is accepted and it holds the object again, like any stale takeover.
 - A paused carrier with the lower ID that resumes within 250 ms of a teammate's lift wins the
   ordinary contest rule and the teammate is revoked.

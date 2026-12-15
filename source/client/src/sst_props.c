@@ -447,10 +447,16 @@ bool sst_prop_local_revoke(SstPropLocal *l, const SstProp *r, uint16_t mine) {
     t->revoked = true;
     return true;
 }
-bool sst_prop_local_yield(SstPropLocal *l, const SstPropKey *key) {
-    if (!l || !l->initialized || !key) return false;
-    SstPropLocalTrack *t = local_track(l, key, NULL);
+bool sst_prop_local_yield(SstPropLocal *l, const SstProp *refused, const SstProp *active, uint16_t mine) {
+    if (!l || !l->initialized || !refused || !active || !held_phase(refused->phase) ||
+        !sst_prop_key_equal(&refused->key, &active->key) || active->from == mine) return false;
+    // A teammate's live hold, or the object broken (by a teammate, or the host's snapshot).
+    if (!(active->phase == SST_PROP_BREAK || (active->from && held_phase(active->phase)))) return false;
+    SstPropLocalTrack *t = local_track(l, &refused->key, NULL);
     if (!t || t->revoked || !held_phase(t->last.phase)) return false;
+    // Only a claim older than this sample (accepted here before the teammate's hold or the break):
+    // a fresh lift refused by a THROW in flight is just refused and starts after the flight.
+    if (!newer(refused->sequence, t->acquired)) return false;
     t->revoked = true;
     return true;
 }

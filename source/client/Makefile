@@ -599,6 +599,12 @@ test: $(B)/restart_resync_test
 $(B)/restart_resync_test: tests/restart_resync_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ tests/restart_resync_test.c $(filter-out src/sst_host.c,$(LIB)) $(LDLIBS)
 
+# Outage carry keeper: expiry, read retries that never touch an unread file, removal backoff.
+test: run/outage_keeper_test
+
+$(B)/outage_keeper_test: tests/outage_keeper_test.c $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ tests/outage_keeper_test.c $(LIB) $(LDLIBS)
+
 # A maximal flag replay is kept while the game does not drain; player strings cut on code points.
 test: $(B)/flag_spill_test
 
@@ -704,7 +710,7 @@ COV_TESTS := backup_safety_test chest_test chest_rewards_test pickup_state_test 
 	prop_state_test prop_roster_test prop_net_test prop_host_test prop_lifecycle_test prop_contention_test carry_events_test \
 	prop_event_net_test prop_event_host_test prop_defeat_test world_test spawn_test stream_test defeat_test \
 	motion_test animation_test avatar_test geometry_only_test phase_admission_test unit census_test \
-	scene_history_test scene_incarnation_test scene_reload_test flag_spill_test enemy_anim_test \
+	scene_history_test outage_keeper_test scene_incarnation_test scene_reload_test flag_spill_test enemy_anim_test \
 	anim_net_test anim_host_test resource_pose_test resource_model_test resource_world_test rig_test \
 	avatar_events_test remote_test remote_frame_test diagnostics_test session_lifecycle_test carry_context_test \
 	carry_cohort_test carry_transport_test carry_playout_test render_local_test sword_state_test \

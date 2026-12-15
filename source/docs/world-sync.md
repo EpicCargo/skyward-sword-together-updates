@@ -88,7 +88,8 @@ history, like a live rise. The queue only accumulates after an online pass in th
 save-file epoch. Solo play before the first connection and pre-existing saved tables are never
 sent. The title-screen epoch edge and runtime reset clear the queue and the arming. A game
 restarted during the outage keeps the queue and its arming through the outage carry file (engine
-0131, see "Game restarted during an outage"). Switches set while the game was closed are not
+0131, see "Game restarted during an outage") for at most 24 hours after the link was last up; after
+that, later launches are solo play and send nothing (engine 0134). Switches set while the game was closed are not
 recovered. Changes made with progress
 sharing off are not sampled offline, which matches the online behavior. The queue goes only to the
 same session (host, port, room and team): joining another one takes the new-session reset, which
@@ -142,7 +143,26 @@ dropped) and the held flags are not handed over. Held flags go through `sst_worl
 so policy and receipt protection apply. The file is removed on the first online pass. A damaged
 file is ignored and replaced.
 
-Limits: like the scene history, the file is per save folder, not per save slot. A restart that
+Engine 0134 (logic in `SstOutageKeeper`, `client/src/sst_scene_history.c`; tests
+`client/tests/outage_keeper_test.c`):
+
+- **Expiry.** The file (format version 2; a version 1 file reads as damaged and is replaced) stores
+  the wall-clock time the link was last up. Rewrites during later solo launches keep that time. A
+  game that starts more than 24 hours (`SST_OUTAGE_MAX_AGE_S`) after it, or before it by more than
+  an hour (clock set back), drops the carry: no arming, no queued switches, no seeded session, and
+  the file is removed. So "solo play is never sent" holds once an outage is a day old.
+- **Read errors.** A read that fails for another reason than "missing" (a sharing violation on
+  Windows, say) is retried twice, one second apart. A file that was never read is never replaced or
+  removed; after the third failure the carry is left alone for that run. A read that succeeds only
+  after the first online pass of another session is dropped (not queued, not handed over).
+- **Backoff.** A failed write or removal is retried after 1 s, doubling to at most 60 s.
+- **Restore.** The launcher never restores `sst-outage-v1.bin` (any case) from a backup: a copy is
+  stale. A live carry is kept. `sst-scenes-v1.bin` is restored with its save: recovery only learns
+  bits that the restored save has set.
+
+Limits: like the scene history, the file is per save folder, not per save slot. Within the 24
+hours, a solo launch still queues switches for the next join of that session. A carry restored in a
+game that then runs for more than 24 hours without connecting stays armed until that game closes. A restart that
 loads another slot keeps the arming, so that slot's own offline switches are queued too; the flush
 still sends only bits the loaded slot has set. A game closed while online writes no file; the host
 replays its cache, but if the host player quits too, the other-table case above is still lost.

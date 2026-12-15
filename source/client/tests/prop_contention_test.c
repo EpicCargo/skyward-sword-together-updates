@@ -248,8 +248,7 @@ static bool own(World *w, uint16_t from, const SstProp *p, uint64_t now) {
     if (!sst_props_update(&w->view[from], from, 1, p, now)) {
         SstProp owner;
         if (p->phase == SST_PROP_CARRY && sst_props_get_any(&w->view[from], &p->key, now, &owner) &&
-            owner.from && owner.from != from && (owner.phase == SST_PROP_CARRY || owner.phase == SST_PROP_THROW) &&
-            sst_prop_local_yield(&w->local[from], &p->key)) { w->release[from] = true; return false; }
+            sst_prop_local_yield(&w->local[from], p, &owner, from)) { w->release[from] = true; return false; }
         w->local[from] = approved; return false;
     }
     return emit(w, from, p, now); // asks the ledger again: the same answer for an approved sample
@@ -279,12 +278,49 @@ static void resumed_carrier(uint16_t profile) {
         CHECK(sst_prop_local_leave(&w.local[paused], &next, drops, SST_PROP_LOCAL) == 0);
         CHECK(seen_holder(&w, 1, &carry.key, 5600) == taker);
     }
+    // A fresh lift while a teammate's THROW is in flight is only refused (as before the yield):
+    // no put-down, and the lift starts once the flight has landed.
+    for (unsigned higher = 0; higher < 2; higher++) {
+        World w; world(&w); uint16_t lifter = higher ? 4 : 1, thrower = 2;
+        SstProp hold = ev(profile, 33, SST_PROP_CARRY, 1), fly = ev(profile, 33, SST_PROP_THROW, 2);
+        CHECK(own(&w, thrower, &hold, 1000) && own(&w, thrower, &fly, 1100));
+        SstProp lift = ev(profile, 33, SST_PROP_CARRY, 1);
+        CHECK(!own(&w, lifter, &lift, 1110) && !w.release[lifter]);
+        lift.sequence = 2; CHECK(!own(&w, lifter, &lift, 1143) && !w.release[lifter]);
+        SstProp land = ev(profile, 33, SST_PROP_PLACE, 3);
+        CHECK(own(&w, thrower, &land, 1300));
+        unsigned forwarded = w.forwarded; lift.sequence = 3;
+        CHECK(own(&w, lifter, &lift, 1310) && w.forwarded == forwarded + 1 && !w.release[lifter]);
+        CHECK(seen_holder(&w, thrower, &lift.key, 1310) == lifter);
+    }
+    // A paused carrier whose pot a teammate broke meanwhile: its resumed CARRY meets the tombstone.
+    // It yields (native put-down; the BREAK then deletes the copy) and stays silent.
+    for (unsigned higher = 0; higher < 2; higher++) {
+        World w; world(&w); uint16_t paused = higher ? 4 : 1, breaker = 2;
+        SstProp carry = ev(profile, 34, SST_PROP_CARRY, 1);
+        CHECK(own(&w, paused, &carry, 1000)); carry.sequence = 2; CHECK(own(&w, paused, &carry, 1033));
+        SstProp brk = ev(profile, 34, SST_PROP_BREAK, 1);
+        CHECK(own(&w, breaker, &brk, 5000));
+        unsigned forwarded = w.forwarded; carry.sequence = 3;
+        CHECK(!own(&w, paused, &carry, 5010) && w.release[paused] && w.forwarded == forwarded);
+        carry.sequence = 4; CHECK(!own(&w, paused, &carry, 5043) && w.forwarded == forwarded);
+        SstProp place = ev(profile, 34, SST_PROP_PLACE, 5);
+        CHECK(!own(&w, paused, &place, 5200) && w.forwarded == forwarded);
+    }
     // Yield needs a held, unrevoked claim: nothing to yield for an unknown key or a second time.
     SstPropLocal l; sst_prop_local_reset(&l);
-    SstProp carry = ev(profile, 31, SST_PROP_CARRY, 1), other = ev(profile, 32, SST_PROP_CARRY, 1);
-    CHECK(!sst_prop_local_yield(&l, &carry.key) && !sst_prop_local_yield(NULL, &carry.key));
-    CHECK(sst_prop_local_outgoing(&l, &carry) && !sst_prop_local_yield(&l, &other.key));
-    CHECK(sst_prop_local_yield(&l, &carry.key) && !sst_prop_local_yield(&l, &carry.key));
+    SstProp carry = ev(profile, 31, SST_PROP_CARRY, 1), other = ev(profile, 32, SST_PROP_CARRY, 2);
+    SstProp taken = ev(profile, 31, SST_PROP_CARRY, 9); taken.from = 2;
+    CHECK(!sst_prop_local_yield(&l, &carry, &taken, 3) && !sst_prop_local_yield(NULL, &carry, &taken, 3));
+    CHECK(sst_prop_local_outgoing(&l, &carry) && !sst_prop_local_yield(&l, &carry, &taken, 3)); // fresh lift
+    carry.sequence = 2; CHECK(sst_prop_local_outgoing(&l, &carry));
+    CHECK(!sst_prop_local_yield(&l, &other, &taken, 3) && !sst_prop_local_yield(&l, &carry, NULL, 3));
+    CHECK(!sst_prop_local_yield(&l, &carry, &taken, 2));                 // my own hold is no teammate's
+    SstProp settled = taken; settled.phase = SST_PROP_PLACE;
+    CHECK(!sst_prop_local_yield(&l, &carry, &settled, 3));               // a resting object: no yield
+    SstProp snapshot = taken; snapshot.from = 0;
+    CHECK(!sst_prop_local_yield(&l, &carry, &snapshot, 3));              // a sender0 CARRY is not a hold
+    CHECK(sst_prop_local_yield(&l, &carry, &taken, 3) && !sst_prop_local_yield(&l, &carry, &taken, 3));
     CHECK(!sst_prop_local_outgoing(&l, &carry));
 }
 

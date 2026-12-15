@@ -656,8 +656,11 @@ def gpu_names():
 # The game (client/src/sst_backup.c) writes <data>/sst-backups/save_0/<YYYYmmdd-HHMMSS[-NN]>/ through a
 # .partial-* staging folder, keeps the newest 20 plus the oldest (the pre-co-op baseline) and stores its
 # in-memory world capture as unsaved-world.bin, which is not a save. A restore never deletes anything.
+# Never restored either (any case; Windows names are case-insensitive): sst-outage-v1.bin, the outage
+# carry (docs/world-sync.md). A copy is stale and would queue old offline switches for the next join.
+# sst-scenes-v1.bin is restored with its save: recovery only learns bits the restored save has set.
 BACKUP_NAME = re.compile(r'\d{8}-\d{6}(?:-\d{2})?',re.ASCII)
-BACKUP_NOT_SAVE = frozenset({'unsaved-world.bin'})
+BACKUP_NOT_SAVE = frozenset({'unsaved-world.bin','sst-outage-v1.bin'})
 
 def _is_link(path):
     """A symlink or (Windows) junction; such entries are never followed by a restore."""
@@ -1474,7 +1477,7 @@ class Launcher:
                 if name.startswith('.'):continue  # staging and temp files (.partial-*, .sst-restore-*)
                 if entry.is_dir(follow_symlinks=False):continue  # backups are flat; the game ignores subfolders
                 if not entry.is_file(follow_symlinks=False):raise UpdateError(f'{name} in {Path(folder).name} is not a regular file.')
-                if skip_not_save and name in BACKUP_NOT_SAVE:continue
+                if skip_not_save and name.lower() in BACKUP_NOT_SAVE:continue
                 files[name]=Path(entry.path)
         return files
 
@@ -1533,7 +1536,7 @@ class Launcher:
             else:entry['action']='add'
             plan.append(entry)
         kept=sorted(n for n in current if n not in files)
-        skipped=sorted(n for n in BACKUP_NOT_SAVE if (folder/n).is_file())
+        skipped=sorted(e.name for e in os.scandir(folder) if e.name.lower() in BACKUP_NOT_SAVE and e.is_file(follow_symlinks=False))
         return {'backup':name,'time':_backup_time(name),'save_folder':str(save),'files':plan,'kept':kept,'skipped':skipped}
 
     def restore_preview(self, name):
@@ -1589,7 +1592,7 @@ class Launcher:
     def restore_backup(self, name, confirm=False):
         """Restore one backup's save files into save/save_0 after a fresh safety backup.
 
-        Every file is staged and verified before any is replaced; unsaved-world.bin is never copied;
+        Every file is staged and verified before any is replaced; unsaved-world.bin and the outage carry are never copied;
         files the backup does not have are kept; nothing is deleted."""
         if confirm is not True:raise UpdateError('Confirm the restore first.')
         if not self.operation.acquire(False):raise UpdateError('Another launcher action is already running.')
@@ -1861,7 +1864,7 @@ pre.check{white-space:pre-wrap;overflow-wrap:anywhere;background:#101b22;border:
 <label for="diag-folder">Where to save the ZIP</label><div class="row"><input id="diag-folder" placeholder="Blank: your Desktop or Downloads folder" autocomplete="off"><button id="browse-diag" aria-label="Browse for where to save the ZIP">Browse…</button><button id="diagnostics">Save diagnostics</button></div><p id="diag-result" class="muted" aria-live="polite"></p></details>
 
 <details class="card" id="restore-box" data-remember><summary>Restore a save backup</summary>
-<p class="muted">SST copies your save before co-op progress is first written into it. Pick a backup to put those save files back. The launcher first backs up your current save, copies only save files (never unsaved-world.bin), checks every copy and deletes nothing. Close the game first.</p>
+<p class="muted">SST copies your save before co-op progress is first written into it. Pick a backup to put those save files back. The launcher first backs up your current save, copies only save files (never unsaved-world.bin or the outage carry), checks every copy and deletes nothing. Close the game first.</p>
 <div class="row"><button id="backups-load">Show backups</button></div>
 <table id="backups" hidden><thead><tr><th scope="col">Time</th><th scope="col">Size</th><th scope="col">Files</th><th scope="col">Action</th></tr></thead><tbody></tbody></table><p id="backups-note" class="muted"></p><p id="restore-result" class="muted" aria-live="polite"></p></details>
 

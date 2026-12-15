@@ -107,6 +107,29 @@ class RestoreTests(unittest.TestCase):
         self.assertFalse([p for p in self.save.iterdir() if p.name.startswith('.')])
         self.assertFalse([p for p in self.backups.iterdir() if p.name.startswith('.')])
 
+    def test_outage_carry_is_never_restored(self):
+        # A backup (the game's, or the launcher's safety copy) taken while an outage carry existed
+        # holds a stale carry: restoring it would queue old offline switches again. The scene
+        # history is restored with its save (recovery only learns bits the restored save has set).
+        self.backup('20261106-090000',{'wiiking2.sav':b'with carry','sst-outage-v1.bin':b'stale carry',
+                                       'SST-Outage-V1.BIN':b'stale carry, other case','sst-scenes-v1.bin':b'history'})
+        p=self.app.restore_preview('20261106-090000')
+        self.assertEqual([f['name'] for f in p['files']],['sst-scenes-v1.bin','wiiking2.sav'])
+        self.assertEqual(p['skipped'],['SST-Outage-V1.BIN','sst-outage-v1.bin'])
+        listed=next(b for b in self.app.list_backups()['backups'] if b['name']=='20261106-090000')
+        self.assertEqual(listed['files'],['sst-scenes-v1.bin','wiiking2.sav'])
+        (self.save/'sst-outage-v1.bin').write_bytes(b'live carry')
+        r=self.app.restore_backup('20261106-090000',confirm=True)
+        self.assertEqual((self.save/'wiiking2.sav').read_bytes(),b'with carry')
+        self.assertEqual((self.save/'sst-scenes-v1.bin').read_bytes(),b'history')
+        self.assertEqual((self.save/'sst-outage-v1.bin').read_bytes(),b'live carry')  # kept, never replaced
+        self.assertFalse((self.save/'SST-Outage-V1.BIN').exists())
+        self.assertIn('sst-outage-v1.bin',r['kept'])
+        # Without a live carry, none appears either.
+        (self.save/'sst-outage-v1.bin').unlink()
+        self.app.restore_backup('20261106-090000',confirm=True)
+        self.assertFalse([n for n in os.listdir(self.save) if n.lower()=='sst-outage-v1.bin'])
+
     def test_safety_backup_stays_after_newest_when_clock_is_behind(self):
         self.backup('20991231-235959',{'wiiking2.sav':b'future'})
         r=self.app.restore_backup('20261101-100000',confirm=True)

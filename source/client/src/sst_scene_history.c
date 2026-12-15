@@ -112,9 +112,10 @@ bool sst_scene_history_save(SstSceneHistory *h,const char *path) {
 }
 
 // Outage carry file: magic, bit count, game tag, checksum (same header as the history), then
-// rose | pending[kinds] | session | armed.
-static const uint8_t outage_magic[8] = {'S','S','T','O','U','T','1',0};
-#define OUTAGE_BODY (SST_WORLD_BYTES*(1+SST_WORLD_KINDS)+SST_OUTAGE_SESSION+1)
+// rose | pending[kinds] | session | armed | since (u64). Version 2 added since; a version 1 file
+// reads as invalid and is replaced (it has no stamp, so it could never expire).
+static const uint8_t outage_magic[8] = {'S','S','T','O','U','T','2',0};
+#define OUTAGE_BODY (SST_WORLD_BYTES*(1+SST_WORLD_KINDS)+SST_OUTAGE_SESSION+1+8)
 #define OUTAGE_BYTES (HEADER+OUTAGE_BODY)
 static uint32_t outage_checksum(const uint8_t *data) {
     uint32_t h=2166136261u;
@@ -173,7 +174,8 @@ SstHistoryResult sst_outage_load(SstOutageCarry *o,const char *path) {
     memcpy(o->rose,p,SST_WORLD_BYTES);p+=SST_WORLD_BYTES;
     for (unsigned k=0;k<SST_WORLD_KINDS;k++) {memcpy(o->pending[k],p,SST_WORLD_BYTES);p+=SST_WORLD_BYTES;}
     memcpy(o->session,p,SST_OUTAGE_SESSION);o->session[SST_OUTAGE_SESSION-1]=0;p+=SST_OUTAGE_SESSION;
-    o->armed=*p?1:0;
+    o->armed=*p?1:0;p++;
+    o->since=(uint64_t)get32(p)|(uint64_t)get32(p+4)<<32;
     return SST_HISTORY_OK;
 }
 bool sst_outage_save(const SstOutageCarry *o,const char *path) {
@@ -183,8 +185,97 @@ bool sst_outage_save(const SstOutageCarry *o,const char *path) {
     memcpy(p,o->rose,SST_WORLD_BYTES);p+=SST_WORLD_BYTES;
     for (unsigned k=0;k<SST_WORLD_KINDS;k++) {memcpy(p,o->pending[k],SST_WORLD_BYTES);p+=SST_WORLD_BYTES;}
     memcpy(p,o->session,SST_OUTAGE_SESSION);p[SST_OUTAGE_SESSION-1]=0;p+=SST_OUTAGE_SESSION;
-    *p=o->armed?1:0;
+    *p++=o->armed?1:0;
+    put32(p,(uint32_t)o->since);put32(p+4,(uint32_t)(o->since>>32));
     put32(data+16,outage_checksum(data));
     return write_atomic(path,data,sizeof data);
 }
 bool sst_outage_remove(const char *path) { return sst_path_remove(path)==0 || errno==ENOENT; }
+
+
+// ---- Keeper (engine sst_world.c wiring) ----
+#define OUTAGE_LOAD_ATTEMPTS 3u      // a read error is retried this many times in all
+#define OUTAGE_LOAD_RETRY_MS 1000u
+#define OUTAGE_BACKOFF_MIN_MS 1000u  // write/remove failures: doubled per failure up to the max
+#define OUTAGE_BACKOFF_MAX_MS 60000u
+#define OUTAGE_CLOCK_SLACK_S 3600u   // a stamp further in the future means the clock was set back
+bool sst_outage_expired(const SstOutageCarry *o, uint64_t wall_s) {
+    return !o->since || o->since > wall_s + OUTAGE_CLOCK_SLACK_S || wall_s - o->since > SST_OUTAGE_MAX_AGE_S;
+}
+void sst_outage_keeper_init(SstOutageKeeper *k, const char *path) {
+    memset(k,0,sizeof *k);
+    if (path && strlen(path)<sizeof k->path) snprintf(k->path,sizeof k->path,"%s",path);
+    if (!k->path[0]) k->file=SST_OUTAGE_HANDS_OFF;
+}
+static void keeper_failed(SstOutageKeeper *k, uint64_t now_ms) {
+    k->backoff_ms=k->backoff_ms?k->backoff_ms*2:OUTAGE_BACKOFF_MIN_MS;
+    if (k->backoff_ms>OUTAGE_BACKOFF_MAX_MS) k->backoff_ms=OUTAGE_BACKOFF_MAX_MS;
+    k->retry_at=now_ms+k->backoff_ms;
+}
+static void keeper_done(SstOutageKeeper *k) { k->backoff_ms=0;k->retry_at=0; }
+SstOutageEvent sst_outage_keeper_ready(SstOutageKeeper *k, SstSceneCatchup *c, char *session, size_t session_size,
+                                       uint64_t now_ms, uint64_t wall_s, unsigned *queued) {
+    if (queued) *queued=0;
+    if (k->file!=SST_OUTAGE_UNREAD || now_ms<k->retry_at) return SST_OUTAGE_NONE;
+    SstHistoryResult r=sst_outage_load(&k->restored,k->path);
+    if (r==SST_HISTORY_IO) {
+        // Another program may hold the file (Windows sharing violation). It was not read, so it
+        // must not be replaced or removed: retry, then leave it alone for this run.
+        memset(&k->restored,0,sizeof k->restored);
+        if (++k->load_failures>=OUTAGE_LOAD_ATTEMPTS) { k->file=SST_OUTAGE_HANDS_OFF;k->retry_at=0;return SST_OUTAGE_GAVE_UP; }
+        k->retry_at=now_ms+OUTAGE_LOAD_RETRY_MS;
+        return SST_OUTAGE_RETRY;
+    }
+    k->file=SST_OUTAGE_READ;k->retry_at=0;
+    if (r!=SST_HISTORY_OK) {
+        memset(&k->restored,0,sizeof k->restored);
+        k->clean=r==SST_HISTORY_MISSING; // an invalid file is replaced or removed
+        return r==SST_HISTORY_MISSING?SST_OUTAGE_MISSING:SST_OUTAGE_INVALID;
+    }
+    SstOutageEvent e=SST_OUTAGE_RESTORED;
+    if (sst_outage_expired(&k->restored,wall_s)) e=SST_OUTAGE_EXPIRED;
+    // Read only after an online pass of another session (a retried read): that team's carry is
+    // neither queued nor handed over. The online pass removes the file.
+    else if (session[0] && strcmp(session,k->restored.session)) e=SST_OUTAGE_OTHER_SESSION;
+    if (e!=SST_OUTAGE_RESTORED) {
+        memset(&k->restored,0,sizeof k->restored);
+        k->clean=false;
+        if (e==SST_OUTAGE_EXPIRED && sst_outage_remove(k->path)) k->clean=true;
+        return e;
+    }
+    unsigned n=sst_outage_restore_scenes(&k->restored,c);
+    if (queued) *queued=n;
+    if (!session[0]) snprintf(session,session_size,"%s",k->restored.session);
+    k->restore=true;k->written=k->restored;k->clean=false;k->since=k->restored.since;
+    return SST_OUTAGE_RESTORED;
+}
+void sst_outage_keeper_offline(SstOutageKeeper *k, const SstSceneCatchup *c, const SstWorld *w, const char *session,
+                               uint64_t now_ms, uint64_t wall_s) {
+    if (k->file!=SST_OUTAGE_READ || now_ms<k->retry_at) return; // never overwrite an unread file
+    sst_outage_capture(&k->now,c,w,session);
+    if (k->restore) sst_outage_merge_pending(&k->now,&k->restored);
+    bool empty=sst_outage_empty(&k->now);
+    // The stamp is when the link was last up (this run's last online pass, else the restored one);
+    // rewrites during solo play never move it.
+    if (!empty) { if (!k->since) k->since=wall_s; k->now.since=k->since; }
+    if (empty ? k->clean : !k->clean && !memcmp(&k->now,&k->written,sizeof k->now)) return;
+    if (empty ? sst_outage_remove(k->path) : sst_outage_save(&k->now,k->path)) {
+        k->written=k->now;k->clean=empty;keeper_done(k);
+    } else keeper_failed(k,now_ms);
+}
+unsigned sst_outage_keeper_online(SstOutageKeeper *k, const char *session, SstWorld *w,
+                                  uint64_t now_ms, uint64_t wall_s, bool *dropped) {
+    if (dropped) *dropped=false;
+    k->since=wall_s;
+    if (k->file!=SST_OUTAGE_READ) return 0;
+    unsigned n=0;
+    if (k->restore) {
+        n=sst_outage_restore_pending(&k->restored,session,w);
+        if (dropped) *dropped=strcmp(session,k->restored.session)!=0;
+        k->restore=false;memset(&k->restored,0,sizeof k->restored);
+    }
+    if (k->clean || now_ms<k->retry_at) return n;
+    if (sst_outage_remove(k->path)) { k->clean=true;memset(&k->written,0,sizeof k->written);keeper_done(k); }
+    else keeper_failed(k,now_ms);
+    return n;
+}
