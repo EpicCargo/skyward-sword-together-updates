@@ -145,9 +145,10 @@ bool sst_prop_local_revoke(SstPropLocal *l, const SstProp *revoke, uint16_t mine
 // The holder's own receiver state refused its CARRY (`refused`, already passed to outgoing()) and
 // `active` is what that state holds for the key (sst_props_get_any). A resumed carrier (it paused;
 // a teammate lifted the parked object and it has the higher ID, or a teammate broke it) sends
-// nothing that reaches the host, so no REVOKE comes: the claim yields here instead. Only a claim
-// that began in an earlier sample yields (a fresh lift during a teammate's THROW is just refused),
-// and only to a teammate's CARRY/THROW or to a BREAK. True exactly once per held, unrevoked claim,
+// nothing that reaches the host, so no REVOKE comes: the claim yields here instead. A claim that
+// began in an earlier sample yields to a teammate's CARRY/THROW or to a BREAK. A fresh lift yields
+// only to a teammate's live CARRY (taken out of the hands of a lower ID); during a teammate's
+// THROW or after a BREAK it is just refused. True exactly once per held, unrevoked claim,
 // with the same result as a REVOKE: the caller releases the native held object (a broken object is
 // then deleted by the BREAK), and outgoing() suppresses the rest of the acquisition.
 bool sst_prop_local_yield(SstPropLocal *l, const SstProp *refused, const SstProp *active, uint16_t mine);

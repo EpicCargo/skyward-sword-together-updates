@@ -200,7 +200,8 @@ bool sst_outage_remove(const char *path) { return sst_path_remove(path)==0 || er
 #define OUTAGE_BACKOFF_MAX_MS 60000u
 #define OUTAGE_CLOCK_SLACK_S 3600u   // a stamp further in the future means the clock was set back
 bool sst_outage_expired(const SstOutageCarry *o, uint64_t wall_s) {
-    return !o->since || o->since > wall_s + OUTAGE_CLOCK_SLACK_S || wall_s - o->since > SST_OUTAGE_MAX_AGE_S;
+    if (!o->since || o->since > wall_s + OUTAGE_CLOCK_SLACK_S) return true;
+    return o->since < wall_s && wall_s - o->since > SST_OUTAGE_MAX_AGE_S; // (a stamp inside the slack is not old)
 }
 void sst_outage_keeper_init(SstOutageKeeper *k, const char *path) {
     memset(k,0,sizeof *k);

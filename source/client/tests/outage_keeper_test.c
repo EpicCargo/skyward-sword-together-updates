@@ -73,6 +73,16 @@ static void expiry(void) {
     start(&g);
     assert(sst_outage_keeper_ready(&g.k, &g.c, g.session, sizeof g.session, 0, t0 - 2 * HOUR, &queued) == SST_OUTAGE_EXPIRED);
     assert(!g.c.armed && !exists());
+    // A clock stepped back a little (time sync, VM drift) is inside the slack: the carry is kept.
+    outage(&g, t0);
+    start(&g);
+    assert(sst_outage_keeper_ready(&g.k, &g.c, g.session, sizeof g.session, 0, t0 - 60, &queued) == SST_OUTAGE_RESTORED);
+    assert(queued == 1 && g.c.armed && exists());
+    SstOutageCarry edge = {.since = t0};
+    assert(!sst_outage_expired(&edge, t0) && !sst_outage_expired(&edge, t0 - HOUR) && sst_outage_expired(&edge, t0 - HOUR - 1));
+    assert(!sst_outage_expired(&edge, t0 + SST_OUTAGE_MAX_AGE_S) && sst_outage_expired(&edge, t0 + SST_OUTAGE_MAX_AGE_S + 1));
+    edge.since = 0; assert(sst_outage_expired(&edge, t0));
+    clear();
     fprintf(stderr, "  expiry: restored inside the window, dropped after it; solo rewrites keep the stamp\n");
 }
 

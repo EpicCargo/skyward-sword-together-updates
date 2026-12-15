@@ -293,6 +293,31 @@ static void resumed_carrier(uint16_t profile) {
         CHECK(own(&w, lifter, &lift, 1310) && w.forwarded == forwarded + 1 && !w.release[lifter]);
         CHECK(seen_holder(&w, thrower, &lift.key, 1310) == lifter);
     }
+    // A fresh lift of an object a teammate is carrying now: the lowest ID wins. With the lower ID
+    // the lift goes out and the host revokes the carrier. With the higher ID the lifter's own state
+    // refuses it, nothing reaches the host and no REVOKE comes: it yields at once (native put-down,
+    // as in 0132) instead of keeping a second copy in hand, and its put-down stays off the wire.
+    for (unsigned higher = 0; higher < 2; higher++) {
+        World w; world(&w); uint16_t lifter = higher ? 4 : 1, carrier = 2;
+        SstProp hold = ev(profile, 35, SST_PROP_CARRY, 1);
+        CHECK(own(&w, carrier, &hold, 1000)); hold.sequence = 2; CHECK(own(&w, carrier, &hold, 1033));
+        unsigned forwarded = w.forwarded;
+        SstProp lift = ev(profile, 35, SST_PROP_CARRY, 1);
+        if (!higher) {
+            CHECK(own(&w, lifter, &lift, 1040) && w.release[carrier] && !w.release[lifter]);
+            CHECK(seen_holder(&w, 3, &hold.key, 1040) == lifter);
+            continue;
+        }
+        CHECK(!own(&w, lifter, &lift, 1040) && w.release[lifter] && !w.release[carrier] && w.forwarded == forwarded);
+        lift.sequence = 2; CHECK(!own(&w, lifter, &lift, 1073) && w.forwarded == forwarded);
+        SstProp place = ev(profile, 35, SST_PROP_PLACE, 3);
+        CHECK(!own(&w, lifter, &place, 1100) && w.forwarded == forwarded);
+        CHECK(seen_holder(&w, 3, &hold.key, 1100) == carrier);
+        // The next lift is a new acquisition; the teammate has put the object down by then.
+        hold.sequence = 3; hold.phase = SST_PROP_PLACE; CHECK(own(&w, carrier, &hold, 1200));
+        w.release[lifter] = false; lift.sequence = 4;
+        CHECK(own(&w, lifter, &lift, 1300) && !w.release[lifter] && seen_holder(&w, 3, &hold.key, 1300) == lifter);
+    }
     // A paused carrier whose pot a teammate broke meanwhile: its resumed CARRY meets the tombstone.
     // It yields (native put-down; the BREAK then deletes the copy) and stays silent.
     for (unsigned higher = 0; higher < 2; higher++) {
@@ -312,7 +337,10 @@ static void resumed_carrier(uint16_t profile) {
     SstProp carry = ev(profile, 31, SST_PROP_CARRY, 1), other = ev(profile, 32, SST_PROP_CARRY, 2);
     SstProp taken = ev(profile, 31, SST_PROP_CARRY, 9); taken.from = 2;
     CHECK(!sst_prop_local_yield(&l, &carry, &taken, 3) && !sst_prop_local_yield(NULL, &carry, &taken, 3));
-    CHECK(sst_prop_local_outgoing(&l, &carry) && !sst_prop_local_yield(&l, &carry, &taken, 3)); // fresh lift
+    SstProp flying = taken; flying.phase = SST_PROP_THROW;
+    SstProp broken = taken; broken.phase = SST_PROP_BREAK;
+    CHECK(sst_prop_local_outgoing(&l, &carry) && !sst_prop_local_yield(&l, &carry, &flying, 3) &&
+          !sst_prop_local_yield(&l, &carry, &broken, 3)); // a fresh lift yields only to a live CARRY
     carry.sequence = 2; CHECK(sst_prop_local_outgoing(&l, &carry));
     CHECK(!sst_prop_local_yield(&l, &other, &taken, 3) && !sst_prop_local_yield(&l, &carry, NULL, 3));
     CHECK(!sst_prop_local_yield(&l, &carry, &taken, 2));                 // my own hold is no teammate's

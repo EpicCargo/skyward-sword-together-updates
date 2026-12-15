@@ -454,9 +454,11 @@ bool sst_prop_local_yield(SstPropLocal *l, const SstProp *refused, const SstProp
     if (!(active->phase == SST_PROP_BREAK || (active->from && held_phase(active->phase)))) return false;
     SstPropLocalTrack *t = local_track(l, &refused->key, NULL);
     if (!t || t->revoked || !held_phase(t->last.phase)) return false;
-    // Only a claim older than this sample (accepted here before the teammate's hold or the break):
-    // a fresh lift refused by a THROW in flight is just refused and starts after the flight.
-    if (!newer(refused->sequence, t->acquired)) return false;
+    // A claim older than this sample (accepted here before the teammate's hold or the break) yields.
+    // A fresh lift yields only to a teammate's live CARRY (taken out of their hands; with the lower
+    // ID the host would revoke it): refused by a THROW in flight or a BREAK it is just refused, and
+    // after a flight it starts once the flight has landed.
+    if (!newer(refused->sequence, t->acquired) && active->phase != SST_PROP_CARRY) return false;
     t->revoked = true;
     return true;
 }
