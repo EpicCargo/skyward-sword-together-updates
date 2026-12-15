@@ -43,6 +43,7 @@ static void local_putdown(void) {
 // object. Resuming with the higher ID, the carrier's own state refuses its CARRY, nothing reaches
 // the host and no REVOKE comes: it must put the object down natively itself, once, and stay
 // silent. With the lower ID its CARRY goes out as before and the host's REVOKE does the rest.
+#ifndef SST_PAUSE_BASELINE // modes 8-11 use fields the frozen patch-31 bridge does not have
 static void resumed_after_takeover(const SstPropNativeDescriptor *d) {
     g_sst.sync_props = true; unsetenv("SST_PROP_REVOKE_PUTDOWN"); putdown_requests = 0; putdown_player = 0;
     setup(d); execute(); now_ms = 1101; execute();
@@ -125,10 +126,13 @@ static void resumed_after_break(const SstPropNativeDescriptor *d, bool during_pa
     finish();
 }
 
+#endif
 static void check_mode(const SstPropNativeDescriptor *d, unsigned mode) {
+#ifndef SST_PAUSE_BASELINE
     if (mode == 8) { resumed_after_takeover(d); return; }
     if (mode == 9) { fresh_lift_during_throw(d); return; }
     if (mode == 10 || mode == 11) { resumed_after_break(d, mode == 11); return; }
+#endif
     begin_carry(d); unsigned before = original_calls;
     if (mode == 5) { send_remote(2, SST_PROP_PLACE); execute(); expect_position(500, 1.5f, 600); }
     SstProp prior;

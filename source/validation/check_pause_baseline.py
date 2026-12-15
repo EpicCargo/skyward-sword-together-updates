@@ -45,7 +45,7 @@ def main():
         if digest(header)!=BASELINE_HEADER:
             raise RuntimeError('Reversing the patch did not recover the exact patch31 bridge')
         executable=out/'prop-pause-baseline'
-        command=['clang','-O1','-g','-Wall','-Wextra','-std=c11','-D_GNU_SOURCE',
+        command=['clang','-O1','-g','-Wall','-Wextra','-std=c11','-D_GNU_SOURCE','-DSST_PAUSE_BASELINE',
             '-fsanitize=address,undefined','-fno-omit-frame-pointer','-Wno-unused-function',
             '-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-I',str(engine/'runtime'),
             str(ROOT/'tests/prop_bridge_pause_test.c'),str(ROOT/'client/src/sst_props.c'),
