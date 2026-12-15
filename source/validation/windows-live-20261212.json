@@ -151,5 +151,15 @@
       "enemy_defaults": "pass"
     },
     "pending": "items 18-24: run stopped before item 18 (Windows free 3755 MiB < 10872 MiB); resumes when memory allows"
+  },
+  "build_317605a": {
+    "build": "317605a (engine 0001-0137; CI source-tests, windows-runtime, linux-runtime green), ARTIFACT-SHA256 verified",
+    "date": "2026-12-15",
+    "results": {
+      "udp-blocked": "pass (rerun; the b7aa4e2 screenshot miss was a harness flake)",
+      "story_trial_348": "pass (research item: 348 alone recorded)",
+      "story_trial_layers": "stopped by the memory guard at layer 3 (Windows free 3068 MiB < 3072 MiB reserve); layers 0-2 recorded"
+    },
+    "pending": "items 19-25 (25 = Gate of Time 140+340 check) wait for Windows memory"
   }
 }
