@@ -62,7 +62,7 @@ is deleted when read. No menu, launcher or settings path reaches these.
 | `warp <index>` | Teleport anywhere to a catalogue arrival | out-of-order story triggers, shared as above |
 | `peer <id>` | Teleport to player | same as the menu button |
 | `moon <0\|1>`, `noclip <0\|1>`, `speed <n>` | movement tools | sequence breaks |
-| `place <x> <z> [yaw]` | writes Link's position | can place Link out of bounds |
+| `place <x> <z> [yaw]` | writes Link's x/z (height kept) into the position and the old position (engine 0143; a place across a wall was seen clamped short of it, consistent with the collision sweep from the old position), re-asserts for up to 10 updates while more than 50 units off and logs `[sst-dev] test place read back (x, z) after N ticks` (`(not held)` if it never held), or `... read back stopped ...` when a load, void-out or other player ends the follow-up | can place Link out of bounds |
 | `kill`, `hp <n>` | writes current health | kills or heals the local player |
 | `throwpoke <n>`, `watchp <off> <len>` | throw-gesture override, write watch on the player | test plumbing; `watchp` is slow |
 | `rejoin` | joiner drops and reconnects | brief resync |

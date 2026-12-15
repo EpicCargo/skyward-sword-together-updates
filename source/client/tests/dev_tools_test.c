@@ -90,8 +90,26 @@ static void sceneflag_command(void){
  assert(sst_dev_parse_sceneflag("sceneflag 21 1",&t,&b,&v)==SST_SCENEFLAG_OK);
  env("LARECOMP_DEBUG_DATA",NULL);
 }
+// Test-only 'place' follow-up: re-assert until the read-back holds, bounded, and never across a load.
+static void place_followup(void){
+ const float t[2]={2883,-1000},at[2]={2883.5f,-1000.5f},stepped[2]={2920,-1040},off[2]={2940,-1000},clamped[2]={3156.42f,-2215.4f},nan2[2]={NAN,-1000};
+ assert(sst_dev_test_place_step(1,true,t,at)==SST_TEST_PLACE_HELD);
+ assert(sst_dev_test_place_step(SST_TEST_PLACE_MAX_TICKS,true,t,at)==SST_TEST_PLACE_HELD);
+ assert(sst_dev_test_place_step(1,true,t,clamped)==SST_TEST_PLACE_REASSERT);
+ assert(sst_dev_test_place_step(SST_TEST_PLACE_MAX_TICKS-1,true,t,clamped)==SST_TEST_PLACE_REASSERT);
+ assert(sst_dev_test_place_step(SST_TEST_PLACE_MAX_TICKS,true,t,clamped)==SST_TEST_PLACE_MISSED);
+ assert(sst_dev_test_place_step(SST_TEST_PLACE_MAX_TICKS+5,true,t,clamped)==SST_TEST_PLACE_MISSED);
+ assert(sst_dev_test_place_step(1,true,t,stepped)==SST_TEST_PLACE_HELD);  // a step after the write is not a clamp
+ assert(sst_dev_test_place_step(1,true,t,off)==SST_TEST_PLACE_REASSERT);
+ assert(sst_dev_test_place_step(1,true,t,nan2)==SST_TEST_PLACE_REASSERT);
+ assert(sst_dev_test_place_step(1,false,t,at)==SST_TEST_PLACE_ABANDON);  // loaded, voided out or player changed
+ assert(sst_dev_test_place_step(1,false,t,clamped)==SST_TEST_PLACE_ABANDON);
+ assert(sst_dev_test_place_step(0,true,t,clamped)==SST_TEST_PLACE_REASSERT);
+ assert(sst_dev_test_place_step(1,true,NULL,at)==SST_TEST_PLACE_ABANDON);
+}
 int main(void){
  sceneflag_command();
+ place_followup();
  switch_report();travel_for_everyone();
  sst_dev_reset();SstDevControls c=sst_dev_controls();assert(!c.moon_jump&&!c.noclip);near(c.flight_speed,600);
  c.moon_jump=c.noclip=true;c.flight_speed=NAN;sst_dev_set_controls(c);near(sst_dev_controls().flight_speed,600);

@@ -140,6 +140,13 @@ static bool sceneflag_number(const char **p, unsigned max, unsigned *out) {
     for (; **p >= '0' && **p <= '9'; (*p)++) { v = v * 10 + (unsigned)(**p - '0'); if (v > max) return false; }
     *out = v; return true;
 }
+SstTestPlaceStep sst_dev_test_place_step(unsigned ticks, bool same_actor, const float target[2], const float read_back[2]) {
+    if (!same_actor || !target || !read_back) return SST_TEST_PLACE_ABANDON;
+    float dx = read_back[0] - target[0], dz = read_back[1] - target[1];
+    if (isfinite(dx) && isfinite(dz) && fabsf(dx) <= SST_TEST_PLACE_TOLERANCE && fabsf(dz) <= SST_TEST_PLACE_TOLERANCE)
+        return SST_TEST_PLACE_HELD;
+    return ticks >= SST_TEST_PLACE_MAX_TICKS ? SST_TEST_PLACE_MISSED : SST_TEST_PLACE_REASSERT;
+}
 SstSceneflagParse sst_dev_parse_sceneflag(const char *line, unsigned *table, unsigned *bit, unsigned *value) {
     if (!getenv("LARECOMP_DEBUG_DATA")) return SST_SCENEFLAG_LOCKED;
     static const char name[] = "sceneflag";

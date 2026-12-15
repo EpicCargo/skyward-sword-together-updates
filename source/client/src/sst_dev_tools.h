@@ -41,6 +41,17 @@ bool sst_dev_tools_unlocked(void);
 enum { SST_SCENEFLAG_LIVE_TABLE = 26 };
 typedef enum { SST_SCENEFLAG_OK, SST_SCENEFLAG_LOCKED, SST_SCENEFLAG_USAGE } SstSceneflagParse;
 SstSceneflagParse sst_dev_parse_sceneflag(const char *line, unsigned *table, unsigned *bit, unsigned *value);
+// Test-only dev command 'place <x> <z> [yaw]' follow-up (LARECOMP_DEBUG_DATA). The engine writes x/z into
+// both the position and the old position (a write across a wall was seen clamped short of the wall,
+// consistent with a collision sweep from old to new), then asks this after each later player update: ticks counts the
+// updates since the first write, same_actor is false once the game is not ready or the player, instance
+// or area changed (a fall, void-out or load the test is observing). HELD, MISSED and ABANDON each end with
+// one read-back log line ('stopped' for ABANDON); REASSERT writes x/z again. The tolerance tells a
+// clamp (hundreds of units short) from a step Link took after the write.
+enum { SST_TEST_PLACE_MAX_TICKS = 10 };
+#define SST_TEST_PLACE_TOLERANCE 50.0f
+typedef enum { SST_TEST_PLACE_REASSERT, SST_TEST_PLACE_HELD, SST_TEST_PLACE_MISSED, SST_TEST_PLACE_ABANDON } SstTestPlaceStep;
+SstTestPlaceStep sst_dev_test_place_step(unsigned ticks, bool same_actor, const float target[2], const float read_back[2]);
 // Debug, test and diagnostic environment switches a play session should not carry.
 enum { SST_SWITCH_LOG = 1,       // extra log lines only
        SST_SWITCH_HEAVY = 2,     // can lower the frame rate

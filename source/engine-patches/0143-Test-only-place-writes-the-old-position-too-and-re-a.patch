@@ -1,0 +1,66 @@
+From 18de28007c10935bd2a2f3268e34c70d0ae1ac0d Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Tue, 15 Dec 2026 18:09:32 -0500
+Subject: [PATCH] Test-only place writes the old position too and re-asserts
+ until the read-back holds
+
+A place across a wall was clamped by the collision sweep from the old
+position (+0x1b0) to the new one. Write x/z to both, re-assert for up to
+10 updates while the read-back misses, and log one read-back line.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/hle/sst_dev.c | 29 ++++++++++++++++++++++++-----
+ 1 file changed, 24 insertions(+), 5 deletions(-)
+
+diff --git a/runtime/hle/sst_dev.c b/runtime/hle/sst_dev.c
+index 9214011..b67deb2 100644
+--- a/runtime/hle/sst_dev.c
++++ b/runtime/hle/sst_dev.c
+@@ -152,6 +152,14 @@ static void finish(bool ok,const char *text) {
+     if(!ok)sst_dev_native_stats.rejections++;sst_dev_finish(ok,text);
+ }
+ static float test_place_x,test_place_z;static bool test_place_pending;static int test_place_yaw=-1;
++// test-only follow-up: re-assert x/z until the read-back holds (sst_dev_test_place_step), same actor/area only
++static bool test_place_followup;static unsigned test_place_ticks,test_place_instance;static uint64_t test_place_actor;static SstScene test_place_scene;
++// x/z into the position (+0x144) and the old position (+0x1b0, ACCH +0x70; sst_prop_native.h): the
++// collision sweep runs old -> new, so a write across a wall would be clamped at that wall otherwise.
++static void test_place_write(uint64_t player) {
++    float *p=(float *)(uintptr_t)(player+SST_LAYOUT_SSHD_100.off_pos),*old=(float *)(uintptr_t)(player+0x1b0);
++    p[0]=old[0]=test_place_x;p[2]=old[2]=test_place_z;
++}
+ static unsigned test_throw_ticks; // test-only: answer the carried-object swing check (tools/patches.py THROW_GESTURE_SITE)
+ static volatile bool test_throw_ready;
+ static unsigned test_watch_off,test_watch_len; // test-only: 'watchp <hex off> <hex len>' arms the write watch on the player
+@@ -244,12 +252,23 @@ static void dev_update(Cpu *c) {
+             LOG("[sst-dev] test health %u -> %u (read back %u)\n",before,target,read16(at));
+         } else LOG("[sst-dev] test health refused: current=%u target=%u capacity=%u\n",before,target,local.pose.max_health);
+     }
+-    if(ready && test_place_pending) {  // LARECOMP_DEBUG_DATA test placement (x/z only, height kept)
+-        test_place_pending=false;
+-        for(unsigned copy=0;copy<1;copy++){
+-            float *p=(float *)(uintptr_t)(local.player_address+SST_LAYOUT_SSHD_100.off_pos+0x30*copy);
+-            p[0]=test_place_x;p[2]=test_place_z;
++    if(test_place_followup && !test_place_pending) {  // test-only: one native update ran since the last write
++        bool same=ready && local.player_address==test_place_actor && local.player_instance==test_place_instance &&
++            same_scene(&local.scene,&test_place_scene);
++        const float target[2]={test_place_x,test_place_z},back[2]={local.pose.pos[0],local.pose.pos[2]};
++        SstTestPlaceStep step=sst_dev_test_place_step(++test_place_ticks,same,target,back);
++        if(step==SST_TEST_PLACE_REASSERT)test_place_write(local.player_address);
++        else {
++            test_place_followup=false;
++            if(step!=SST_TEST_PLACE_ABANDON)LOG("[sst-dev] test place read back (%.1f, %.1f) after %u ticks%s\n",
++                back[0],back[1],test_place_ticks,step==SST_TEST_PLACE_HELD?"":" (not held)");
++            else LOG("[sst-dev] test place read back stopped after %u ticks: not ready, or player or area changed\n",test_place_ticks);
+         }
++    }
++    if(ready && test_place_pending) {  // LARECOMP_DEBUG_DATA test placement (x/z only, height kept)
++        test_place_pending=false;test_place_write(local.player_address);
++        test_place_followup=true;test_place_ticks=0;test_place_actor=local.player_address;
++        test_place_instance=local.player_instance;test_place_scene=local.scene;
+         if(test_place_yaw>=0)((int16_t *)(uintptr_t)(local.player_address+SST_LAYOUT_SSHD_100.off_rot))[1]=(int16_t)(uint16_t)test_place_yaw;
+         LOG("[sst-dev] test place Link -> (%.1f, %.1f) yaw %d\n",test_place_x,test_place_z,test_place_yaw);
+     }
+-- 
+2.43.0
+
