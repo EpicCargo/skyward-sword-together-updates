@@ -1,0 +1,110 @@
+From 6fb911552785d076e0f667948d3d4e6772e83b9a Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Tue, 15 Dec 2026 00:04:03 -0500
+Subject: [PATCH] Keep an object carried into another area local to its carrier
+
+When the area changes under the same player instance while Link still
+holds an object (a seamless room boundary inside a stage, or scene
+globals that switch before the old room's actors are torn down), the
+old-area DROP is sent as before. If the actor's room byte then matches
+the new area (it follows Link or reads 0xff, or a new stage reuses the
+room number), the next discovery bound the same native actor again
+under the new area's key and streamed CARRY, PLACE or BREAK for it
+there. That key can name a different pot on peers. Not observed in
+SSHD; modelled on the CPU.
+
+The bridge now records the held actor (address, lifetime instance and
+the area it was lifted in) at that area change and skips it in
+discovery while the area differs, also after it is put down there.
+Back in hand in the lifting area it binds again as an ordinary carry;
+a newer lift replaces the record and a new player instance clears it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/hle/sst_prop_bridge.h | 28 +++++++++++++++++++++++++++-
+ 1 file changed, 27 insertions(+), 1 deletion(-)
+
+diff --git a/runtime/hle/sst_prop_bridge.h b/runtime/hle/sst_prop_bridge.h
+index 436c84c..421e8f9 100644
+--- a/runtime/hle/sst_prop_bridge.h
++++ b/runtime/hle/sst_prop_bridge.h
+@@ -52,6 +52,11 @@ static struct {
+     SstPropState state;
+     SstPropLocal local; // own outgoing streams (0x36 ledger), bound to one transport generation
+     SstPropDefeat defeat; // local health-0 latch: DROP once, then no CARRY/THROW until health returns
++    // An object still in Link's hands when the area changed under the same player instance (a
++    // seamless room boundary, or scene globals that switch before the old room's actors go): its
++    // old-area DROP is already sent, so it stays local and unbound in every other area. Back in
++    // the area it was lifted in, it binds again as an ordinary carry.
++    struct {uint64_t actor; uint32_t instance; SstScene scene;} carried_in;
+     PropBinding bindings[SST_PROPS];
+ } props_bridge = {.mu = PTHREAD_MUTEX_INITIALIZER};
+ struct {uint64_t received,carry_denied,carried_presented,placed_presented,last_sequence,last_owner,parked_presented;}
+@@ -165,6 +170,7 @@ static PropBinding *prop_binding(uint64_t actor) {
+ // Native validation and binding stay separate from the scalar bounded walker.
+ typedef struct {
+     const SstScene *scene;
++    uint64_t carried_in; uint32_t carried_in_instance; // never bound here (props_bridge.carried_in)
+     struct {uint64_t actor;uint32_t instance;SstPropKey key;} live[SST_PROPS];
+     unsigned count;
+ } PropWalkContext;
+@@ -173,7 +179,7 @@ static bool prop_walk_step(uint64_t node,SstPropWalkLinks *links,void *opaque) {
+     if(!ptr(node,0x28) || node<GUEST_LO+0x18)return false;
+     uint64_t actor=node-0x18;
+     if(!ptr(actor,0x180) || r64(node+0x20)!=actor)return false;
+-    if (sst_prop_native_vase(actor) &&
++    if (sst_prop_native_vase(actor) && !(actor == context->carried_in && r32(actor + 8) == context->carried_in_instance) &&
+         (r8(actor + 0x17c) == scene->room || r8(actor + 0x17c) == 0xff)) {
+         // Skipping an overflow actor could hide a duplicate key after the last
+         // available slot. Require the entire eligible set to fit before binding.
+@@ -232,6 +238,9 @@ static bool prop_discover(const SstLocal *l) {
+         uint64_t parent = r64(node); if (!parent) break; node = parent;
+     }
+     PropWalkContext context={.scene=scene};uint32_t nodes=0;
++    if (props_bridge.carried_in.actor && !sst_world_same_area(&props_bridge.carried_in.scene, scene)) {
++        context.carried_in = props_bridge.carried_in.actor; context.carried_in_instance = props_bridge.carried_in.instance;
++    }
+     bool walked=sst_prop_walk(node,prop_walk_step,&context,&nodes);
+     sst_prop_discovery_stats.last_nodes=nodes;
+     if(!walked)goto failed;
+@@ -430,6 +439,21 @@ static void prop_reload_release(void) {
+     size_t count = sst_prop_local_release(prop_ledger(), drops, SST_PROP_LOCAL);
+     if (count) prop_send_drops(drops, count);
+ }
++// Game thread, bridge mutex held, before props_bridge.scene/load adopt the new area.
++static void prop_note_carried_in(const SstLocal *l, uint32_t load) {
++    if (!load || props_bridge.load != load) { props_bridge.carried_in.actor = 0; return; } // new player: old actors are gone
++    uint64_t held = sst_prop_native_carried(l->player_address);
++    bool recorded = held && held == props_bridge.carried_in.actor && r32(held + 8) == props_bridge.carried_in.instance;
++    if (recorded && sst_world_same_area(&props_bridge.carried_in.scene, &l->scene)) {
++        props_bridge.carried_in.actor = 0; return; // home again in hand: an ordinary carry
++    }
++    // Otherwise the record stands (discovery checks its actor and instance), unless Link now
++    // holds a different object, which was lifted in the area being left.
++    if (!held || recorded || !props_bridge.scene.stage[0]) return;
++    props_bridge.carried_in.actor = held; props_bridge.carried_in.instance = r32(held + 8);
++    props_bridge.carried_in.scene = props_bridge.scene;
++    if (ENV("SST_TRACE")) LOG("[sst-prop] carried into another area: held object stays local\n");
++}
+ static void prop_tick(SstLocal l, uint32_t load, bool allowed, bool pause) {
+     pthread_mutex_lock(&props_bridge.mu);
+     uint32_t gen = sst_net_generation();
+@@ -448,6 +472,7 @@ static void prop_tick(SstLocal l, uint32_t load, bool allowed, bool pause) {
+         !sst_world_same_area(&props_bridge.scene, &l.scene)) {
+         if (props_bridge.load && props_bridge.load != load && sst_world_same_area(&props_bridge.scene, &l.scene))
+             prop_reload_release();
++        prop_note_carried_in(&l, load);
+         prop_clear(); props_bridge.scene = l.scene; props_bridge.load = load;
+         props_bridge.generation = gen;
+     } else if (props_bridge.generation != gen) {
+@@ -911,6 +936,7 @@ RT_ON_RESET(sst_prop_bridge_reset) {
+     props_bridge.player = 0; props_bridge.load = props_bridge.generation = 0;
+     sst_prop_local_reset(&props_bridge.local); props_bridge.local_generation = 0;
+     props_bridge.defeat = (SstPropDefeat){0};
++    memset(&props_bridge.carried_in, 0, sizeof props_bridge.carried_in);
+     memset(&sst_prop_lifecycle_stats,0,sizeof sst_prop_lifecycle_stats);
+     props_bridge.traced = false; props_bridge.trace_at = 0;
+ }
+-- 
+2.43.0
+
