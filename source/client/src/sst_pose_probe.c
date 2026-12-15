@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "sst_pose_probe.h"
 #include "sst_avatar.h"
+#include "sst_path.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,7 +57,7 @@ static void capture(uint64_t frame,uint16_t mesh,uint16_t context,const SstPose 
     if(active&&!equal_tracks(&c->tracks,&tracks))return;
     if(!probe.file){
         uint32_t endian=UINT32_C(0x01020304);if(*(const unsigned char*)&endian!=4){stop_failed();return;}
-        probe.file=fopen(probe.path,"wbx");if(!probe.file){stop_failed();return;}
+        probe.file=sst_path_fopen(probe.path,"wbx");if(!probe.file){stop_failed();return;}
         const unsigned char legacy[8]={'S','S','T','P','5','6',0,0},controls[8]={'S','S','T','C','5','8',0,0};const unsigned char *magic=probe.controls_mode?controls:legacy;uint32_t version=probe.controls_mode?2:1;
         if(fwrite(magic,1,8,probe.file)!=8||fwrite(&version,4,1,probe.file)!=1||fwrite(&endian,4,1,probe.file)!=1){stop_failed();return;}
         probe.bytes=16;
@@ -82,7 +83,7 @@ static void capture(uint64_t frame,uint16_t mesh,uint16_t context,const SstPose 
 bool sst_pose_probe_start(SstProbeTrackReader reader,void *user){
     if(probe.started)return false;
     if(!reader||!flag("LARECOMP_DEBUG_DATA")||!flag("SST_POSE_PROBE"))return false;
-    const char *dir=getenv("SST_POSE_PROBE_DIR");if(!dir||!dir[0])return false;
+    char dir[sizeof probe.path];if(!sst_path_getenv("SST_POSE_PROBE_DIR",dir,sizeof dir))return false; // UTF-8 on every platform
     bool absolute=dir[0]=='/';
 #ifdef _WIN32
     absolute=absolute||dir[0]=='\\'||(dir[0]&&dir[1]==':'&&(dir[2]=='/'||dir[2]=='\\'));

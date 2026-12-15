@@ -8,7 +8,7 @@ CFLAGS ?= -O2 -g -Wall -Wextra -std=c11 -D_GNU_SOURCE
 # Keep the builder's home folder out of binaries (debug info, __FILE__).
 override CFLAGS += $(if $(HOME),-ffile-prefix-map=$(HOME)=~)
 B := build
-LIB := src/sst_origin.c src/sst_net.c src/sst_host.c src/sst_pose_buffer.c src/sst_remote.c src/sst_avatar.c src/sst_hand.c src/sst_animation.c src/sst_pose_probe.c src/sst_resource_pose.c src/sst_resource_model.c src/sst_resource_world.c src/sst_skeleton.c src/sst_rig.c src/sst_flags.c src/sst_backup.c src/sst_world.c src/sst_enemy_motion.c src/sst_enemy_anim.c src/sst_chest.c src/sst_game.c src/sst_scene_history.c src/sst_props.c src/sst_pickup.c src/sst_census.c src/sst_debug.c src/sst_dev_tools.c src/sst_destinations.c src/sst_teleport.c src/sst_teammate.c src/sst_netdiag.c
+LIB := src/sst_origin.c src/sst_net.c src/sst_host.c src/sst_pose_buffer.c src/sst_remote.c src/sst_avatar.c src/sst_hand.c src/sst_animation.c src/sst_pose_probe.c src/sst_resource_pose.c src/sst_resource_model.c src/sst_resource_world.c src/sst_skeleton.c src/sst_rig.c src/sst_flags.c src/sst_backup.c src/sst_world.c src/sst_enemy_motion.c src/sst_enemy_anim.c src/sst_chest.c src/sst_game.c src/sst_scene_history.c src/sst_props.c src/sst_pickup.c src/sst_census.c src/sst_debug.c src/sst_dev_tools.c src/sst_destinations.c src/sst_teleport.c src/sst_teammate.c src/sst_netdiag.c src/sst_path.c
 HDR := $(wildcard src/*.h) $(wildcard src/*.inc)
 LDLIBS ?= -lpthread -lm
 # Test clients must not drop sst-netdiag.log into the working folder; netdiag_test sets its own path.
@@ -59,8 +59,8 @@ $(B)/animation_test: tests/animation_test.c $(LIB) $(HDR) | $(B)
 $(B)/probe_tracks_test: tests/probe_tracks_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/probe_tracks_test.c $(LIB) $(LDLIBS)
 
-$(B)/pose_probe_test: tests/pose_probe_test.c src/sst_pose_probe.c src/sst_animation.c src/sst_avatar.c src/sst_hand.c $(HDR) | $(B)
-	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/pose_probe_test.c src/sst_pose_probe.c src/sst_animation.c src/sst_avatar.c src/sst_hand.c -lm
+$(B)/pose_probe_test: tests/pose_probe_test.c src/sst_pose_probe.c src/sst_path.c src/sst_animation.c src/sst_avatar.c src/sst_hand.c $(HDR) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/pose_probe_test.c src/sst_pose_probe.c src/sst_path.c src/sst_animation.c src/sst_avatar.c src/sst_hand.c -lm
 
 test: $(B)/probe_tracks_test $(B)/pose_probe_test
 
@@ -233,10 +233,14 @@ $(B):
 $(B)/scene_history_test: tests/scene_history_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/scene_history_test.c $(LIB) $(LDLIBS)
 
-$(B)/backup_safety_test: tests/backup_safety_test.c src/sst_backup.c src/sst_backup.h | $(B)
-	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/backup_safety_test.c src/sst_backup.c
+$(B)/backup_safety_test: tests/backup_safety_test.c src/sst_backup.c src/sst_backup.h src/sst_path.c src/sst_path.h | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/backup_safety_test.c src/sst_backup.c src/sst_path.c
 
 test: $(B)/backup_safety_test
+
+# Unicode-safe file access (Windows wide calls behind UTF-8 paths) and SST's files in non-ASCII folders.
+$(B)/path_test: tests/path_test.c $(LIB) $(HDR) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/path_test.c $(LIB) $(LDLIBS)
 
 # ---- Tests ---------------------------------------------------------------
 # `make test` runs every check below; without -j they run one by one in this
@@ -267,6 +271,10 @@ test: run/$(1)
 run/$(1): $(3) FORCE
 	$(2)
 endef
+
+test: run/path_test
+run/path_test: $(B)/path_test FORCE
+	python3 -c 'import subprocess,tempfile; d=tempfile.TemporaryDirectory(prefix="sst-path-"); subprocess.run(["./$(B)/path_test",d.name],check=True); d.cleanup()'
 
 run/pose_probe_test: $(B)/pose_probe_test FORCE
 	python3 -c 'import subprocess,tempfile; d=tempfile.TemporaryDirectory(prefix="sst-probe-"); subprocess.run(["./$(B)/pose_probe_test",d.name],check=True); d.cleanup()'

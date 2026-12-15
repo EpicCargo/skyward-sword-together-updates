@@ -1,5 +1,6 @@
 // See sst_netdiag.h. Fixed-size storage; file output only from sst_netdiag_flush, never under lk.
 #include "sst_netdiag.h"
+#include "sst_path.h"
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -140,23 +141,24 @@ void sst_netdiag_set_path(const char *path) {
 // Caller holds lk. Empty out = disabled.
 static void resolve_path(char *out, size_t cap) {
     if (path_set) { snprintf(out, cap, "%s", path_override); return; }
-    const char *env = getenv("SST_NETDIAG_LOG");
-    if (env && (!strcmp(env, "off") || !strcmp(env, "0"))) { out[0] = 0; return; }
-    snprintf(out, cap, "%s", env && *env ? env : SST_NETDIAG_FILE);
+    char env[1024]; // read as UTF-8: a Windows log folder may be outside the system code page
+    if (!sst_path_getenv("SST_NETDIAG_LOG", env, sizeof env)) env[0] = 0;
+    if (!strcmp(env, "off") || !strcmp(env, "0")) { out[0] = 0; return; }
+    snprintf(out, cap, "%s", *env ? env : SST_NETDIAG_FILE);
 }
 
 // Appends bytes, rotating to <path>.1 first when the file would pass SST_NETDIAG_ROTATE_BYTES.
 // Open, append, close per batch: Windows cannot rename an open file.
 static bool append_file(const char *path, const char *bytes, size_t n, bool *rotated) {
-    FILE *f = fopen(path, "ab");
+    FILE *f = sst_path_fopen(path, "ab");
     if (!f) return false;
     long size = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
     if (size > 0 && (unsigned long)size + n > SST_NETDIAG_ROTATE_BYTES) {
         fclose(f);
         char old[1100];
         snprintf(old, sizeof old, "%s.1", path);
-        remove(old); // Windows rename never replaces
-        f = fopen(path, rename(path, old) == 0 ? "ab" : "wb"); // a stuck rename still bounds the size
+        sst_path_remove(old); // Windows rename never replaces
+        f = sst_path_fopen(path, sst_path_rename(path, old) == 0 ? "ab" : "wb"); // a stuck rename still bounds the size
         if (!f) return false;
         *rotated = true;
     }

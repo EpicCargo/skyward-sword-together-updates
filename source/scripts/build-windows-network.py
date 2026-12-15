@@ -23,7 +23,7 @@ def main():
     libraries = next(line for line in (ROOT / "client/Makefile").read_text().splitlines()
                      if line.startswith("LIB :=")).split(":=", 1)[1].split()
     tests = {name: ROOT / f"client/tests/{name}.c" for name in [
-        "defeat_test", "stream_test", "spawn_test", "host_fixture", "net_e2e", "four_player", "animation_test", "world_test", "motion_test", "chest_test", "backup_portable_test", "queue_fixture", "udp_fixture", "udp_queue_test", "scene_history_test"]}
+        "defeat_test", "stream_test", "spawn_test", "host_fixture", "net_e2e", "four_player", "animation_test", "world_test", "motion_test", "chest_test", "backup_portable_test", "path_test", "queue_fixture", "udp_fixture", "udp_queue_test", "scene_history_test"]}
     tests["sst-network-check"] = ROOT / "client/tools/network_check.c"
     with (out / "compile.log").open("w") as log:
         for name, source in tests.items():

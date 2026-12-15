@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "build/windows-network"
 WINDOWS_UNIT_TESTS = ["defeat_test", "stream_test", "spawn_test", "animation_test", "world_test", "motion_test",
                       "chest_test", "udp_queue_test", "scene_history_test"]
-WINDOWS_EXES = WINDOWS_UNIT_TESTS + ["queue_fixture", "host_fixture", "backup_portable_test", "four_player",
+WINDOWS_EXES = WINDOWS_UNIT_TESTS + ["queue_fixture", "host_fixture", "backup_portable_test", "path_test", "four_player",
                                      "udp_fixture", "net_e2e", "sst-network-check"]
 LINUX_BINARIES = ["four_player", "host_fixture", "udp_fixture", "net_e2e", "network_check"]
 
@@ -47,7 +47,7 @@ def parse_args(argv=None):
 def labels():
     result = ["wine-init"] + ["windows-" + name for name in WINDOWS_UNIT_TESTS]
     result += ["windows-queue-recovery", "windows-snapshot-recovery", "windows-snapshot-host",
-               "windows-default-room-aliases", "windows-backup", "windows-host-mixed", "linux-host-mixed",
+               "windows-default-room-aliases", "windows-backup", "windows-path", "windows-host-mixed", "linux-host-mixed",
                "windows-udp-mixed", "linux-udp-mixed", "windows-udp-wire", "windows-udp-client",
                "windows-udp-fallback", "windows-udp-checker", "relay-mixed-clients", "windows-checker-success",
                "linux-checker-success", "windows-checker-refused"]
@@ -136,6 +136,9 @@ def main(argv=None):
             "SST_ROOM_HOST_COMMAND": json.dumps(win("host_fixture"))})
         with tempfile.TemporaryDirectory(prefix="backup-", dir=out) as work:
             run("windows-backup", win("backup_portable_test"), cwd=work)
+        # SST's files through the wide Windows calls, in Cyrillic, Japanese and emoji folders.
+        with tempfile.TemporaryDirectory(prefix="path-", dir=out) as work:
+            run("windows-path", win("path_test") + ["."], cwd=work)
         clients = [[str(native / "four_player")], win("four_player")] * 2
         for name, host in [("windows", win("host_fixture")), ("linux", [str(native / "host_fixture")])]:
             run(name + "-host-mixed", [sys.executable, str(ROOT / "client/tests/host_e2e.py")], {

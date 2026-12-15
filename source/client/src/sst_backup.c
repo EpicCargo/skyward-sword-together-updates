@@ -1,25 +1,20 @@
 // See sst_backup.h.
 #include "sst_backup.h"
+#include "sst_path.h"
 
-#include <dirent.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <time.h>
-#include <unistd.h>
 #ifdef _WIN32
-#include <direct.h>
 #include <io.h>
 #include <process.h>
-#define sst_mkdir(path, mode) _mkdir(path)
 #define sst_sync(fd) _commit(fd)
 #define sst_pid() ((unsigned long)_getpid())
 #else
-#define sst_mkdir(path, mode) mkdir(path, mode)
+#include <unistd.h>
 #define sst_sync(fd) fsync(fd)
 #define sst_pid() ((unsigned long)getpid())
 #endif
@@ -41,21 +36,17 @@ static bool join(char *out, size_t cap, const char *dir, const char *name) {
     return true;
 }
 
+// Every path goes through sst_path.h: on Windows the narrow calls cannot reach a folder whose name
+// is outside the system code page, and the backup would fail for that player on every attempt.
+
 // Flushes a finished folder entry to disk. Windows has no directory handle sync through the CRT;
 // its rename is metadata-journaled by NTFS, and the copied file data is already committed.
-static void sync_dir(const char *dir) {
-#ifndef _WIN32
-    int fd = open(dir, O_RDONLY);
-    if (fd >= 0) { fsync(fd); close(fd); }
-#else
-    (void)dir;
-#endif
-}
+static void sync_dir(const char *dir) { sst_path_sync_dir(dir); }
 
 // Writes data to a new file and commits it to disk. Fails on short writes (disk full) and on a
 // failed flush/close, which is where buffered ENOSPC errors surface.
 static bool write_file(const char *dst, const void *data, size_t size) {
-    FILE *out = fopen(dst, "wb");
+    FILE *out = sst_path_fopen(dst, "wb");
     if (!out) return false;
     bool ok = !size || fwrite(data, 1, size, out) == size;
     ok = ok && !fflush(out) && !sst_sync(fileno(out));
@@ -65,10 +56,10 @@ static bool write_file(const char *dst, const void *data, size_t size) {
 
 typedef enum { COPY_OK, COPY_FAILED, COPY_CHANGED } CopyResult;
 
-static CopyResult copy_file(const char *src, const char *dst, const struct stat *before) {
-    FILE *in = fopen(src, "rb");
+static CopyResult copy_file(const char *src, const char *dst, const SstPathStat *before) {
+    FILE *in = sst_path_fopen(src, "rb");
     if (!in) return COPY_FAILED;
-    FILE *out = fopen(dst, "wb");
+    FILE *out = sst_path_fopen(dst, "wb");
     if (!out) { fclose(in); return COPY_FAILED; }
     static char buf[1 << 16]; // guest-thread only; keeps 64 KiB off the game's stack
     size_t n;
@@ -84,9 +75,9 @@ static CopyResult copy_file(const char *src, const char *dst, const struct stat 
     if (fclose(out) != 0) ok = false;
     if (!ok) return COPY_FAILED;
     // A save written by the game during the copy would give a torn backup.
-    struct stat after;
-    if (stat(src, &after) || after.st_size != before->st_size || after.st_mtime != before->st_mtime ||
-        copied != (unsigned long long)before->st_size) return COPY_CHANGED;
+    SstPathStat after;
+    if (sst_path_stat(src, &after) || after.size != before->size || after.mtime != before->mtime ||
+        copied != (unsigned long long)before->size) return COPY_CHANGED;
     return COPY_OK;
 }
 
@@ -102,22 +93,22 @@ static int mkdirs(const char *path) {
 #endif
         if (separator) {
             char saved = *p; *p = 0;
-            if (sst_mkdir(tmp, 0755) && errno != EEXIST) return -1;
+            if (sst_path_mkdir(tmp) && errno != EEXIST) return -1;
             *p = saved;
         }
     }
-    return sst_mkdir(tmp, 0755) && errno != EEXIST ? -1 : 0;
+    return sst_path_mkdir(tmp) && errno != EEXIST ? -1 : 0;
 }
 
 static void remove_tree(const char *dir) {  // backups are flat: files only
-    DIR *d = opendir(dir);
+    SstDir *d = sst_dir_open(dir);
     if (!d) return;
-    struct dirent *e;
+    const char *e;
     char p[PATH_CAP];
-    while ((e = readdir(d)))
-        if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..") && join(p, sizeof p, dir, e->d_name)) unlink(p);
-    closedir(d);
-    rmdir(dir);
+    while ((e = sst_dir_read(d)))
+        if (strcmp(e, ".") && strcmp(e, "..") && join(p, sizeof p, dir, e)) sst_path_unlink(p);
+    sst_dir_close(d);
+    sst_path_rmdir(dir);
 }
 
 static bool digits(const char *s, size_t n) {
@@ -142,20 +133,20 @@ static bool stale_staging(const char *root, const char *name) {
     snprintf(own, sizeof own, "-%lu", sst_pid());
     size_t n = strlen(name), o = strlen(own);
     if (n > o && !strcmp(name + n - o, own)) return true;
-    struct stat st;
-    if (!join(p, sizeof p, root, name) || stat(p, &st)) return false;
-    return time(NULL) - st.st_mtime > 600;
+    SstPathStat st;
+    if (!join(p, sizeof p, root, name) || sst_path_stat(p, &st)) return false;
+    return (int64_t)time(NULL) - st.mtime > 600;
 }
 
 static void remove_staging(const char *root) {
-    DIR *d = opendir(root);
+    SstDir *d = sst_dir_open(root);
     if (!d) return;
-    struct dirent *e;
+    const char *e;
     char p[PATH_CAP];
     char *names[64]; int n = 0;
-    while ((e = readdir(d)) && n < 64)
-        if (!strncmp(e->d_name, STAGING_PREFIX, strlen(STAGING_PREFIX)) && stale_staging(root, e->d_name)) names[n++] = strdup(e->d_name);
-    closedir(d);
+    while (n < 64 && (e = sst_dir_read(d)))
+        if (!strncmp(e, STAGING_PREFIX, strlen(STAGING_PREFIX)) && stale_staging(root, e)) names[n++] = strdup(e);
+    sst_dir_close(d);
     for (int i = 0; i < n; i++) {
         if (names[i] && join(p, sizeof p, root, names[i])) remove_tree(p);
         free(names[i]);
@@ -163,23 +154,23 @@ static void remove_staging(const char *root) {
 }
 
 static void prune(const char *root, int keep, const char *created) {
-    DIR *d = opendir(root);
+    SstDir *d = sst_dir_open(root);
     if (!d) return;
     char **names = NULL;
     size_t n = 0, cap = 0;
-    struct dirent *e;
-    while ((e = readdir(d))) {
-        if (!backup_name(e->d_name)) continue;
+    const char *e;
+    while ((e = sst_dir_read(d))) {
+        if (!backup_name(e)) continue;
         if (n == cap) {
             size_t grown = cap ? cap * 2 : 64;
             char **more = realloc(names, grown * sizeof *names);
             if (!more) break;
             names = more; cap = grown;
         }
-        if (!(names[n] = strdup(e->d_name))) break;
+        if (!(names[n] = strdup(e))) break;
         n++;
     }
-    closedir(d);
+    sst_dir_close(d);
     if (n) qsort(names, n, sizeof *names, cmp_str);
     // The baseline is recorded by name in <root>/.baseline the first time it is chosen: the oldest
     // backup other than the one just made (a clock moved backwards can make the new backup sort
@@ -193,7 +184,7 @@ static void prune(const char *root, int keep, const char *created) {
     if (n && join(p, sizeof p, root, ".baseline")) {
         char mark[24] = "";
         bool found = false;
-        FILE *f = fopen(p, "rb");
+        FILE *f = sst_path_fopen(p, "rb");
         if (f) {
             size_t got = fread(mark, 1, sizeof mark - 1, f);
             fclose(f);
@@ -201,7 +192,7 @@ static void prune(const char *root, int keep, const char *created) {
             for (size_t i = 0; backup_name(mark) && i < n && !found; i++)
                 if (!strcmp(names[i], mark)) { baseline = i; found = true; }
         }
-        if (!found && (f = fopen(p, "wb"))) {
+        if (!found && (f = sst_path_fopen(p, "wb"))) {
             fprintf(f, "%s\n", names[baseline]);
             fclose(f);
         }
@@ -222,10 +213,10 @@ bool sst_backup_saves_extra(const char *save_dir, const char *backup_root, int k
     if (extra_name && (!*extra_name || strpbrk(extra_name, "/\\:") || !strcmp(extra_name, ".") ||
                        !strcmp(extra_name, "..") || (extra_size && !extra)))
         return fail(why, why_size, "invalid extra backup file");
-    DIR *d = opendir(save_dir);
+    SstDir *d = sst_dir_open(save_dir);
     if (!d) return fail(why, why_size, "open %s: %s", save_dir, strerror(errno));
     if (mkdirs(backup_root)) {
-        int err = errno; closedir(d);
+        int err = errno; sst_dir_close(d);
         return fail(why, why_size, "create %s: %s", backup_root, strerror(err));
     }
     remove_staging(backup_root);
@@ -236,17 +227,17 @@ bool sst_backup_saves_extra(const char *save_dir, const char *backup_root, int k
     struct tm *tm = localtime(&t);
     int now_dst = tm ? tm->tm_isdst : -1; // copy: later localtime/mktime calls may reuse the static buffer
     if (!tm || !strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", tm)) {
-        closedir(d); return fail(why, why_size, "no local time for the backup name");
+        sst_dir_close(d); return fail(why, why_size, "no local time for the backup name");
     }
     // A clock stepped back a little (time sync, WSL/VM drift) must not name the new backup older than
     // ones already made, or retention would prune the real baseline: reuse the newest stamp instead.
     {
         char newest[24] = "";
-        DIR *r = opendir(backup_root);
-        struct dirent *re;
-        while (r && (re = readdir(r)))
-            if (backup_name(re->d_name) && strncmp(re->d_name, newest, 15) > 0) snprintf(newest, sizeof newest, "%.15s", re->d_name);
-        if (r) closedir(r);
+        SstDir *r = sst_dir_open(backup_root);
+        const char *re;
+        while (r && (re = sst_dir_read(r)))
+            if (backup_name(re) && strncmp(re, newest, 15) > 0) snprintf(newest, sizeof newest, "%.15s", re);
+        sst_dir_close(r);
         struct tm nt = {0};
         if (*newest && strcmp(newest, stamp) > 0 &&
             sscanf(newest, "%4d%2d%2d-%2d%2d%2d", &nt.tm_year, &nt.tm_mon, &nt.tm_mday, &nt.tm_hour, &nt.tm_min, &nt.tm_sec) == 6) {
@@ -265,44 +256,44 @@ bool sst_backup_saves_extra(const char *save_dir, const char *backup_root, int k
         if (i) snprintf(name, sizeof name, "%.15s-%02d", stamp, i % 100);
         else snprintf(name, sizeof name, "%.15s", stamp);
         if (!join(dest, sizeof dest, backup_root, name)) {
-            closedir(d); return fail(why, why_size, "backup path too long: %s", backup_root);
+            sst_dir_close(d); return fail(why, why_size, "backup path too long: %s", backup_root);
         }
-        if (!access(dest, F_OK)) next = i + 1;
+        if (sst_path_exists(dest)) next = i + 1;
     }
-    if (next >= 100) { closedir(d); return fail(why, why_size, "too many backups this second in %s", backup_root); }
+    if (next >= 100) { sst_dir_close(d); return fail(why, why_size, "too many backups this second in %s", backup_root); }
     if (next) snprintf(name, sizeof name, "%.15s-%02d", stamp, next % 100);
     else snprintf(name, sizeof name, "%.15s", stamp);
     join(dest, sizeof dest, backup_root, name);
 
     char staging_name[96], staging[PATH_CAP];
     snprintf(staging_name, sizeof staging_name, STAGING_PREFIX "%s-%lu", name, sst_pid());
-    if (!join(staging, sizeof staging, backup_root, staging_name) || sst_mkdir(staging, 0755)) {
-        int err = errno; closedir(d);
+    if (!join(staging, sizeof staging, backup_root, staging_name) || sst_path_mkdir(staging)) {
+        int err = errno; sst_dir_close(d);
         return fail(why, why_size, "create %s: %s", staging, strerror(err));
     }
 
-    struct dirent *e;
+    const char *e;
     bool ok = true;
     size_t copied = 0;
-    while (ok && (e = readdir(d))) {
+    while (ok && (e = sst_dir_read(d))) {
         char src[PATH_CAP], dst[PATH_CAP];
-        if (!join(src, sizeof src, save_dir, e->d_name)) {
-            ok = fail(why, why_size, "save path too long: %s/%s", save_dir, e->d_name); break;
+        if (!join(src, sizeof src, save_dir, e)) {
+            ok = fail(why, why_size, "save path too long: %s/%s", save_dir, e); break;
         }
-        struct stat st;
-        if (stat(src, &st) || !S_ISREG(st.st_mode)) continue;
-        if (extra_name && !strcmp(e->d_name, extra_name)) {
+        SstPathStat st;
+        if (sst_path_stat(src, &st) || !st.regular) continue;
+        if (extra_name && !strcmp(e, extra_name)) {
             ok = fail(why, why_size, "save folder already holds %s", extra_name); break;
         }
-        if (!join(dst, sizeof dst, staging, e->d_name)) {
-            ok = fail(why, why_size, "backup path too long for %s", e->d_name); break;
+        if (!join(dst, sizeof dst, staging, e)) {
+            ok = fail(why, why_size, "backup path too long for %s", e); break;
         }
         CopyResult r = copy_file(src, dst, &st);
         if (r == COPY_CHANGED) ok = fail(why, why_size, "%s changed during backup; retrying", src);
         else if (r != COPY_OK) ok = fail(why, why_size, "copy %s failed: %s", src, strerror(errno));
-        else if (strncmp(e->d_name, "sst-", 4)) copied++; // SST's own sidecars (scene journal) are not saves
+        else if (strncmp(e, "sst-", 4)) copied++; // SST's own sidecars (scene journal) are not saves
     }
-    closedir(d);
+    sst_dir_close(d);
     // No game save yet (a new player before the first save): there is nothing to protect, so succeed
     // without making a backup. An empty one would count toward retention and prune real ones, so no
     // folder is created and nothing is pruned; out is "" and why says so. SST's own sst-* sidecars do
@@ -320,7 +311,7 @@ bool sst_backup_saves_extra(const char *save_dir, const char *backup_root, int k
     }
     if (ok) {
         sync_dir(staging);
-        if (rename(staging, dest)) ok = fail(why, why_size, "finish %s: %s", dest, strerror(errno));
+        if (sst_path_rename(staging, dest)) ok = fail(why, why_size, "finish %s: %s", dest, strerror(errno));
     }
     if (!ok) { remove_tree(staging); return false; }
     sync_dir(backup_root);

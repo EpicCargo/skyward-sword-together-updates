@@ -1,20 +1,18 @@
 #include "sst_scene_history.h"
+#include "sst_path.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
-#include <unistd.h>
 #ifdef _WIN32
 #include <io.h>
 #include <process.h>
-#include <windows.h>
-#define history_open _open
 #define history_fdopen _fdopen
 #define history_close _close
 #define history_sync _commit
 #define history_pid _getpid
 #else
-#define history_open open
+#include <unistd.h>
 #define history_fdopen fdopen
 #define history_close close
 #define history_sync fsync
@@ -62,7 +60,7 @@ unsigned sst_scene_history_prune(SstSceneHistory *h,const SstWorld *w) {
     return count;
 }
 SstHistoryResult sst_scene_history_load(SstSceneHistory *h,const char *path) {
-    FILE *f=fopen(path,"rb");
+    FILE *f=sst_path_fopen(path,"rb");
     if (!f) return errno==ENOENT?SST_HISTORY_MISSING:SST_HISTORY_IO;
     uint8_t data[FILE_BYTES+1];size_t n=fread(data,1,sizeof data,f);
     bool error=ferror(f);if (fclose(f)) error=true;
@@ -84,27 +82,25 @@ static bool write_atomic(const char *path,const uint8_t *data,size_t size) {
         int n=attempt?snprintf(temporary,sizeof temporary,"%s.tmp.%lu.%u",path,(unsigned long)history_pid(),attempt):
             snprintf(temporary,sizeof temporary,"%s.tmp.%lu",path,(unsigned long)history_pid());
         if (n<0 || (size_t)n>=sizeof temporary) return false;
-        fd=history_open(temporary,flags,0600);
+        fd=sst_path_open(temporary,flags,0600); // sst_path.h: Unicode folder names on Windows
         if (fd<0 && errno!=EEXIST) return false;
     }
     if (fd<0) return false;
     FILE *f=history_fdopen(fd,"wb");
-    if (!f) {history_close(fd);remove(temporary);return false;}
+    if (!f) {history_close(fd);sst_path_remove(temporary);return false;}
     bool ok=fwrite(data,1,size,f)==size && !fflush(f) && !history_sync(fileno(f));
     if (fclose(f)) ok=false;
     if (ok) {
-#ifdef _WIN32
-        ok=MoveFileExA(temporary,path,MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
-#else
-        ok=rename(temporary,path)==0;
+        ok=sst_path_replace(temporary,path);
+#ifndef _WIN32
         if (ok) { // make the rename itself durable
             char dir[1200];snprintf(dir,sizeof dir,"%s",path);
             char *slash=strrchr(dir,'/');
-            if (slash) { *slash=0; int dfd=open(*dir?dir:"/",O_RDONLY); if (dfd>=0) { fsync(dfd); close(dfd); } }
+            if (slash) { *slash=0; sst_path_sync_dir(*dir?dir:"/"); }
         }
 #endif
     }
-    if (!ok) remove(temporary);
+    if (!ok) sst_path_remove(temporary);
     return ok;
 }
 bool sst_scene_history_save(SstSceneHistory *h,const char *path) {
@@ -165,7 +161,7 @@ unsigned sst_outage_restore_pending(const SstOutageCarry *o,const char *session,
     return n;
 }
 SstHistoryResult sst_outage_load(SstOutageCarry *o,const char *path) {
-    FILE *f=fopen(path,"rb");
+    FILE *f=sst_path_fopen(path,"rb");
     if (!f) return errno==ENOENT?SST_HISTORY_MISSING:SST_HISTORY_IO;
     uint8_t data[OUTAGE_BYTES+1];size_t n=fread(data,1,sizeof data,f);
     bool error=ferror(f);if (fclose(f)) error=true;
@@ -191,4 +187,4 @@ bool sst_outage_save(const SstOutageCarry *o,const char *path) {
     put32(data+16,outage_checksum(data));
     return write_atomic(path,data,sizeof data);
 }
-bool sst_outage_remove(const char *path) { return remove(path)==0 || errno==ENOENT; }
+bool sst_outage_remove(const char *path) { return sst_path_remove(path)==0 || errno==ENOENT; }

@@ -9,6 +9,7 @@
 #include "sst_pose_probe.h"
 #include "sst_dev_tools.h"
 #include "sst_netdiag.h"
+#include "sst_path.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -513,12 +514,15 @@ void sst_frame(uint64_t frame) {
     debug_switch_warning(false);
     if (atomic_load(&g_session_active) && now - g_session_lease_check >= 250) {
         g_session_lease_check = now;
-        const char *lease = getenv("SST_SESSION_LEASE_FILE");
-        if (lease && lease[0]) {
-            struct stat info;
-            time_t wall = time(NULL);
-            if (stat(lease, &info) || !S_ISREG(info.st_mode) ||
-                (wall >= info.st_mtime && wall - info.st_mtime > 10)) {
+        // The launcher keeps the lease in its own folder, often under the user profile: read the
+        // path as UTF-8 and stat it through sst_path.h, or a Windows user name outside the system
+        // code page would end every online room as soon as it starts.
+        char lease[1024];
+        if (sst_path_getenv("SST_SESSION_LEASE_FILE", lease, sizeof lease)) {
+            SstPathStat info;
+            int64_t wall = (int64_t)time(NULL);
+            if (sst_path_stat(lease, &info) || !info.regular ||
+                (wall >= info.mtime && wall - info.mtime > 10)) {
                 sst_disconnect();
                 sst_net_set_offline_error(SST_FAIL_CLOSED, "The online room ended. Rejoin from the SST launcher.");
             }
