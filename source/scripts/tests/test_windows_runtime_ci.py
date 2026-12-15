@@ -128,5 +128,34 @@ class CloudRuntimeInputTests(unittest.TestCase):
             path.write_bytes(b'MZ')
             with self.assertRaises(ValueError):builder.inspect_pe(path)
 
+    def test_runtime_must_embed_only_the_utf8_code_page_manifest(self):
+        good=(b'<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0"><!-- no dpiAware -->'
+              b'<application xmlns="urn:schemas-microsoft-com:asm.v3"><windowsSettings>'
+              b'<activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>'
+              b'</windowsSettings></application></assembly>')
+        def pe(manifest,kind=24):
+            # one .rsrc section at RVA 0x1000, file offset 0x200: type -> name 1 -> language -> data entry
+            data=bytearray(0x200);data[:2]=b'MZ';struct.pack_into('<I',data,60,64);data[64:68]=b'PE\0\0'
+            struct.pack_into('<HH',data,68,0x8664,1);struct.pack_into('<H',data,84,240);struct.pack_into('<H',data,88,0x20b)
+            if manifest is None:return bytes(data)
+            rsrc=bytearray(88)
+            for level,(name,target) in enumerate(((kind,0x80000018),(1,0x80000030),(1033,0x48))):
+                struct.pack_into('<HH',rsrc,24*level+12,0,1);struct.pack_into('<II',rsrc,24*level+16,name,target)
+            struct.pack_into('<II',rsrc,0x48,0x1000+88,len(manifest));rsrc+=manifest
+            struct.pack_into('<II',data,88+112+16,0x1000,len(rsrc))
+            struct.pack_into('<8sIIII',data,88+240,b'.rsrc',len(rsrc),0x1000,len(rsrc),0x200)
+            return bytes(data+rsrc)
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'skyrecomp.exe'
+            path.write_bytes(pe(good));self.assertEqual(builder.pe_manifest(path),good);builder.require_utf8_code_page(path)
+            for bad,message in ((pe(None),'no application manifest'),(pe(good,kind=3),'no application manifest'),
+                    (pe(good.replace(b'UTF-8',b'Legacy')),'UTF-8 code page'),(pe(good.replace(b'SMI/2019',b'SMI/2016')),'UTF-8 code page'),
+                    (pe(good.replace(b'<activeCodePage',b'<!--<activeCodePage').replace(b'</activeCodePage>',b'</activeCodePage>-->')),'UTF-8 code page'),
+                    (pe(good.replace(b'<!-- no dpiAware -->',b'<dpiAware>true</dpiAware>')),'more than the code page')):
+                path.write_bytes(bad)
+                with self.assertRaisesRegex(RuntimeError,message):builder.require_utf8_code_page(path)
+            path.write_bytes(pe(good)[:0x230])
+            with self.assertRaises(ValueError):builder.pe_manifest(path)
+
 
 if __name__=='__main__':unittest.main()

@@ -127,6 +127,50 @@ def inspect_pe(path):
     return dict(machine='AMD64',image_base=struct.unpack_from('<Q',header,48)[0],image_size=struct.unpack_from('<I',header,80)[0])
 
 
+def pe_manifest(path):
+    """The application manifest (RT_MANIFEST 24, ID 1) embedded in a PE32+ file, or None."""
+    data=Path(path).read_bytes()
+    try:
+        pe=struct.unpack_from('<I',data,60)[0]
+        if data[:2]!=b'MZ' or data[pe:pe+4]!=b'PE\0\0' or struct.unpack_from('<H',data,pe+24)[0]!=0x20b:raise ValueError('Not a PE32+ executable')
+        count=struct.unpack_from('<H',data,pe+6)[0];table=pe+24+struct.unpack_from('<H',data,pe+20)[0]
+        rva,size=struct.unpack_from('<II',data,pe+24+112+2*8)
+        if not rva or not size:return None
+        sections=[struct.unpack_from('<IIII',data,table+40*i+8) for i in range(count)]
+        def offset(address):
+            for virtual_size,virtual,raw_size,raw in sections:
+                if virtual<=address<virtual+max(virtual_size,raw_size):return raw+address-virtual
+            raise ValueError('Resource data outside the PE sections')
+        root=offset(rva)
+        def child(directory,wanted):
+            named,ids=struct.unpack_from('<HH',data,directory+12)
+            for i in range(named+ids):
+                name,target=struct.unpack_from('<II',data,directory+16+8*i)
+                if wanted is None or name==wanted:return target
+            return None
+        target=child(root,24)
+        for wanted in (1,None):
+            if target is None or not target&0x80000000:return None
+            target=child(root+(target&0x7fffffff),wanted)
+        if target is None or target&0x80000000:return None
+        data_rva,length=struct.unpack_from('<II',data,root+target)
+        start=offset(data_rva)
+        if length>1024*1024 or start+length>len(data):raise ValueError('Invalid manifest resource')
+        return data[start:start+length]
+    except struct.error as error:raise ValueError('Truncated PE resource table') from error
+
+
+def require_utf8_code_page(path):
+    """skyrecomp.exe must carry the UTF-8 activeCodePage manifest (non-code-page user and data folders)."""
+    manifest=pe_manifest(path)
+    if manifest is None:raise RuntimeError('The runtime has no application manifest')
+    text=re.sub(r'<!--.*?-->','',manifest.decode('utf-8'),flags=re.S)
+    if not re.search(r'<activeCodePage\s+xmlns="http://schemas\.microsoft\.com/SMI/2019/WindowsSettings"\s*>UTF-8</activeCodePage>',text):
+        raise RuntimeError('The runtime manifest does not select the UTF-8 code page')
+    for other in ('dpiAware','supportedOS','requestedExecutionLevel','dependentAssembly'):
+        if other in text:raise RuntimeError('The runtime manifest changes more than the code page: '+other)
+
+
 def build():
     if os.environ.get('GITHUB_ACTIONS')!='true' or not os.environ.get('SST_RESOURCE_RUNNER_PID'):
         raise RuntimeError('CI worker only; use the normal guarded local Windows build on your PC')
@@ -165,6 +209,7 @@ def build():
                     'LDLIBS=-lwinpthread -lws2_32 -lm',*(str(helpers/n) for n in HELPERS)],check=True,env=env,timeout=600)
     for name in HELPERS:inspect_pe(helpers/name)
     pe=inspect_pe(binary)
+    require_utf8_code_page(binary)
     symbols=subprocess.check_output([str(compiler/'bin/llvm-nm'),'--defined-only',str(binary)],text=True)
     addresses={}
     for line in symbols.splitlines():

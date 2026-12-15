@@ -1,0 +1,336 @@
+From 1d9dcb463bdb325835af3bd720f4551d1918e03c Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Mon, 14 Dec 2026 21:21:20 -0500
+Subject: [PATCH] Start on Windows from folders outside the system code page
+
+A Windows user name or data folder with characters the system code page
+cannot hold (Cyrillic, Japanese, emoji on a Western system) reached the
+runtime through narrow calls: getenv for LARECOMP_DATA_ROOT,
+GetModuleFileNameA, getcwd, chdir, fopen.
+
+skyrecomp.exe now embeds an application manifest that selects UTF-8 as
+the process code page (Windows 10 1903 and later), so every narrow C
+and Windows call takes any Unicode path. The manifest sets nothing else
+(no DPI, supportedOS, execution level or common-controls entry).
+
+For Windows versions that ignore the manifest, start-up itself is wide:
+the data root is read with GetEnvironmentVariableW, created and entered
+with CreateDirectoryW and _wchdir, the log beside the .exe is opened
+with _wfreopen, and paths kept as text are converted to the process
+code page, falling back to the 8.3 short path when it cannot hold them.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ Makefile                            |  6 +--
+ runtime/paths.c                     | 66 ++++++++++++++++++++++-----
+ runtime/platform.h                  |  6 +++
+ runtime/platform/skyrecomp.manifest | 12 +++++
+ runtime/platform/windows.c          | 70 ++++++++++++++++++++---------
+ runtime/platform/windows.rc         |  5 ++-
+ 6 files changed, 129 insertions(+), 36 deletions(-)
+ create mode 100644 runtime/platform/skyrecomp.manifest
+
+diff --git a/Makefile b/Makefile
+index ff249e9..678fb8e 100644
+--- a/Makefile
++++ b/Makefile
+@@ -102,7 +102,7 @@ LDFLAGS  := -fuse-ld=lld -Wl,--stack,16777216 $(if $(DEPS),-L$(DEPS)/lib) -lavfo
+             $(if $(RELEASE),-Wl$(comma)--subsystem$(comma)windows)  # release: no console window (log -> skyrecomp.log)
+ BACKEND_SRC := $(wildcard runtime/nvn/vulkan/*.c) $(wildcard runtime/nvn/vulkan/*.cpp)
+ BACKEND_OBJ := $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(patsubst runtime/%.c,$(B)/rt/%.o,$(BACKEND_SRC)))
+-BACKEND_OBJ += $(B)/rt/platform/windows_rc.o  # the .exe's icon (Explorer, taskbar)
++BACKEND_OBJ += $(B)/rt/platform/windows_rc.o  # the .exe's icon (Explorer, taskbar) and UTF-8 code page manifest
+ WINDRES  ?= windres
+ IMGUI_OBJ += $(B)/imgui/imgui_impl_vulkan.o
+ UIFLAGS  := -x c++ $(OSFLAGS)  # the .mm UI sources are plain C++ apart from __APPLE__ blocks
+@@ -208,9 +208,9 @@ gen-objs: $(GEN_OBJ)
+ # Runtime objects only (no generated code, no link): quick compile check
+ runtime-objs: $(RT_OBJ) $(BACKEND_OBJ) $(UI_OBJ)
+ 
+-$(B)/rt/platform/windows_rc.o: runtime/platform/windows.rc docs/icon/icon.ico
++$(B)/rt/platform/windows_rc.o: runtime/platform/windows.rc runtime/platform/skyrecomp.manifest docs/icon/icon.ico
+ 	@mkdir -p $(dir $@)
+-	$(WINDRES) -I docs/icon -O coff $< -o $@
++	$(WINDRES) -I docs/icon -I runtime/platform -O coff $< -o $@
+ 
+ VERSION  := $(shell sed -n 's/^\#define LARECOMP_VERSION "\(.*\)"/\1/p' runtime/ui/launcher.mm)
+ 
+diff --git a/runtime/paths.c b/runtime/paths.c
+index a55b48b..0596892 100644
+--- a/runtime/paths.c
++++ b/runtime/paths.c
+@@ -76,23 +76,73 @@ static void fail(const char *msg) {
+ }
+ 
+ static bool g_dev;  // the data root is the starting folder because it has extracted/ (a source checkout)
++
++#ifdef _WIN32
++// Start-up in wide calls: the data root (LARECOMP_DATA_ROOT, or the .exe's folder) may be outside the process code
++// page where the .exe's UTF-8 manifest is not honoured (before Windows 10 1903). Once the working folder is the data
++// root, the runtime's relative paths need no code page.
++static void wmkdirs(const wchar_t *path) {
++    wchar_t p[1024];
++    if (wcslen(path) >= 1024) return;
++    wcscpy(p, path);
++    for (wchar_t *c = p + 1; *c; c++)
++        if (*c == L'/' || *c == L'\\') { wchar_t s = *c; *c = 0; CreateDirectoryW(p, NULL); *c = s; }
++    CreateDirectoryW(p, NULL);
++}
++
++static bool win_enter_root(char *root, size_t n) {
++    wchar_t wstart[1024], wroot[1024], wnow[1024];
++    if (!_wgetcwd(wstart, 1024)) wstart[0] = 0;
++    plat_narrow_path(wstart, g_start, sizeof g_start);
++    DWORD len = GetEnvironmentVariableW(L"LARECOMP_DATA_ROOT", wroot, 1024);
++    if (len >= 1024) {
++        snprintf(root, n, "(LARECOMP_DATA_ROOT is too long)");
++        return false;
++    }
++    if (!len) {
++        if (is_dir("extracted")) wcscpy(wroot, wstart), g_dev = true;  // dev / portable: as before
++        else {
++            len = GetModuleFileNameW(NULL, wroot, 1024);
++            wchar_t *s = len && len < 1024 ? wcsrchr(wroot, L'\\') : NULL;
++            if (s) *s = 0; else wroot[0] = 0;
++        }
++    }
++    snprintf(root, n, "(unknown)");
++    if (!wroot[0]) return false;
++    plat_narrow_path(wroot, root, n);
++    wmkdirs(wroot);
++    if (_wchdir(wroot) != 0 || !writable(".")) return false;
++    if (_wgetcwd(wnow, 1024)) plat_narrow_path(wnow, g_root, sizeof g_root);
++    if (!g_root[0]) snprintf(g_root, sizeof g_root, "%s", root);
++    return true;
++}
++#endif
++
+ bool rt_dev_mode(void) { return g_dev; }
+ 
+ void rt_paths_init(void) {
++#ifndef _WIN32
+     if (!getcwd(g_start, sizeof g_start)) g_start[0] = 0;
++#endif
+     if (plat_exe_path(g_exe_dir, sizeof g_exe_dir)) {
+         char *s = strrchr(g_exe_dir, '/'), *b = strrchr(g_exe_dir, '\\');
+         if (b > s) s = b;
+         if (s) *s = 0;
+     }
+-    char root[1024];
++    char root[1024], msg[1400];
++#ifdef _WIN32
++    if (!win_enter_root(root, sizeof root)) {
++        snprintf(msg, sizeof msg, "Sky Recomp can't write to its folder:\n%s\n\nIt keeps game files, saves and seeds "
++                 "next to the program. Move the \"Sky Recomp\" folder somewhere you can write to (e.g. Documents or "
++                 "Desktop, not Program Files) and start it again.", root);
++        fail(msg);
++    }
++#else
+     const char *env = getenv("LARECOMP_DATA_ROOT");
+     if (env && *env) snprintf(root, sizeof root, "%s", env);
+     else if (is_dir("extracted")) snprintf(root, sizeof root, "%s", g_start), g_dev = true;  // dev / portable: as before
+     else {
+-#ifdef _WIN32
+-        snprintf(root, sizeof root, "%s", g_exe_dir);
+-#elif defined(__linux__)
++#if defined(__linux__)
+         // (the AppImage is read-only): $XDG_DATA_HOME/skyrecomp, ~/.local/share/skyrecomp by default
+         const char *xdg = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
+         if (xdg && *xdg == '/') snprintf(root, sizeof root, "%s/skyrecomp", xdg);
+@@ -103,18 +153,12 @@ void rt_paths_init(void) {
+ #endif
+     }
+     mkdirs(root);
+-    char msg[1400];
+     if (!is_dir(root) || !writable(root) || chdir(root) != 0) {
+-#ifdef _WIN32
+-        snprintf(msg, sizeof msg, "Sky Recomp can't write to its folder:\n%s\n\nIt keeps game files, saves and seeds "
+-                 "next to the program. Move the \"Sky Recomp\" folder somewhere you can write to (e.g. Documents or "
+-                 "Desktop, not Program Files) and start it again.", root);
+-#else
+         snprintf(msg, sizeof msg, "Sky Recomp can't write to its data folder:\n%s", root);
+-#endif
+         fail(msg);
+     }
+     if (!getcwd(g_root, sizeof g_root)) snprintf(g_root, sizeof g_root, "%s", root);
++#endif
+     fprintf(stderr, "[paths] data: %s\n", g_root);
+ }
+ 
+diff --git a/runtime/platform.h b/runtime/platform.h
+index 090ff43..b5c86f5 100644
+--- a/runtime/platform.h
++++ b/runtime/platform.h
+@@ -48,6 +48,12 @@ bool plat_waiter_wait(void *waiter, int64_t timeout_ns);
+ // ---- process
+ void plat_init(void);                                // first thing in main()
+ bool plat_exe_path(char *buf, size_t size);
++#ifdef _WIN32
++// A wide path as text for the narrow C / Windows calls (the process code page: UTF-8 with the .exe's manifest on
++// Windows 10 1903+, the system code page before that). Where the code page cannot hold the path, the 8.3 short path
++// is tried. False (out = a lossy copy, for messages only) when neither names the file.
++bool plat_narrow_path(const wchar_t *path, char *out, size_t size);
++#endif
+ void plat_exec(char *const argv[]);  // replace the process (NULL = same command line); returns only on failure
+ #if defined(_WIN32) || defined(__linux__)
+ void plat_terminate(void);  // end the process now, skipping DLL teardown (exit status 0)
+diff --git a/runtime/platform/skyrecomp.manifest b/runtime/platform/skyrecomp.manifest
+new file mode 100644
+index 0000000..caceff8
+--- /dev/null
++++ b/runtime/platform/skyrecomp.manifest
+@@ -0,0 +1,12 @@
++<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
++<!-- Only the active code page: on Windows 10 1903 and later the process code page is UTF-8, so the narrow C and
++     Windows calls (fopen, stat, getenv, argv, ...A) take any Unicode path. Deliberately nothing else here: no DPI
++     setting (SDL sets it at run time), no supportedOS, no requested execution level, no common-controls dependency. -->
++<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
++  <assemblyIdentity type="win32" name="SkyRecomp.skyrecomp" version="1.0.0.0"/>
++  <application xmlns="urn:schemas-microsoft-com:asm.v3">
++    <windowsSettings>
++      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
++    </windowsSettings>
++  </application>
++</assembly>
+diff --git a/runtime/platform/windows.c b/runtime/platform/windows.c
+index 059c064..e7b74ab 100644
+--- a/runtime/platform/windows.c
++++ b/runtime/platform/windows.c
+@@ -161,12 +161,36 @@ bool plat_waiter_wait(void *waiter, int64_t timeout_ns) {
+ // Release builds are GUI-subsystem executables (no console window): stdout / stderr go to skyrecomp.log next to the
+ // exe, and a fatal error shows a message box (plat_fatal_notice) instead of vanishing. Processes started by this one
+ // (the start screen re-executing itself for the game) append to the same log.
+-static char g_log_path[MAX_PATH];
++#define NPATH (3 * MAX_PATH)  // a MAX_PATH wide path as UTF-8
++static char g_log_path[NPATH];
++static wchar_t g_log_wpath[MAX_PATH + 16];
++
++static bool narrow(const wchar_t *path, char *out, size_t size, bool *lossy) {
++    BOOL used = FALSE;
++    bool utf8 = GetACP() == CP_UTF8;  // (CP_UTF8 takes neither the flag nor the used-default pointer)
++    int n = WideCharToMultiByte(CP_ACP, utf8 ? 0 : WC_NO_BEST_FIT_CHARS, path, -1, out, (int)size, NULL, utf8 ? NULL : &used);
++    if (n <= 0) { if (size) out[0] = 0; return false; }
++    *lossy = used;
++    return true;
++}
++
++bool plat_narrow_path(const wchar_t *path, char *out, size_t size) {
++    bool lossy = false;
++    if (!narrow(path, out, size, &lossy)) return false;
++    if (!lossy) return true;
++    // Not in the system code page and no UTF-8 manifest support (before Windows 10 1903): the short name, if any.
++    wchar_t brief[MAX_PATH];
++    char text[NPATH];
++    DWORD n = GetShortPathNameW(path, brief, MAX_PATH);
++    if (!n || n >= MAX_PATH || !narrow(brief, text, sizeof text, &lossy) || lossy || strlen(text) >= size) return false;
++    strcpy(out, text);
++    return true;
++}
+ 
+ static void open_log_console(void) {
+     const char *enabled = getenv("SKYRECOMP_CONSOLE");
+     if ((enabled && !atoi(enabled)) || getenv("SKYRECOMP_CONSOLE_OPEN")) return;
+-    char literal[2 * MAX_PATH], params[2 * MAX_PATH + 512];
++    char literal[2 * NPATH + 1], params[2 * NPATH + 512];
+     size_t n = 0;
+     for (const char *p = g_log_path; *p; p++) {
+         literal[n++] = *p;
+@@ -177,9 +201,9 @@ static void open_log_console(void) {
+              "-NoLogo -NoProfile -NoExit -Command \"$Host.UI.RawUI.WindowTitle='SkyRecomp diagnostics'; "
+              "Write-Host 'Close this window without closing the game. Send skyrecomp.log when reporting a problem.'; "
+              "Get-Content -LiteralPath '%s' -Wait\"", literal);
+-    wchar_t wide[2 * MAX_PATH + 512];
++    wchar_t wide[2 * NPATH + 512];
+     MultiByteToWideChar(CP_ACP, 0, params, -1, wide, sizeof wide / sizeof *wide);
+-    wchar_t program[MAX_PATH], command[3 * MAX_PATH + 512];
++    wchar_t program[MAX_PATH], command[2 * NPATH + MAX_PATH + 520];
+     UINT size = GetSystemDirectoryW(program, MAX_PATH);
+     if (!size || size > MAX_PATH - 45) return;
+     wcscat(program, L"\\WindowsPowerShell\\v1.0\\powershell.exe");
+@@ -198,14 +222,14 @@ static void log_to_file_without_console(void) {
+     HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
+     DWORD type = err && err != INVALID_HANDLE_VALUE ? GetFileType(err) : FILE_TYPE_UNKNOWN;
+     if (type == FILE_TYPE_PIPE || type == FILE_TYPE_DISK) return;  // caller already captures diagnostics
+-    char exe[MAX_PATH];
+-    DWORD n = GetModuleFileNameA(NULL, exe, sizeof exe);
+-    if (!n || n >= sizeof exe) return;
+-    char *slash = strrchr(exe, '\\');
+-    if (slash) slash[1] = 0;
+-    snprintf(g_log_path, sizeof g_log_path, "%sskyrecomp.log", exe);
++    // Wide: the folder may be outside the process code page (no UTF-8 manifest support before Windows 10 1903).
++    DWORD n = GetModuleFileNameW(NULL, g_log_wpath, MAX_PATH);
++    if (!n || n >= MAX_PATH) { g_log_wpath[0] = 0; return; }
++    wchar_t *slash = wcsrchr(g_log_wpath, L'\\');
++    wcscpy(slash ? slash + 1 : g_log_wpath, L"skyrecomp.log");
+     bool append = getenv("SKYRECOMP_LOG_APPEND") != NULL;
+-    if (!freopen(g_log_path, append ? "ab" : "wb", stderr)) { g_log_path[0] = 0; return; }
++    if (!_wfreopen(g_log_wpath, append ? L"ab" : L"wb", stderr)) { g_log_wpath[0] = 0; return; }
++    plat_narrow_path(g_log_wpath, g_log_path, sizeof g_log_path);  // (lossy at worst: shown, and read by the console)
+     setvbuf(stderr, NULL, _IONBF, 0);
+     _dup2(_fileno(stderr), _fileno(stdout));
+     _putenv("SKYRECOMP_LOG_APPEND=1");
+@@ -225,10 +249,10 @@ static void require_cpu(void) {
+ 
+ // Fatal error (rt_fatal_trace): the last FATAL / exception line of the log in a message box, when there is no console.
+ void plat_fatal_notice(void) {
+-    if (!g_log_path[0]) return;
++    if (!g_log_wpath[0]) return;
+     fflush(stderr);
+-    char text[1024] = "Sky Recomp stopped because of an error.";
+-    FILE *f = fopen(g_log_path, "rb");
++    char text[1024 + NPATH] = "Sky Recomp stopped because of an error.";
++    FILE *f = _wfopen(g_log_wpath, L"rb");
+     if (f) {
+         static char tail[16384];
+         fseek(f, 0, SEEK_END);
+@@ -274,8 +298,11 @@ void plat_init(void) {
+ }
+ 
+ bool plat_exe_path(char *buf, size_t size) {
+-    DWORD n = GetModuleFileNameA(NULL, buf, (DWORD)size);
+-    return n > 0 && n < size;
++    wchar_t path[1024];
++    DWORD n = GetModuleFileNameW(NULL, path, 1024);
++    if (!n || n >= 1024) return false;
++    plat_narrow_path(path, buf, size);  // (false = a lossy copy, as GetModuleFileNameA gave)
++    return buf[0] != 0;
+ }
+ 
+ // Quote one argument the way CommandLineToArgvW / the CRT parse it back.
+@@ -323,16 +350,17 @@ void plat_exec(char *const argv[]) {
+ // DLL frames are named module+offset; frames in our own executable are left to the caller, which maps
+ // them to guest functions (runtime/dispatch.c) - mingw builds carry DWARF, not PDB symbols.
+ const char *plat_symbol(uint64_t pc, uint64_t *offset) {
+-    static __thread char name[MAX_PATH];
++    static __thread char name[NPATH];
+     HMODULE m;
+     if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                             (LPCSTR)(uintptr_t)pc, &m))
+         return NULL;
+     if (m == GetModuleHandleA(NULL)) return NULL;
+-    char path[MAX_PATH];
+-    if (!GetModuleFileNameA(m, path, sizeof path)) return NULL;
+-    const char *b = strrchr(path, '\\');
+-    snprintf(name, sizeof name, "%s", b ? b + 1 : path);
++    wchar_t path[MAX_PATH];
++    DWORD n = GetModuleFileNameW(m, path, MAX_PATH);
++    if (!n || n >= MAX_PATH) return NULL;
++    const wchar_t *b = wcsrchr(path, L'\\');
++    if (WideCharToMultiByte(CP_ACP, 0, b ? b + 1 : path, -1, name, sizeof name, NULL, NULL) <= 0) return NULL;
+     if (offset) *offset = pc - (uint64_t)(uintptr_t)m;
+     return name;
+ }
+diff --git a/runtime/platform/windows.rc b/runtime/platform/windows.rc
+index 56012a4..5b972d7 100644
+--- a/runtime/platform/windows.rc
++++ b/runtime/platform/windows.rc
+@@ -1,2 +1,5 @@
+-// The .exe's icon (Makefile: windres -I docs/icon). ID 1: Explorer and the taskbar use the first icon resource.
++// The .exe's resources (Makefile: windres -I docs/icon -I runtime/platform).
++// ID 1: Explorer and the taskbar use the first icon resource.
+ 1 ICON "icon.ico"
++// Application manifest (1 = CREATEPROCESS_MANIFEST_RESOURCE_ID, 24 = RT_MANIFEST): UTF-8 process code page.
++1 24 "skyrecomp.manifest"
+-- 
+2.43.0
+
