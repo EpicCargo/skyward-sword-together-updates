@@ -153,6 +153,20 @@ class CoopSourceZipTests(unittest.TestCase):
                               "engine-patches/0001-x.patch", "engine-patches/base.txt"])
 
 
+class ShippedSourceGuardTests(unittest.TestCase):
+    def test_this_trees_coop_source_archive_passes_the_package_guard(self):
+        # The release package embeds co-op-source.zip; a fixture the guard misreads blocks every release.
+        # Current bytes of every inventory file, so an edit is checked before the next freeze.
+        import json
+        names = json.loads((builder.ROOT / "SOURCE-SHA256.json").read_text())
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "co-op-source.zip"
+            with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
+                for name in ["SOURCE-SHA256.json", *sorted(names)]:
+                    builder.zip_add(archive, name, (builder.ROOT / name).read_bytes())
+            builder.package_guard.enforce(target, label="co-op source")
+
+
 class ZipDateTests(unittest.TestCase):
     def date(self, epoch):
         with mock.patch.dict(os.environ, {"SOURCE_DATE_EPOCH": epoch}):

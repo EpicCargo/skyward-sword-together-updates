@@ -145,6 +145,24 @@ def placeholder_user(user, allowed=GENERIC_USERS):
     return len(user) > 2 and _PLACEHOLDER_BRACKETS.get(user[0]) == user[-1] and user[1:-1].strip().casefold() in allowed
 
 
+_HEX_ESCAPE = re.compile(rb'x[0-9A-Fa-f]{2}')
+
+
+def escaped_hex_name(data, match):
+    """True when the matched name is a C/Python hex escape in source text, not a name.
+
+    An odd separator run of three or more backslashes before it is escaped backslashes and then
+    the one that starts the escape (x and two hex digits). A single backslash (raw text) or an even
+    run (escaped separators only) still makes a name of the text after it.
+    """
+    start = match.start(1)
+    run = start
+    while run > 0 and data[run - 1:run] == b'\\':
+        run -= 1
+    backslashes = start - run
+    return backslashes >= 3 and backslashes % 2 == 1 and _HEX_ESCAPE.match(data, start) is not None
+
+
 # "/home/" inside a URL (https://host/home/page) is a web page, not a home folder.
 URL_BEFORE = re.compile(rb'(?:[A-Za-z][A-Za-z0-9+.-]*://|www\.)[^\s/"\'<>]+$')
 # Public upstream build accounts already embedded in pinned official binaries. These
@@ -437,7 +455,7 @@ class Scanner:
                 views += wide_runs(window, check_email)
             for view in (views if self.pii != 'off' else ()):
                 for match in HOME_PATH.finditer(view):
-                    if URL_BEFORE.search(view, max(0, match.start() - 256), match.start()):
+                    if URL_BEFORE.search(view, max(0, match.start() - 256), match.start()) or escaped_hex_name(view, match):
                         continue
                     user = match.group(1).decode('utf-8', 'replace').strip()
                     if user.casefold() not in self.allowed and not placeholder_user(user, self.allowed):
@@ -477,7 +495,7 @@ class Scanner:
         for match in HOME_PATH.finditer(data):
             if folders_only and b'/' not in data[match.end():]:
                 continue
-            if not URL_BEFORE.search(data, max(0, match.start() - 256), match.start()):
+            if not URL_BEFORE.search(data, max(0, match.start() - 256), match.start()) and not escaped_hex_name(data, match):
                 user = match.group(1).decode('utf-8', 'replace').strip()
                 if user.casefold() not in self.allowed and user.casefold() not in UPSTREAM_USERS and not placeholder_user(user, self.allowed):
                     users.add(user)

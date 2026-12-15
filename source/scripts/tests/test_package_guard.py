@@ -323,6 +323,18 @@ class PersonalInfoTests(Fixture):
                 self.assertTrue(any('email' in f.reason for f in found), [str(f) for f in found])
         self.assertClean(self.put('pii/ok16.txt', ('ok ' + home('runner', 'win').decode()).encode('utf-16')))
 
+    def test_c_hex_escape_after_an_escaped_users_separator_is_no_name(self):
+        # client/tests/path_test.c escapes a backslash before a C hex escape (a Cyrillic name).
+        # Built at run time so this file holds no home path itself.
+        source = b'to16("' + home('', 'win2') + b'\\' + rb'xd0\x98\\\xf0\x9f\x98\x80", w, 13);'
+        self.assertClean(self.put('pii/path_test.c', source))
+
+    def test_names_resembling_hex_escapes_are_still_blocked(self):
+        for text in (home('xd0', 'win') + b'\\Desktop', home('xd0', 'win2') + b'\\\\Desktop',
+                     home('xavier', 'win2'), home('xd0'), home('\u0418\u0432', 'win') + b'\\x'):
+            with self.subTest(text=text):
+                self.assertBlocked(self.put('pii/hexlike.c', b'"' + text + b'"'), 'personal home folder')
+
     def test_ci_and_placeholder_users_pass(self):
         self.assertClean(self.put('pii/ci.exe', b'MZ ' + home('runner') + b'/work/x ' + home('runneradmin', 'win') + b' ' + home('Public', 'win') + b'\\x'
                                        + b' https://www.example.net' + home('lock-free') + b' ' + home('bob', 'mac')))
