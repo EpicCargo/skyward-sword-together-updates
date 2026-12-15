@@ -28,6 +28,19 @@ ONLINE = {'online/__init__.py': 'sst_online_init.py', 'online/sst_online.py': 's
           'online/sst_online_transport.py': 'sst_online_transport.py'}
 
 
+def write_fake_pins(root):
+    """scripts/publish-deps.json pinning the fake CA bundle and embedded Python (as fetch-publish-deps.py would)."""
+    shutil.copy2(SOURCE / 'scripts/fetch-publish-deps.py', root / 'scripts/fetch-publish-deps.py')
+    pins = json.loads((SOURCE / 'scripts/publish-deps.json').read_text())
+    deps = root / '.deps/sst-launcher'
+    pins['deps']['ca-bundle']['sha256'] = sst_launcher.digest(deps / 'ca-bundle.pem')
+    files = {p.relative_to(deps / 'python-windows').as_posix(): sst_launcher.digest(p)
+             for p in (deps / 'python-windows').rglob('*') if p.is_file()}
+    pins['deps']['python-windows']['tree_sha256'] = hashlib.sha256(
+        ''.join(f'{files[n]}  {n}\n' for n in sorted(files)).encode()).hexdigest()
+    (root / 'scripts/publish-deps.json').write_text(json.dumps(pins))
+
+
 def make_root(root):
     """A copy of the release inputs build_bundle.py reads, with fake binaries."""
     shutil.copytree(SOURCE / 'launcher', root / 'launcher', ignore=shutil.ignore_patterns('__pycache__'))
@@ -48,6 +61,7 @@ def make_root(root):
     for name, data in fakes.items():
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_bytes(data)
+    write_fake_pins(root)
     # The pinned base-tree generator sources, as git objects of the restored engine (publish.linux_generator).
     try:
         generator = publish.linux_generator(SOURCE)
@@ -252,6 +266,24 @@ class PublisherErrors(unittest.TestCase):
         result = self.release()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.out / 'SST-Launcher-Windows.zip').is_file())
+
+    def test_unpinned_ca_bundle_or_python_is_refused(self):
+        for name in ('.deps/sst-launcher/ca-bundle.pem', '.deps/sst-launcher/python-windows/Lib/os.py'):
+            with self.subTest(name=name):
+                path = self.root / name
+                data = path.read_bytes()
+                path.write_bytes(data + b'# system copy\n')
+                self.assert_plain_failure(self.release(), 'differs from its pin', 'fetch-publish-deps.py', 'Nothing was built')
+                self.assertFalse(self.out.exists() and any(self.out.iterdir()))
+                path.write_bytes(data)
+
+    def test_publish_needs_the_pinned_gh_before_building(self):
+        result = subprocess.run([sys.executable, '-I', str(self.root / 'launcher/release.py'), '--verification-dir',
+                                 str(self.root / 'verification'), '--id', 'dry-1', '--sequence', '1', '--out', str(self.out),
+                                 '--previous', str(self.previous), '--publish'], cwd=self.root, capture_output=True,
+                                text=True, timeout=60)
+        self.assert_plain_failure(result, 'gh_2.103.3_linux_amd64', 'fetch-publish-deps.py')
+        self.assertFalse(self.out.exists() and any(self.out.iterdir()))
 
     def test_launcher_exe_must_be_the_ci_artifacts(self):
         path = self.root / 'build/SST-Update-and-Play.exe'

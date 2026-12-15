@@ -72,9 +72,16 @@ python3 launcher/release.py --verification-dir build/verification/YOUR-VERIFIED-
 Prerequisites: build/SST-Update-and-Play.exe, copied from the CI windows-runtime artifact (CI
 builds it twice from launcher/bootstrap_windows.c and requires identical bytes: pinned
 llvm-mingw 20261020, x86_64-w64-mingw32-clang -O2 -municode -mwindows -Wl,--no-insert-timestamp;
-release.py refuses --publish unless it matches the verification's tested-binaries.json), a current
-public PEM CA bundle at .deps/sst-launcher/ca-bundle.pem, the embedded Python in
-.deps/sst-launcher/python-windows and the Linux runtime engine/build/skyrecomp.
+release.py refuses --publish unless it matches the verification's tested-binaries.json), the
+pinned publishing tools in .deps/sst-launcher/ and the Linux runtime engine/build/skyrecomp.
+Get the pinned tools with: python3 scripts/fetch-publish-deps.py
+It downloads GitHub CLI 2.103.3, the Python 3.14.10 embeddable ZIP (python-windows) and a dated
+curl.se CA bundle (ca-bundle.pem) from their official URLs, checks each against the SHA256 pins in
+scripts/publish-deps.json and moves it into place only when every check passed. A second run
+downloads nothing; an install that differs from its pin is refused (--replace swaps it).
+build_bundle.py refuses a CA bundle or embedded Python that differs from its pin, so the launcher
+ZIP bytes depend on the pins, not on this machine's CA store. To move to a newer CA bundle, edit
+the url, sha256 and size of ca-bundle in publish-deps.json from curl.se's .sha256 file.
 The verification folder comes from scripts/make-verification.py (CI artifact, live-queue
 summary.json and the ZIP from build-windows.py --package-only --runtime-dir); the full numbered
 sequence is in docs/windows-testing.md, Release sequence.

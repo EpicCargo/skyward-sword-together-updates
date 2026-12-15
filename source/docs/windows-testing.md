@@ -151,8 +151,10 @@ file is on the repository's default branch: merge it there first, then dispatch 
    `--publish` for a verification without one).
 7. Dry run: `python3 launcher/release.py --verification-dir build/verification/<batch> --id <id>
    --sequence <n> --out build/updates/<new>` (no `--publish`). Check the output feed and assets.
-8. Publish only after review, with the same command plus `--publish` (see `launcher/README.txt`
-   for the CA bundle and embedded Python it also needs).
+8. Publish only after review, with the same command plus `--publish`. Fetch the pinned `gh`, CA
+   bundle and embedded Python first with `python3 scripts/fetch-publish-deps.py` (pins and sources
+   in `scripts/publish-deps.json`; see `launcher/README.txt`). The dry run in step 7 already needs
+   the CA bundle and embedded Python.
 
 ## Developer checks
 

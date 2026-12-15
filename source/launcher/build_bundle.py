@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Package verified SST runtimes with the portable updater. No user data is read."""
 from pathlib import Path
-import argparse,json,os,re,shutil,subprocess,sys,tempfile,textwrap,zipfile,hashlib
+import argparse,json,os,re,shutil,subprocess,sys,tempfile,textwrap,zipfile,hashlib,importlib.util
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import sst_launcher as updater
 from publish import windows_release,linux_release,linux_generator,source_protocol,enforce_clean,zip_add
@@ -123,7 +123,19 @@ def missing_inputs(root:Path,windows:Path,linux:Path)->list:
             (root/'scripts/package_guard.py','the package guard'),
             *((root/'engine'/name,'the restored engine (scripts/restore-engine.py)') for name in
               ('runtime/cpu.h','runtime/simd.h','runtime/simd_fp.h','runtime/gamelib.h','tools/gamelib_entry.c','runtime/hle/hle_symbols.txt'))]
-    return [f'{path} ({why})' for path,why in needed if Path(path).is_symlink() or not Path(path).is_file()]
+    missing=[f'{path} ({why})' for path,why in needed if Path(path).is_symlink() or not Path(path).is_file()]
+    if not missing:missing+=unpinned_inputs(root)
+    return missing
+
+def unpinned_inputs(root:Path)->list:
+    """The CA bundle and embedded Python must be the pinned downloads (scripts/publish-deps.json), never a
+    system copy: their bytes go into the launcher ZIP, so the ZIP hash depends only on the pins."""
+    script=root/'scripts/fetch-publish-deps.py'
+    if script.is_symlink() or not script.is_file():return [f'{script} (the publishing prerequisite pins)']
+    spec=importlib.util.spec_from_file_location('sst_fetch_publish_deps',script);deps=importlib.util.module_from_spec(spec);spec.loader.exec_module(deps)
+    try:pins=deps.load_pins(root/'scripts/publish-deps.json')
+    except deps.PublishDepsError as error:return [str(error)]
+    return [problem for name in ('ca-bundle','python-windows') if (problem:=deps.check_installed(root,name,pins))]
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('--out',type=Path,required=True);p.add_argument('--windows',type=Path,default=ROOT/f'build/dist/SST-Windows-coop-protocol{source_protocol(ROOT)}.zip');p.add_argument('--linux',type=Path,default=ROOT/'engine/build/skyrecomp');p.add_argument('--id',default=RELEASE);p.add_argument('--sequence',type=int,default=SEQUENCE);p.add_argument('--protocol',type=int,default=source_protocol(ROOT));p.add_argument('--previous',type=Path);a=p.parse_args();out=a.out.absolute()

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """One-command publication of an already verified SST build; no project git writes."""
-import argparse,datetime,hashlib,json,re,subprocess,sys,urllib.request,zipfile
+import argparse,datetime,hashlib,importlib.util,json,re,subprocess,sys,urllib.request,zipfile
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from sst_launcher import digest,fetch_json,location,UpdateError
@@ -45,12 +45,23 @@ def verify_launcher_exe(binaries,project=None,publish=False):
  if path.is_symlink() or not path.is_file():return path  # build_bundle.py names every missing input together
  if not isinstance(expected,str) or digest(path)!=expected:raise UpdateError(f'{LAUNCHER_EXE} differs from the CI artifact\'s SST-Update-and-Play.exe; copy it from the artifact.')
  return path
+GH='.deps/sst-launcher/gh_2.103.3_linux_amd64/bin/gh'
+def verify_pinned_gh(gh,project=None):
+ """The default --gh must be the pinned GitHub CLI download (scripts/publish-deps.json); an explicit --gh is the caller's."""
+ project=Path(project) if project is not None else ROOT
+ if Path(gh)!=project/GH:return
+ script=project/'scripts/fetch-publish-deps.py'
+ if script.is_symlink() or not script.is_file():raise UpdateError(f'{script} is missing; it checks the pinned GitHub CLI. Nothing was built.')
+ spec=importlib.util.spec_from_file_location('sst_fetch_publish_deps',script);deps=importlib.util.module_from_spec(spec);spec.loader.exec_module(deps)
+ try:problem=deps.check_installed(project,'gh',deps.load_pins(project/'scripts/publish-deps.json'))
+ except (OSError,deps.PublishDepsError) as error:problem=str(error)
+ if problem:raise UpdateError(f'The pinned GitHub CLI is not ready: {problem}. Nothing was built.')
 def read_record(folder,name):
  """One JSON record of the verification folder, or a sentence saying how to get it."""
  try:return json.loads((Path(folder)/name).read_text(encoding='utf-8'))
  except (OSError,ValueError):raise UpdateError(f'{Path(folder)/name} is missing or unreadable. Write the verification folder with scripts/make-verification.py first (docs/windows-testing.md, Release sequence).') from None
 def main():
- p=argparse.ArgumentParser(description=__doc__);p.add_argument('--verification-dir',type=Path,required=True);p.add_argument('--id',required=True);p.add_argument('--sequence',type=int,required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('--repo',default='EpicCargo/skyward-sword-together-updates');p.add_argument('--gh',type=Path,default=ROOT/'.deps/sst-launcher/gh_2.103.3_linux_amd64/bin/gh');p.add_argument('--previous',type=Path);p.add_argument('--publish',action='store_true');a=p.parse_args()
+ p=argparse.ArgumentParser(description=__doc__);p.add_argument('--verification-dir',type=Path,required=True);p.add_argument('--id',required=True);p.add_argument('--sequence',type=int,required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('--repo',default='EpicCargo/skyward-sword-together-updates');p.add_argument('--gh',type=Path,default=ROOT/GH);p.add_argument('--previous',type=Path);p.add_argument('--publish',action='store_true');a=p.parse_args()
  e=a.verification_dir;done,package,bins=(read_record(e,name) for name in ('finalized.json','package.json','tested-binaries.json'))
  try:
   if not done['complete'] or not package['privacy_checked']:raise UpdateError('A complete, privacy-checked native verification is required.')
@@ -61,6 +72,7 @@ def main():
  if digest(windows)!=expected[0] or digest(linux)!=expected[1]:raise UpdateError('Release inputs differ from the verified build; do not publish.')
  verify_online_inputs(windows,bins)
  verify_launcher_exe(bins,publish=a.publish)
+ if a.publish:verify_pinned_gh(a.gh)
  previous=a.previous
  if previous is None:
   feed_url=f'https://github.com/{a.repo}/releases/latest/download/sst-updates.json'
