@@ -120,6 +120,23 @@ bool sst_world_gate_held(const SstWorld *w, unsigned kind, unsigned bit, bool ow
 // or it does not fit.
 int sst_world_scene_applied_line(char *out, size_t cap, unsigned id, bool wrote);
 uint16_t sst_world_scene_rose(uint16_t before, uint16_t now, bool primed, bool encounter);
+// SST_TRACE scene-switch diagnostics (engine tables()). Why a received switch is still pending: the
+// first failing apply gate (progress sync off or file bind paused, encounter, Silent Realm trial,
+// cutscene/dialogue, pause menu, unsafe action), then another live table, then no save backup.
+// NONE means it may be applied now; apply is exactly hold == NONE.
+typedef enum { SST_SCENE_HOLD_NONE, SST_SCENE_HOLD_PROGRESS, SST_SCENE_HOLD_BOSS, SST_SCENE_HOLD_TRIAL,
+               SST_SCENE_HOLD_EVENT, SST_SCENE_HOLD_PAUSED, SST_SCENE_HOLD_ACTION, SST_SCENE_HOLD_TABLE,
+               SST_SCENE_HOLD_BACKUP, SST_SCENE_HOLD_COUNT } SstSceneHold;
+SstSceneHold sst_world_scene_hold(bool progress, bool boss, bool trial, bool event, bool paused, bool safe_action);
+const char *sst_world_scene_hold_name(SstSceneHold hold); // "event", "table", ...; "?" if out of range
+// "[sst-world] <verb> kind=2 id=<id> table=<t> bit=<b>\n" for verb "sent" or "received"; held lines
+// append " reason=<name>". Return the length, or 0 (empty text) for a bad id/verb or if it does not fit.
+int sst_world_scene_trace_line(char *out, size_t cap, const char *verb, unsigned id);
+int sst_world_scene_held_line(char *out, size_t cap, unsigned id, SstSceneHold hold);
+// Rate limit for held lines: true only when the id's hold reason differs from the last one noted
+// (so once per id and reason). NONE (applied/released) forgets the id, so a later hold logs again.
+typedef struct { uint8_t reason[SST_WORLD_BITS]; } SstSceneHeldLog;
+bool sst_scene_held_note(SstSceneHeldLog *log, unsigned id, SstSceneHold hold);
 // Offline scene catch-up. While disconnected the bridge keeps sampling the merged saved|live
 // scene tables with the live gates (readiness, encounter, receipt protection) and accumulates
 // rises here instead of sending them. Only armed (online at least once in this save-file epoch)

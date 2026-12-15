@@ -373,8 +373,58 @@ static void check_scene_applied_line(void) {
     assert(sst_world_scene_applied_line(small, sizeof small, 1301, true) == 0 && !small[0]); // never truncated
     assert(sst_world_scene_applied_line(NULL, 0, 1301, true) == 0);
 }
+// Live queue 28 (gate_harp_switch): the harp pedestal switch, F402 table 10 bit 21 (id 1301), was
+// sent by the host but never applied by the guest, which sat in the room's arrival dialogue. The
+// switch is shareable and is queued on receipt; a cutscene holds it pending (reason=event) until
+// apply is allowed again, and the SST_TRACE lines say which side it stopped on.
+static void check_scene_trace(void) {
+    SstWorld w; memset(&w, 0, sizeof w);
+    assert(sst_world_flag_allowed(SST_WORLD_SCENE, 1301));
+    assert(sst_world_learn(&w, SST_WORLD_SCENE, 1301) && !sst_world_learn(&w, SST_WORLD_SCENE, 1301));
+    memset(&w, 0, sizeof w);
+    assert(sst_world_receive(&w, SST_WORLD_SCENE, 1301, 1) && sst_world_pending(&w, SST_WORLD_SCENE, 1301));
+    // apply in the engine tick is exactly hold == NONE, and the first failing gate names the hold.
+    for (unsigned m = 0; m < 64; m++) {
+        bool progress = m & 1, boss = m & 2, trial = m & 4, event = m & 8, paused = m & 16, safe = m & 32;
+        bool apply = progress && !boss && !trial && !event && !paused && safe;
+        SstSceneHold h = sst_world_scene_hold(progress, boss, trial, event, paused, safe);
+        assert((h == SST_SCENE_HOLD_NONE) == apply);
+    }
+    assert(sst_world_scene_hold(true, false, false, true, false, true) == SST_SCENE_HOLD_EVENT);
+    assert(sst_world_scene_hold(true, true, false, true, false, true) == SST_SCENE_HOLD_BOSS);
+    assert(sst_world_scene_hold(false, false, false, true, false, true) == SST_SCENE_HOLD_PROGRESS);
+    assert(sst_world_scene_hold(true, false, false, false, false, false) == SST_SCENE_HOLD_ACTION);
+    assert(!strcmp(sst_world_scene_hold_name(SST_SCENE_HOLD_TABLE), "table"));
+    assert(!strcmp(sst_world_scene_hold_name(SST_SCENE_HOLD_BACKUP), "backup"));
+    assert(!strcmp(sst_world_scene_hold_name(SST_SCENE_HOLD_COUNT), "?"));
+    char line[200];
+    assert(sst_world_scene_trace_line(line, sizeof line, "sent", 1301) > 0);
+    assert(!strcmp(line, "[sst-world] sent kind=2 id=1301 table=10 bit=21\n"));
+    assert(sst_world_scene_trace_line(line, sizeof line, "received", 1301) > 0);
+    assert(!strcmp(line, "[sst-world] received kind=2 id=1301 table=10 bit=21\n"));
+    assert(sst_world_scene_trace_line(line, sizeof line, "bogus", 1301) == 0 && !line[0]);
+    assert(sst_world_scene_trace_line(line, sizeof line, "sent", SST_WORLD_BITS) == 0 && !line[0]);
+    assert(sst_world_scene_held_line(line, sizeof line, 1301, SST_SCENE_HOLD_EVENT) > 0);
+    assert(!strcmp(line, "[sst-world] held kind=2 id=1301 table=10 bit=21 reason=event\n"));
+    assert(sst_world_scene_held_line(line, sizeof line, 1301, SST_SCENE_HOLD_NONE) == 0 && !line[0]);
+    // Longest possible line stays far below 200 characters; a short buffer is never truncated.
+    assert(sst_world_scene_held_line(line, sizeof line, SST_WORLD_BITS - 1, SST_SCENE_HOLD_PROGRESS) < 100);
+    char small[16] = "x";
+    assert(sst_world_scene_held_line(small, sizeof small, 1301, SST_SCENE_HOLD_EVENT) == 0 && !small[0]);
+    // Rate limit: once per id and reason; applying forgets the id.
+    static SstSceneHeldLog log;
+    assert(sst_scene_held_note(&log, 1301, SST_SCENE_HOLD_EVENT));
+    assert(!sst_scene_held_note(&log, 1301, SST_SCENE_HOLD_EVENT));
+    assert(sst_scene_held_note(&log, 1300, SST_SCENE_HOLD_EVENT)); // other ids are independent
+    assert(sst_scene_held_note(&log, 1301, SST_SCENE_HOLD_TABLE));  // a new reason logs once more
+    assert(!sst_scene_held_note(&log, 1301, SST_SCENE_HOLD_NONE));  // applied: nothing to log
+    assert(sst_scene_held_note(&log, 1301, SST_SCENE_HOLD_TABLE));  // held again later: logged again
+    assert(!sst_scene_held_note(&log, SST_WORLD_BITS, SST_SCENE_HOLD_EVENT));
+    assert(!sst_scene_held_note(NULL, 1301, SST_SCENE_HOLD_EVENT));
+}
 int main(void) {
     check_scene_applied_line();
+    check_scene_trace();
     check_pumm_293_without_292();
     check_observe_without_sender();
     check_scene_catchup();

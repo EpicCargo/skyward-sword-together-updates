@@ -70,6 +70,11 @@ is deleted when read. No menu, launcher or settings path reaches these.
 With `SST_TRACE`, a receiver logs each teammate scene switch it takes once, as
 `[sst-world] applied kind=2 id=<table*128+bit> table=<t> bit=<b> wrote=<0|1>` (`wrote=0`: the bit was
 already set). Story and item applies keep their `applied kind=0|1 id=<id>` line.
+Engine 0142 adds, for scene switches only: the sender's `[sst-world] sent kind=2 id=I table=T bit=B`
+when it learns and sends a rise, the receiver's `received kind=2 id=I ...` (once per id until applied)
+and `held kind=2 id=I ... reason=R` once per id and reason while it stays pending. R is the first
+blocking gate: `progress` (sync off or bind paused), `boss`, `trial`, `event` (cutscene or dialogue),
+`paused`, `action` (unsafe action), then `table` (another live table) or `backup` (no save backup).
 
 `SST_RECOVERY_FILE=<path>` accepts `resync`, `reload` and `peer <id>` without the debug switch;
 these are the same recovery actions as the menu. Its fault injections (`shop-proof`, `bug-proof`,

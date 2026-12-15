@@ -349,6 +349,42 @@ int sst_world_scene_applied_line(char *out, size_t cap, unsigned id, bool wrote)
     if (n < 0 || (size_t)n >= cap) { out[0] = 0; return 0; }
     return n;
 }
+SstSceneHold sst_world_scene_hold(bool progress, bool boss, bool trial, bool event, bool paused, bool safe_action) {
+    if (!progress) return SST_SCENE_HOLD_PROGRESS;
+    if (boss) return SST_SCENE_HOLD_BOSS;
+    if (trial) return SST_SCENE_HOLD_TRIAL;
+    if (event) return SST_SCENE_HOLD_EVENT;
+    if (paused) return SST_SCENE_HOLD_PAUSED;
+    return safe_action ? SST_SCENE_HOLD_NONE : SST_SCENE_HOLD_ACTION;
+}
+const char *sst_world_scene_hold_name(SstSceneHold hold) {
+    static const char *const names[SST_SCENE_HOLD_COUNT] = {
+        "none", "progress", "boss", "trial", "event", "paused", "action", "table", "backup"};
+    return (unsigned)hold < SST_SCENE_HOLD_COUNT ? names[hold] : "?";
+}
+static int scene_line(char *out, size_t cap, const char *verb, unsigned id, const char *reason) {
+    if (!out || !cap) return 0;
+    out[0] = 0;
+    if (id >= SST_WORLD_BITS || !verb) return 0;
+    int n = snprintf(out, cap, "[sst-world] %s kind=%u id=%u table=%u bit=%u%s%s\n", verb,
+                     (unsigned)SST_WORLD_SCENE, id, id / 128, id % 128, reason ? " reason=" : "", reason ? reason : "");
+    if (n < 0 || (size_t)n >= cap) { out[0] = 0; return 0; }
+    return n;
+}
+int sst_world_scene_trace_line(char *out, size_t cap, const char *verb, unsigned id) {
+    if (verb && strcmp(verb, "sent") && strcmp(verb, "received")) verb = NULL;
+    return scene_line(out, cap, verb, id, NULL);
+}
+int sst_world_scene_held_line(char *out, size_t cap, unsigned id, SstSceneHold hold) {
+    if (hold == SST_SCENE_HOLD_NONE || (unsigned)hold >= SST_SCENE_HOLD_COUNT) { if (out && cap) out[0] = 0; return 0; }
+    return scene_line(out, cap, "held", id, sst_world_scene_hold_name(hold));
+}
+bool sst_scene_held_note(SstSceneHeldLog *log, unsigned id, SstSceneHold hold) {
+    if (!log || id >= SST_WORLD_BITS || (unsigned)hold >= SST_SCENE_HOLD_COUNT) return false;
+    if (log->reason[id] == (uint8_t)hold) return false;
+    log->reason[id] = (uint8_t)hold;
+    return hold != SST_SCENE_HOLD_NONE;
+}
 uint16_t sst_world_scene_rose(uint16_t before, uint16_t now, bool primed, bool encounter) {
     return primed && !encounter ? (uint16_t)(now & ~before) : 0;
 }

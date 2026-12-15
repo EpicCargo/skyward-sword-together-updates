@@ -1,0 +1,104 @@
+From 346054276db2a64a767f4870570c90f9e1962c97 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Tue, 15 Dec 2026 18:00:38 -0500
+Subject: [PATCH] SST_TRACE scene switch sent, received and held lines
+
+Live queue 28 (gate_harp_switch) could not tell where scene id 1301 stopped.
+The host now logs 'sent kind=2' when it learns a rise, the receiver logs
+'received kind=2' once per id and 'held kind=2 ... reason=R' once per id and
+reason while the switch stays pending. apply is unchanged: it is now
+computed as sst_world_scene_hold(...) == NONE.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/hle/sst_world.c | 35 ++++++++++++++++++++++++++++-------
+ 1 file changed, 28 insertions(+), 7 deletions(-)
+
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index 8bb7f2c..0d27915 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -258,8 +258,19 @@ static bool key_pieces_complete(void) {
+     return f.mgr && r8(f.defs + 505 * 2) == 60 && r8(f.defs + 505 * 2 + 1) == 3 &&
+         (r16(f.raw + 120) & 15) == 5;
+ }
++static uint8_t scene_received_logged[SST_WORLD_BYTES]; // SST_TRACE: one received line per id until applied
++static SstSceneHeldLog scene_held_log;                  // SST_TRACE: one held line per id and reason
++static void scene_trace(const char *verb, unsigned id) {
++    char text[96];
++    if (ENV("SST_TRACE") && sst_world_scene_trace_line(text, sizeof text, verb, id)) LOG("%s", text);
++}
+ static void incoming(uint8_t k, uint16_t b, uint8_t v, uint16_t from, void *u) {
+-    (void)from; (void)u; sst_world_receive(&world, k, b, v);
++    (void)from; (void)u;
++    if (sst_world_receive(&world, k, b, v) && k == SST_WORLD_SCENE && b < SST_WORLD_BITS &&
++        !(scene_received_logged[b / 8] & (1u << (b % 8)))) {
++        scene_received_logged[b / 8] |= (uint8_t)(1u << (b % 8));
++        scene_trace("received", b);
++    }
+ }
+ static void discard_flag(uint8_t k, uint16_t b, uint8_t v, uint16_t from, void *u) {
+     (void)k; (void)b; (void)v; (void)from; (void)u;
+@@ -395,7 +406,14 @@ static void catchup_send(unsigned id, void *u) {
+     if (id / 128 == ((CatchupSend *)u)->table && !history_disabled)
+         sst_scene_history_record(&scene_history, &world, id);
+ }
+-static void tables(uint64_t fm, bool apply, bool boss, bool announce) {
++static void scene_held(unsigned id, SstSceneHold hold) {
++    if (hold == SST_SCENE_HOLD_NONE) scene_received_logged[id / 8] &= (uint8_t)~(1u << (id % 8));
++    if (!sst_scene_held_note(&scene_held_log, id, hold) || !ENV("SST_TRACE")) return;
++    char text[112];
++    if (sst_world_scene_held_line(text, sizeof text, id, hold)) LOG("%s", text);
++}
++static void tables(uint64_t fm, SstSceneHold hold, bool boss, bool announce) {
++    bool apply = hold == SST_SCENE_HOLD_NONE;
+     uint64_t sm = r64(SCENE_MGR);
+     if (!ptr(sm, 0x50)) { scene_primed = false; return; }
+     unsigned si = r16(sm + 0x4a); uint64_t sr = r64(sm + 8);
+@@ -422,19 +440,21 @@ static void tables(uint64_t fm, bool apply, bool boss, bool announce) {
+             unsigned id = t * 128 + w * 16 + bit; uint16_t mask = 1u << bit;
+             if ((rose & mask) && sst_world_learn(&world, SST_WORLD_SCENE, id)) {
+                 sst_net_send_flag(SST_WORLD_SCENE, id, 1);
++                scene_trace("sent", id);
+                 // Durable proof requires the source table's live metadata too.
+                 if(t==si && !history_disabled)sst_scene_history_record(&scene_history,&world,id);
+             }
+             // Wait for local metadata to protect personal container receipts before switching
+             // their scene table. Dungeon inventory is exclusively handled by chest transactions.
+-            if (!apply || t != si || !sst_world_pending(&world, SST_WORLD_SCENE, id)) continue;
++            if (!sst_world_pending(&world, SST_WORLD_SCENE, id)) continue;
++            if (!apply || t != si) { scene_held(id, !apply ? hold : SST_SCENE_HOLD_TABLE); continue; }
+             uint64_t live = sr + w * 2; bool wrote = false;
+             if (!(r16(sa) & mask) || !(r16(live) & mask)) {
+-                if (!backup(fm)) continue;
++                if (!backup(fm)) { scene_held(id, SST_SCENE_HOLD_BACKUP); continue; }
+                 w16(sa, r16(sa) | mask); w16(live, r16(live) | mask);
+                 *(uint8_t *)(uintptr_t)(sm + 0x4c) = 1; applied++; wrote = true;
+             }
+-            sst_world_applied(&world, SST_WORLD_SCENE, id);
++            sst_world_applied(&world, SST_WORLD_SCENE, id); scene_held(id, SST_SCENE_HOLD_NONE);
+             if (ENV("SST_TRACE")) {
+                 char text[96];
+                 if (sst_world_scene_applied_line(text, sizeof text, id, wrote)) LOG("%s", text);
+@@ -3041,7 +3061,8 @@ void sst_world_game_tick(Cpu *c) {
+     if (raw_boss) boss_latch = true;
+     else if (!event && safe_action(l.pose.action)) boss_latch = false;
+     sst_world_status_set(boss, applied, enemy_updates, NULL);
+-    bool apply = progress && !boss && !trial && !event && !paused && safe_action(l.pose.action);
++    SstSceneHold scene_hold = sst_world_scene_hold(progress, boss, trial, event, paused, safe_action(l.pose.action));
++    bool apply = scene_hold == SST_SCENE_HOLD_NONE; // progress && !boss && !trial && !event && !paused && safe action
+     uint32_t load = r32(pl + 8);
+     pickup_tick(c,l,fm,!boss && !trial && !event && !paused && safe_action(l.pose.action));
+     prop_tick(l, load, !boss && !trial && !event && !paused, !boss && !trial && (event || paused));
+@@ -3100,7 +3121,7 @@ void sst_world_game_tick(Cpu *c) {
+         logical_flags(c, flags(STORY_MGR, 1202, 128), SST_WORLD_STORY, apply, fm);
+         logical_flags(c, flags(ITEM_MGR, 510, 64), SST_WORLD_ITEM, apply, fm);
+     }
+-    if (progress) tables(fm, apply, boss || trial, announce);
++    if (progress) tables(fm, scene_hold, boss || trial, announce);
+     if ((announce || history_announce_pending) && progress && !boss && !trial) {
+         history_announce_pending=false;sst_world_announce(&world);
+     }
+-- 
+2.43.0
+

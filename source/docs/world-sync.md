@@ -506,7 +506,11 @@ Live check (debug data on, copies of saves, `SST_TRACE=1`; replaces the recipe b
    is in that table. The guest then plays the Ballad at the pedestal; pass and fail as above. The
    command only sets the switch, so the host gets no cutscene from it. Use a fresh save copy and
    session: a switch the session already knows (or once set, then cleared and set again) is not
-   sent a second time, so a missing guest line then proves nothing.
+   sent a second time, so a missing guest line then proves nothing. Both players must be out of
+   the room's arrival dialogue first (live queue 28, 2026-12-15: the guest sat in it, so the
+   switch stayed pending; a switch is never applied during a cutscene or dialogue). Engine 0142
+   trace lines tell the stages apart: host `sent kind=2 id=I`, guest `received kind=2 id=I`, then
+   `applied ...` or `held kind=2 id=I ... reason=<event|paused|action|boss|trial|progress|table|backup>`.
 
 #### Static data read 2026-12-14 (game files read only, nothing copied into the tree)
 
