@@ -350,7 +350,9 @@ jobs:
           python3 scripts/resource_runner.py --rss-mib 512 --available-mib 6144 --nice 10 --seconds 180 \
             --lock build/linux-interface-check.lock -- \
             python3 -m unittest discover -s scripts/tests -p test_linux_runtime_ci.py -v
-      - name: Build only the Linux runtime with one compiler
+      # Also builds sst-session-host and sst-network-check (client/Makefile, Windows job's flags) into the
+      # artifact, its ARTIFACT-SHA256.json and BUILD-RECEIPT.json, mirroring the Windows artifact.
+      - name: Build only the Linux runtime and network helpers with one compiler
         run: |
           python3 scripts/resource_runner.py --rss-mib 4096 --available-mib 6144 --seconds 1800 \
             --nice 10 --lock build/developer-build.lock -- \
@@ -359,7 +361,7 @@ jobs:
       - name: Show build and interface logs on failure
         if: failure()
         run: |
-          for log in build/linux-runtime-ci/interfaces.log build/linux-runtime-ci/build.log; do
+          for log in build/linux-runtime-ci/interfaces.log build/linux-runtime-ci/build.log build/linux-runtime-ci/helpers.log; do
             if [ -f "$log" ]; then
               echo "::group::last 200 lines of $log"
               tail -n 200 "$log"
@@ -377,6 +379,7 @@ jobs:
           path: |
             source/build/linux-runtime-ci/interfaces.log
             source/build/linux-runtime-ci/build.log
+            source/build/linux-runtime-ci/helpers.log
           if-no-files-found: warn
           retention-days: 7
       - name: Refuse game data, keys, saves and personal paths in the artifact

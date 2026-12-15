@@ -15,11 +15,14 @@ import re
 import shutil
 import subprocess
 
-from linux_link_interfaces import build_interfaces, load_interfaces, validate_runtime
+from linux_link_interfaces import build_interfaces, inspect_elf, load_interfaces, validate_runtime
 
 ROOT = Path(__file__).resolve().parents[1]
 SDK = ROOT / 'third_party/windows-build-headers-v202'
 INTERFACES = ROOT / 'third_party/linux-link-interfaces-v202.json'
+# Launcher network helpers, as in the Windows artifact; launcher/publish.py packages them for Linux.
+HELPERS = ('sst-session-host', 'sst-network-check')
+HELPER_LIBRARIES = frozenset(('libc.so.6', 'libm.so.6', 'libpthread.so.0'))
 
 def sha(path):
     with Path(path).open('rb') as stream:
@@ -32,6 +35,24 @@ def inputs():
     headers = sdk.verify_sdk()
     config = load_interfaces(INTERFACES)
     return headers, config
+
+def validate_helper(elf):
+    """A helper runs on any glibc x86-64 system: only libc/libm/libpthread, no search path."""
+    if not set(elf['needed']) <= HELPER_LIBRARIES or elf['has_runtime_search_path']:
+        raise ValueError('Network helper must link only glibc system libraries without a search path')
+    return elf
+
+def build_helpers(work):
+    """The client helpers with the Windows job's flags (minus its Windows-only -static/-D_CRT_RAND_S)."""
+    helpers = work / 'helpers'
+    with (work / 'helpers.log').open('x') as log:
+        subprocess.run(['make', '-C', str(ROOT / 'client'), '-j1', 'B=' + str(helpers), 'CC=clang',
+            'CFLAGS=-O2 -g -std=c11 -D_GNU_SOURCE -Wall -Wextra', 'LDLIBS=-lpthread -lm',
+            *(str(helpers / name) for name in HELPERS)],
+            env=dict(os.environ, MAKEFLAGS='', MFLAGS=''), stdout=log, stderr=subprocess.STDOUT, check=True, timeout=600)
+    for name in HELPERS:
+        validate_helper(inspect_elf(helpers / name))
+    return helpers
 
 def native_identity():
     state = json.loads((ROOT / 'validation/native-source.json').read_text())
@@ -73,9 +94,12 @@ def build():
     elf = validate_runtime(binary, config)
     if any(output.rglob('skygame*')):
         raise RuntimeError('Unexpected game library output')
+    helpers = build_helpers(work)
     artifacts = work / 'artifacts'
     artifacts.mkdir()
     shutil.copyfile(binary, artifacts / 'skyrecomp')
+    for name in HELPERS:
+        shutil.copyfile(helpers / name, artifacts / name)
     shutil.copytree(SDK / 'licenses', artifacts / 'licenses')
     shutil.copyfile(ROOT / 'ENGINE-LICENSE', artifacts / 'licenses/SkyRecomp-LICENSE.txt')
     for source in (engine / 'third_party').rglob('*'):
@@ -95,12 +119,15 @@ def build():
         compiler=subprocess.check_output(['clang', '--version'], text=True).splitlines()[0],
         compiler_jobs=1, machine=elf['machine'], elf=elf,
         gamelib_id=re.search(r'^GAMELIB_ID \?= (\w+)', (engine / 'Makefile').read_text(), re.M)[1],
-        binary_sha256=sha(artifacts / 'skyrecomp'), link_interfaces_packaged=False,
+        binary_sha256=sha(artifacts / 'skyrecomp'),
+        artifacts={n:dict(sha256=sha(artifacts / n), bytes=(artifacts / n).stat().st_size) for n in ('skyrecomp', *HELPERS)},
+        link_interfaces_packaged=False,
         real_dependency_implementations_packaged=False, game_files_used=False,
         game_library_built=False, runtime_executed=False, game_launched=False, installed=False, release_feed_updated=False)
     (artifacts / 'BUILD-RECEIPT.json').write_text(json.dumps(report, indent=2) + '\n')
     (artifacts / 'README-ci.txt').write_text(
         'SST Linux runtime validation artifact.\n'
+        'Network helpers sst-session-host and sst-network-check are built from the same tree (glibc only).\n'
         'Compiled against frozen public headers and versioned ELF link interfaces.\n'
         'The link interfaces have trap bodies and are deliberately NOT included.\n'
         'Execution requires the real dependency libraries identified in BUILD-RECEIPT.json.\n'

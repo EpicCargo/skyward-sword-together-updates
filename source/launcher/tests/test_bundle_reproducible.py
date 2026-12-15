@@ -257,6 +257,76 @@ class PublisherErrors(unittest.TestCase):
         self.assert_plain_failure(self.release(), 'finalized.json', 'make-verification.py')
 
 
+class BundleFailureLeavesOutUnchanged(unittest.TestCase):
+    """build_bundle.py failing after its first output (here: the Linux runtime, after the Windows
+    runtime ZIP) leaves --out exactly as it was: no partial assets, pre-existing files untouched."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix='sst-bundle-fail-')
+        self.base = Path(self.temporary.name)
+        self.root = self.base / 'project'
+        make_root(self.root)
+        # Passes the up-front input check but fails inside linux_release, after windows_release wrote.
+        (self.root / 'launcher/sst_online_init.py').unlink()
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def bundle(self, out):
+        return subprocess.run([sys.executable, '-I', str(self.root / 'launcher/build_bundle.py'),
+                               '--windows', str(self.root / 'windows.zip'),
+                               '--linux', str(self.root / 'engine/build/skyrecomp'), '--out', str(out),
+                               '--id', 'dry-1', '--sequence', '1', '--protocol', '47'],
+                              cwd=self.root, capture_output=True, text=True, timeout=60)
+
+    def snapshot(self, folder):
+        return {p.relative_to(folder).as_posix(): p.read_bytes() for p in sorted(folder.rglob('*')) if p.is_file()}
+
+    def test_existing_out_keeps_only_its_own_files(self):
+        out = self.base / 'out'
+        out.mkdir()
+        (out / 'keep.txt').write_bytes(b'mine\n')
+        (out / 'sst-updates.json').write_bytes(b'{"older": true}\n')
+        before = self.snapshot(out)
+        result = self.bundle(out)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('companion modules', result.stderr)
+        self.assertEqual(self.snapshot(out), before)
+        self.assertEqual(sorted(p.name for p in self.base.iterdir()), ['out', 'project'])
+
+    def test_new_out_is_not_left_behind(self):
+        out = self.base / 'fresh' / 'out'
+        result = self.bundle(out)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertFalse(out.exists() and any(out.iterdir()))
+        self.assertFalse(out.parent.exists() and any(p.name != 'out' for p in out.parent.iterdir()))
+
+    def test_existing_out_receives_assets_on_success(self):
+        (self.root / 'launcher/sst_online_init.py').write_bytes((SOURCE / 'launcher/sst_online_init.py').read_bytes())
+        out = self.base / 'out'
+        out.mkdir()
+        (out / 'keep.txt').write_bytes(b'mine\n')
+        result = self.bundle(out)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((out / 'keep.txt').read_bytes(), b'mine\n')
+        sums = (out / 'SHA256SUMS.txt').read_text()
+        self.assertIn('  keep.txt\n', sums)
+        self.assertIn('  SST-Launcher-Linux.zip\n', sums)
+        self.assertEqual(sorted(p.name for p in self.base.iterdir()), ['out', 'project'])
+
+    def test_name_collision_in_out_writes_nothing(self):
+        (self.root / 'launcher/sst_online_init.py').write_bytes((SOURCE / 'launcher/sst_online_init.py').read_bytes())
+        out = self.base / 'out'
+        out.mkdir()
+        (out / 'SST-Launcher.py').write_bytes(b'older\n')
+        before = self.snapshot(out)
+        result = self.bundle(out)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertNotIn('Traceback', result.stderr)
+        self.assertEqual(self.snapshot(out), before)
+        self.assertEqual(sorted(p.name for p in self.base.iterdir()), ['out', 'project'])
+
+
 class ZipAddTests(unittest.TestCase):
     def test_source_date_epoch_sets_the_member_time(self):
         with tempfile.TemporaryDirectory() as folder:

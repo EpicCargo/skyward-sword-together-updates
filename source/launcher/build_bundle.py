@@ -119,7 +119,7 @@ def missing_inputs(root:Path,windows:Path,linux:Path)->list:
             (root/'.deps/sst-launcher/python-windows/pythonw.exe','the embedded Windows Python (.deps/sst-launcher/python-windows)'),
             (root/'.deps/sst-launcher/ca-bundle.pem','a current public PEM CA bundle'),
             (root/'build/SST-Update-and-Play.exe','the launcher exe (build it from launcher/bootstrap_windows.c, see launcher/README.txt)'),
-            (root/'client/build/sst-session-host','the Linux online helper (make -C client build/sst-session-host)'),
+            (root/'client/build/sst-session-host','the Linux online helper (from the CI linux-runtime artifact, or make -C client build/sst-session-host)'),
             (root/'scripts/package_guard.py','the package guard'),
             *((root/'engine'/name,'the restored engine (scripts/restore-engine.py)') for name in
               ('runtime/cpu.h','runtime/simd.h','runtime/simd_fp.h','runtime/gamelib.h','tools/gamelib_entry.c','runtime/hle/hle_symbols.txt'))]
@@ -131,7 +131,32 @@ def main():
     try:linux_generator(ROOT)  # (the pinned Linux game code generator sources, before any output is written)
     except updater.UpdateError as error:missing.append(str(error))
     if missing:raise updater.UpdateError('Nothing was built; these inputs are missing: '+'; '.join(missing))
-    windows=a.windows;runtime=ROOT/'.deps/sst-launcher/python-windows';out.mkdir(parents=True,exist_ok=True)
+    if out.is_symlink() or (out.exists() and not out.is_dir()):raise updater.UpdateError(f'--out {out} must be a folder.')
+    out.parent.mkdir(parents=True,exist_ok=True)
+    # Every asset is written to a private folder beside --out and moved in only after all of them
+    # passed; a failure leaves --out exactly as it was (pre-existing files are never touched).
+    staging=Path(tempfile.mkdtemp(prefix='.'+out.name+'.partial-',dir=out.parent))
+    umask=os.umask(0);os.umask(umask);staging.chmod(0o777&~umask)  # a fresh --out gets mkdir's usual mode
+    try:build(a,staging,out)
+    finally:shutil.rmtree(staging,ignore_errors=True)
+
+def deliver(staging:Path,out:Path):
+    """Move the finished assets into --out; refuse (nothing moved) if a name is already taken there."""
+    names=sorted(p.name for p in staging.iterdir())
+    if not out.exists():staging.rename(out);return
+    taken=[n for n in names if (out/n).exists() or (out/n).is_symlink()]
+    if taken:raise updater.UpdateError(f'{out} already has '+', '.join(taken)+'; nothing was written there. Use a fresh --out.')
+    moved=[]
+    try:
+        for n in names:
+            if (out/n).exists() or (out/n).is_symlink():raise updater.UpdateError(f'{out/n} appeared during the build; nothing was kept.')
+            (staging/n).rename(out/n);moved.append(n)
+    except BaseException:
+        for n in moved:(out/n).rename(staging/n)
+        raise
+
+def build(a,out:Path,final:Path):
+    windows=a.windows;runtime=ROOT/'.deps/sst-launcher/python-windows'
     # The embedded runtime is copied with links dereferenced; check it first.
     enforce_clean(runtime,'Embedded launcher Python')
     # Preserve source release ZIPs; publish update-friendly names with a separate manifest.
@@ -161,8 +186,18 @@ def main():
     with zipfile.ZipFile(source,'w',zipfile.ZIP_DEFLATED) as z:
         for p in sorted(source_files(ROOT/'launcher')):zip_add(z,p.relative_to(ROOT).as_posix(),p,executable=False)
     enforce_clean(out,'Launcher release folder')
-    (out/'SHA256SUMS.txt').write_text(''.join(updater.digest(p)+'  '+p.name+'\n' for p in sorted(out.iterdir()) if p.is_file()))
-    print(json.dumps({'output':str(out),'windows_launcher_bytes':(out/'SST-Launcher-Windows.zip').stat().st_size,'linux_launcher_bytes':(out/'SST-Launcher-Linux.zip').stat().st_size,'runtime':a.id,'protocol':a.protocol},indent=2))
+    # SHA256SUMS.txt lists every file the finished --out will hold, pre-existing ones included.
+    files={p.name:p for p in out.iterdir() if p.is_file()}
+    if final.is_dir():
+        enforce_clean(final,'Launcher release folder')
+        for p in final.iterdir():
+            if p.is_file() and p.name not in files:files[p.name]=p
+    taken=[n for n in sorted(files) if final.is_dir() and files[n].parent==out and ((final/n).exists() or (final/n).is_symlink())]
+    if taken:raise updater.UpdateError(f'{final} already has '+', '.join(taken)+'; nothing was written there. Use a fresh --out.')
+    if 'SHA256SUMS.txt' in files:raise updater.UpdateError(f'{final} already has SHA256SUMS.txt; nothing was written there. Use a fresh --out.')
+    (out/'SHA256SUMS.txt').write_text(''.join(updater.digest(files[n])+'  '+n+'\n' for n in sorted(files)))
+    deliver(out,final)
+    print(json.dumps({'output':str(final),'windows_launcher_bytes':(final/'SST-Launcher-Windows.zip').stat().st_size,'linux_launcher_bytes':(final/'SST-Launcher-Linux.zip').stat().st_size,'runtime':a.id,'protocol':a.protocol},indent=2))
 
 if __name__=='__main__':
     try:main()

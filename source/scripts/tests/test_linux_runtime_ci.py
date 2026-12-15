@@ -65,6 +65,30 @@ class MetadataContracts(unittest.TestCase):
             with self.assertRaises(ValueError):
                 inspect_elf(path)
 
+def runtime_ci():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('linux_runtime_ci', SCRIPTS / 'build-linux-runtime-ci.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+class HelperContracts(unittest.TestCase):
+    """The Linux artifact ships the launcher's network helpers, as the Windows artifact does."""
+    def test_artifact_names_match_what_publish_packages(self):
+        ci = runtime_ci()
+        self.assertEqual(ci.HELPERS, ('sst-session-host', 'sst-network-check'))
+        publish = (SCRIPTS.parent / 'launcher/publish.py').read_text()
+        for name in ci.HELPERS:
+            self.assertIn("project/'client/build/%s'" % name, publish)
+
+    def test_helper_must_link_only_glibc(self):
+        ci = runtime_ci()
+        ok = dict(needed=['libm.so.6', 'libc.so.6'], has_runtime_search_path=False)
+        self.assertIs(ci.validate_helper(ok), ok)
+        for bad in (dict(ok, needed=['libc.so.6', 'libSDL3.so.0']), dict(ok, has_runtime_search_path=True)):
+            with self.assertRaises(ValueError):
+                ci.validate_helper(bad)
+
 @unittest.skipUnless(os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('SST_RESOURCE_RUNNER_PID'),
                      'Real ELF compiler fixture runs inside the guarded Linux CI job')
 class RealElfContracts(unittest.TestCase):

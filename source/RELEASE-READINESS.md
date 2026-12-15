@@ -131,11 +131,11 @@ Inputs were the CI `windows-runtime` and `linux-runtime` artifacts from run 4950
 **Blockers, in order:**
 1. The guard false positive is fixed on this branch, with tests. Until the re-freeze, `verify-source.py` on this branch fails with a checksum mismatch, as expected. A release still needs a re-freeze (`SOURCE-SHA256.json`), then a new CI run, then steps 3 to 7 again.
 2. Live-queue receipts for the new exe (step 4).
-3. Step 5's Linux `sst-session-host` must be built from the frozen tree; CI does not ship it.
+3. Fixed: the CI `linux-runtime` artifact now ships `sst-session-host` and `sst-network-check` (with hashes in its receipt and `ARTIFACT-SHA256.json`); step 5 copies them from there.
 4. The `--publish` prerequisites are missing from the shared cache: the pinned `gh` under `.deps/sst-launcher/` (or pass `--gh`) and `ca-bundle.pem`. `build/SST-Update-and-Play.exe` must be cross-built.
 5. Feed signing is still an open owner decision.
 
-A failed `build_bundle.py` leaves partial assets in `--out`. `github_publish` guards the whole folder before any upload, so they cannot ship, but use a fresh `--out`.
+Fixed: `build_bundle.py` now writes to a hidden folder beside `--out` and moves the assets in only on success. A failure leaves `--out` unchanged, and a name already taken in `--out` is refused.
 
 ## 5. Known limits
 

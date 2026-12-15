@@ -134,8 +134,10 @@ file is on the repository's default branch: merge it there first, then dispatch 
    `--network-dir <folder>` and refuses otherwise; the local `build/windows-network` is never used.
 4. Stage that same `skyrecomp.exe` (the package's, or `make-playtest.py --ci-artifact`) for the
    live queue and run `live-queue.py` on Windows; keep its `live-queue-results/<run>/summary.json`.
-5. Build the Linux runtime `engine/build/skyrecomp` and, for online packages,
-   `client/build/sst-session-host` from the same tree.
+5. Take the Linux runtime and helpers from the same commit's CI `linux-runtime-<commit>` artifact
+   (`skyrecomp`, `sst-session-host`, `sst-network-check`; jobs before 2026-12-15 lack the helpers),
+   check them against its `ARTIFACT-SHA256.json`, and copy them to `engine/build/skyrecomp` and
+   `client/build/` (where `release.py` and `build_bundle.py` read them).
 6. Write the verification folder: `python3 scripts/make-verification.py --artifact <artifact>
    --live-summary <summary.json> --package build/dist/<new>.zip --out build/verification/<batch>`.
    It refuses if the artifact or tree differs from `SOURCE-SHA256.json`, if any required live item
