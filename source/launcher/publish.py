@@ -110,7 +110,7 @@ def github_publish(gh:Path,repo:str,folder:Path,tag:str,title:str,notes:str|None
     if not exists.returncode and json.loads(exists.stdout)['isPrivate']:raise UpdateError('The selected repository is private. It was left unchanged; use a dedicated public update repository.')
     if exists.returncode:
         subprocess.run([str(gh),'repo','create',repo,'--public','--description','Verified Skyward Sword Together testing releases. No game files, console keys or saves.','--add-readme'],check=True)
-    note=folder/'release-notes.txt';note.write_text(notes or 'Skyward Sword Together testing build.\n\nExtract SST-Launcher-Windows.zip once and open SST Update and Play.exe.\nGame files and saves are not included. Boss/miniboss sync remains OFF.\nFull campaign, actual Windows hardware and separate-PC internet remain unverified.\n\nFuture builds: click Update & Play. Friends should use the same runtime build/protocol.\n',encoding='utf-8')
+    note=folder/'release-notes.txt';note.write_text(notes or 'Skyward Sword Together testing build.\n\nExtract SST-Launcher-Windows.zip once and open SST Update and Play.exe.\nGame files and saves are not included. Boss/miniboss sync remains OFF.\nFull campaign and separate-PC internet play remain unverified.\n\nFuture builds: click Update & Play. Friends should use the same runtime build/protocol.\n',encoding='utf-8')
     assets=[p for p in folder.iterdir() if p.is_file() and p.name!='release-notes.txt']
     # Draft keeps the latest update feed unchanged until every verified asset is uploaded.
     subprocess.run([str(gh),'release','create',tag,'--repo',repo,'--draft','--title',title,'--notes-file',str(note),*[str(p) for p in assets]],check=True)
@@ -129,4 +129,6 @@ def main():
         if not a.gh:p.error('--gh is required for publishing')
         github_publish(a.gh,a.repo,a.out,'sst-'+a.id,'SST '+a.id)
 
-if __name__=='__main__':main()
+if __name__=='__main__':
+    try:main()
+    except UpdateError as error:sys.exit('publish.py: '+str(error))

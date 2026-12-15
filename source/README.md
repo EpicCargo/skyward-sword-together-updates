@@ -4,7 +4,7 @@ New to the mod? Start with [playing together](docs/playing.md): install, joining
 
 Last reviewed 2026-12-11.
 
-**Current branch (2026-12-11):** protocol 47, engine patches 0001–0103; see [COOP-REMAINING.md](COOP-REMAINING.md) for status and [docs/playing.md](docs/playing.md) for players. All live evidence so far is two full clients on one Windows PC; a two-PC internet session has not been run with current builds. The "What's new on wip/skel59" section below is current; the other paragraphs describe earlier snapshots.
+**Current branch (2026-12-14):** protocol 47, engine patches 0001–0135; see [COOP-REMAINING.md](COOP-REMAINING.md) for status and [docs/playing.md](docs/playing.md) for players. All live evidence so far is two full clients on one Windows PC; a two-PC internet session has not been run with current builds. The "What's new on wip/skel59" section below is current; the other paragraphs describe earlier snapshots.
 
 Patch48 adds Vulkan sampling for the observed fragment-stage 2D texture handles. Synthetic GPU readback and compiler regressions pass; native co-op gameplay acceptance remains pending. Metal bindless sampling remains unsupported. See [the test scope and reproduction](docs/bindless-texture-test.md).
 
@@ -16,7 +16,7 @@ Patch49 also preserves the final command name in newline-terminated live test sc
 
 ## What's new on wip/skel59
 
-Branch `wip/skel59-20261208` adds engine patches 0052–0103 and client work on top of the earlier snapshots. "Live" means seen with two full clients on one native Windows PC (`run-windows-pair.py`); "CPU" means sanitized client, host, relay or soak tests without the game. Status follows [COOP-REMAINING.md](COOP-REMAINING.md) as of 2026-12-11.
+Branch `wip/skel59-20261208` adds engine patches 0052–0135 and client work on top of the earlier snapshots. "Live" means seen with two full clients on one native Windows PC (`run-windows-pair.py`); "CPU" means sanitized client, host, relay or soak tests without the game. Status follows [COOP-REMAINING.md](COOP-REMAINING.md) as of 2026-12-11.
 
 - **Streamed skeletons (SKEL 0x12).** Each client sends its own solved Link skeleton; viewers rebuild it with their own copy of the models from their own romfs. Live: the remote Link walks and idles from its streamed skeleton with no head nodding, the first-person peer is visible and textured, sword swings render, and a cold guest sees the host's carry pose with the pot (receipt `validation/windows-skel59-live-20261209.json`). Cutscenes and death transitions are not yet fully live-tested. See [streamed skeletons](docs/streamed-skeletons.md).
 - **Enemy reconciliation (patches 0053, 0068).** Followers keep the enemy's native animation and only correct drift instead of overwriting its transform every tick. Live in Faron Woods; the motion owner is sticky (protocol 46).

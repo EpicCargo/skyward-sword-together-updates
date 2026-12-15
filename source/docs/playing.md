@@ -12,7 +12,9 @@ their own save"); COOP-REMAINING.md priority 1 ("A real two-PC internet session 
 ## Install and update
 
 1. Extract the whole `SST-Launcher-Windows.zip` once and open **SST Update and Play.exe**.
-   On Linux, extract `SST-Launcher-Linux.zip` and open `Start SST.sh` (needs Python 3).
+   On Linux, extract `SST-Launcher-Linux.zip` and open `Start SST.sh` (needs Python 3). The Linux
+   package does not ship the game code builder yet, so first setup on Linux is expected to stop
+   with a message that the builder is missing (not yet tried).
 2. Under **Game folder & settings**, choose your **Prepared game folder** (see
    [The game folder](#the-game-folder)) and a **Save and settings folder**. Game files are never
    downloaded or included. To keep older SST saves, choose the existing SST folder that holds
@@ -29,15 +31,17 @@ their own save"); COOP-REMAINING.md priority 1 ("A real two-PC internet session 
 SST needs your own copy of Skyward Sword HD version 1.0.0 (without updates). The folder you choose
 must contain exactly these two things side by side:
 
-- an `exefs` folder with a file named `main` inside it (`exefs/main`);
+- an `exefs` folder with the files `main`, `sdk`, `subsdk0` and `subsdk1` inside it (copy the whole
+  folder; first setup builds the game code from all four);
 - a file named `romfs.bin` (the packed romfs as one file, not a `romfs` folder).
 
 Choose that folder itself, not the `exefs` folder and not the folder above it. The launcher does
 not accept an `.nsp` or `.xci` file or an extracted `romfs` folder in its place. SST does not
-provide or download game files: prepare the folder from your own copy of the game as the
-SkyRecomp engine README bundled with the runtime describes (it ships no game files; see its
-setup steps; the upstream repository has been offline since 2026-12-10). First setup writes the game code library (`skygame.dll` on
-Windows, `skygame.so` on Linux) into this folder.
+provide or download game files, and it includes no tools or instructions for dumping your copy:
+prepare the folder from your own copy of the game with your own tools. (The SkyRecomp upstream
+repository, which described this step, has been offline since 2026-12-10.) A path copied with
+Explorer's Copy as path can be pasted as it is, quotes included. First setup writes the game
+code library (`skygame.dll` on Windows, `skygame.so` on Linux) into this folder.
 
 ### If the first start fails
 
@@ -52,8 +56,9 @@ The launcher says what went wrong in one sentence. The usual causes:
 - **Another program is using a file / quarantined:** antivirus is scanning or removed an SST file.
   The launcher retries short locks. Otherwise add the SST folder as an antivirus exclusion and
   press **Update & Play** to repair.
-- **Game folder:** the message names the fix, for example "one folder deeper" or "you chose the
-  exefs folder". The folder must hold `exefs/main` and `romfs.bin`.
+- **Game folder:** the message names the fix, for example "one folder deeper", "you chose the
+  exefs folder" or "copy the whole exefs folder". The folder must hold `exefs` (with `main`, `sdk`,
+  `subsdk0`, `subsdk1`) and `romfs.bin`.
 - **The update server could not be reached:** no internet, or a firewall, proxy or antivirus web
   filter blocks GitHub. **Update & Play** still starts the build you already have; updating waits
   until the connection works.
@@ -240,6 +245,19 @@ Every box in **ESC -> Multiplayer**, as it is labelled there. Each choice is sav
 sst_host_lock, not in settings_save); client/src/sst_game.c g_sst defaults and settings keys.
 scripts/check-ui-strings.py fails when a tab checkbox is missing here or worded differently. -->
 
+### Starting with a switch
+
+A few options are switches such as `SST_TRACE=1` or `SST_HIDE_PEERS_IN_EVENTS=1`. The game gets
+them from the launcher, so set them before the launcher starts. Click **Close launcher** first: an
+open launcher keeps the switches it started with. Then:
+
+- Windows: open Command Prompt in the SST folder and run `set SST_TRACE=1`. In the same window,
+  type the launcher's name, SST Update and Play.exe, in double quotes and press Enter.
+- Linux: in a terminal in the SST folder, run `env SST_TRACE=1 ./Start\ SST.sh`.
+
+Logs such as `skyrecomp.log` are in your **Save and settings folder** (on Windows by default
+`user-data\skyrecomp` inside the SST folder).
+
 ## In-game notices
 
 Short messages appear on screen for about 4 seconds during gameplay. They wait while a menu,
@@ -290,7 +308,8 @@ validation/windows-live-20261211.json notices (link-lost toast seen live). -->
 
 By default teammates stay visible during your cutscenes and NPC dialogue. To hide them, tick
 **Hide teammates during my cutscenes** in **ESC -> Multiplayer**, or start the game with
-`SST_HIDE_PEERS_IN_EVENTS=1`. Either one turns it on.
+`SST_HIDE_PEERS_IN_EVENTS=1` (see [Starting with a switch](#starting-with-a-switch)). Either one
+turns it on.
 
 - It only changes your screen. Teammates still see you, and nothing else about the session changes.
 - Teammates disappear at once when your cutscene or dialogue starts and come back on the first frame
@@ -333,7 +352,6 @@ with your team before using them in a real playthrough.
 true); engine-patches/0011 and 0028 (Developer tab labels), 0125 (tab and game thread ask the client);
 docs/debug-switches.md "Developer travel tools". -->
 
-## Enemy animation sync (experimental)
 ## Enemy animation sync
 
 On by default. Each enemy's animation frame follows the player who drives that area's enemies, so a

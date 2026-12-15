@@ -148,7 +148,8 @@ class LauncherTests(unittest.TestCase):
     def test_actual_child_receives_selected_setup_jobs(self):
         # Use Python as a harmless stand-in for the game, on Windows and POSIX.
         # It receives the same command-line game directory and environment.
-        game=self.base/'prepared game';(game/'exefs').mkdir(parents=True);(game/'exefs/main').write_bytes(b'fixture');(game/'romfs.bin').write_bytes(b'fixture')
+        game=self.base/'prepared game';(game/'exefs').mkdir(parents=True);(game/'romfs.bin').write_bytes(b'fixture')
+        for name in m.EXEFS_MODULES:(game/'exefs'/name).write_bytes(b'fixture')
         (game/'__main__.py').write_text("import json,os,pathlib\npathlib.Path(os.environ['LARECOMP_DATA_ROOT'],'setup-environment.json').write_text(json.dumps({'jobs':os.environ.get('SST_BUILD_JOBS'),'data':os.environ['LARECOMP_DATA_ROOT']}))\n")
         self.app.config['game_dir']=str(game)
         with mock.patch.object(self.app,'verify_entrypoint',return_value=Path(sys.executable)),mock.patch.dict(os.environ,{'SST_BUILD_JOBS':'64'}):

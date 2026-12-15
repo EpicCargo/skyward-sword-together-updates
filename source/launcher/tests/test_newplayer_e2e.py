@@ -130,7 +130,9 @@ class Player(unittest.TestCase):
     def room(self,action,code=''):
         self.assertEqual(self.call('/api/online',{'action':action,'code':code})[0],202);return self.settle()
     def game_folder(self,where):
-        (where/'exefs').mkdir(parents=True);(where/'exefs/main').write_bytes(b'nso');(where/'romfs.bin').write_bytes(b'romfs');return where
+        (where/'exefs').mkdir(parents=True);(where/'romfs.bin').write_bytes(b'romfs')
+        for name in m.EXEFS_MODULES:(where/'exefs'/name).write_bytes(b'nso')
+        return where
     def plain(self,text):
         for bad in ('Traceback','[Errno','[WinError','urlopen','URLError','relay','runtime'):self.assertNotIn(bad,text)
         self.assertRegex(text,r'[.!?)]$')

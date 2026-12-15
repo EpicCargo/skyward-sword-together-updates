@@ -33,7 +33,9 @@ class Fixture(unittest.TestCase):
         entry={'url':zp.name,'sha256':m.digest(zp),'size':zp.stat().st_size,'manifest':mp.name,'manifest_sha256':m.digest(mp),'kind':'full'}
         m.atomic_json(self.releases/'feed.json',{'schema':1,'app':m.APP_ID,'release':{'id':rid,'sequence':sequence,'protocol':47,'platforms':{'linux-x86_64':entry}}})
     def game_folder(self,where):
-        (where/'exefs').mkdir(parents=True);(where/'exefs/main').write_bytes(b'nso');(where/'romfs.bin').write_bytes(b'romfs');return where
+        (where/'exefs').mkdir(parents=True);(where/'romfs.bin').write_bytes(b'romfs')
+        for name in m.EXEFS_MODULES:(where/'exefs'/name).write_bytes(b'nso')
+        return where
     def no_traceback(self,text):
         self.assertNotIn('Traceback',text);self.assertNotIn('[Errno',text);self.assertNotIn('[WinError',text)
 
@@ -78,6 +80,16 @@ class GameFolder(Fixture):
     def test_names_what_is_missing(self):
         half=self.base/'half';(half/'exefs').mkdir(parents=True);(half/'exefs/main').write_bytes(b'nso')
         text=self.play_error(half);self.assertIn('missing romfs.bin',text);self.assertNotIn('exefs/main and',text)
+
+    def test_exefs_with_only_main_names_the_missing_modules(self):
+        # First setup generates main, sdk, subsdk0 and subsdk1: catch a partial copy before the game starts.
+        game=self.game_folder(self.base/'SSHD');(game/'exefs/sdk').unlink();(game/'exefs/subsdk1').unlink()
+        text=self.play_error(game);self.assertIn('missing sdk and subsdk1',text);self.assertIn('whole exefs folder',text)
+    def test_quoted_path_from_copy_as_path_is_accepted(self):
+        game=self.game_folder(self.base/'My Games'/'SSHD')
+        self.app.save_config({'game_dir':'  "'+str(game)+'" ','data_dir':'"'+str(self.data)+'"'})
+        self.assertEqual(self.app.config['game_dir'],str(game));self.assertEqual(self.app.config['data_dir'],str(self.data))
+        self.assertEqual(self.app.snapshot()['game_dir_problem'],'')
 
 class NonAsciiPath(Fixture):
     app_name='Jürgen Ølsen 李小龍/SST Launcher'
@@ -146,6 +158,18 @@ class LongPaths(Fixture):
         text=str(caught.exception);self.assertIn('too long for Windows',text);self.assertIn('C:\\Games\\SST',text)
         self.assertFalse(list((self.app.root/'cache').glob('*')) if (self.app.root/'cache').exists() else [])
         self.assertIsNone(self.app.state['active'])
+    def test_release_folder_name_counts_when_longer_than_staging(self):
+        # The files end up under versions\\<release id>, which can be longer than the staging folder.
+        app=m.Launcher(self.base/'win',target_platform='windows-x86_64');base=len(str(app.root/'versions'))+2
+        name='n'*(259-base-len('.staging-xxxxxxxx'))
+        with mock.patch.object(m,'windows_path_limit',return_value=259):
+            app.check_path_lengths({name:{}},'v1')
+            with self.assertRaises(m.UpdateError):app.check_path_lengths({name:{}},'2026.12.14-b7aa4e2-coop')
+    def test_characters_outside_the_bmp_count_twice(self):
+        app=m.Launcher(self.base/'win',target_platform='windows-x86_64');base=len(str(app.root/'versions'))+2+len('.staging-xxxxxxxx')
+        with mock.patch.object(m,'windows_path_limit',return_value=259):
+            app.check_path_lengths({'a'*(259-base):{}},'v1')
+            with self.assertRaises(m.UpdateError):app.check_path_lengths({'\U0001F600'+'a'*(258-base):{}},'v1')
     def test_short_path_still_installs_under_the_limit(self):
         self.release()
         with mock.patch.object(m,'windows_path_limit',return_value=259):self.app.run('update')

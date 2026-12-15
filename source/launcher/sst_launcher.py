@@ -136,11 +136,18 @@ GAME_START_FAILURES = {
 def game_exit_message(code):
     return GAME_START_FAILURES.get(code&0xFFFFFFFF,'') if type(code) is int else ''
 
+EXEFS_MODULES = ('main','sdk','subsdk0','subsdk1')  # the game code builder generates all four (engine gamebuild.c)
+
 def game_folder_problem(folder: Path) -> str:
     """'' for a prepared game folder (exefs/main and romfs.bin), else what is wrong and what to choose."""
     ready=lambda p:(p/'exefs'/'main').is_file() and (p/'romfs.bin').is_file()
     try:
-        if ready(folder):return ''
+        if ready(folder):
+            # First setup builds game code from all four exefs modules; a folder with only main fails minutes in.
+            lost=[n for n in EXEFS_MODULES[1:] if not (folder/'exefs'/n).is_file()]
+            if not lost:return ''
+            return (f'The exefs folder in {folder} is missing {", ".join(lost[:-1])+" and "+lost[-1] if len(lost)>1 else lost[0]}. '
+                    'Copy the whole exefs folder from your game (main, sdk, subsdk0 and subsdk1), not only main.')
         if not folder.exists():return f'The game folder {folder} was not found. It may have been moved or renamed, or its drive is not connected. Choose the prepared game folder again under Game folder & settings.'
         if not folder.is_dir():return f'The game folder setting points to a file ({folder.name}). Choose the folder that contains exefs and romfs.bin.'
         if folder.name.casefold()=='exefs' and ready(folder.parent):return f'You chose the exefs folder. Choose the folder above it instead: {folder.parent}'
@@ -819,7 +826,11 @@ class Launcher:
                         parsed=urllib.parse.urlsplit(value)
                         if parsed.scheme not in {'https','http'} or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment or (parsed.scheme=='http' and parsed.hostname not in {'127.0.0.1','localhost','::1'}):raise UpdateError('The room server address must start with https:// (http:// works only for a server on this PC).')
                 elif name=='feed':location(value)
-                elif value:value=str(Path(value).expanduser().absolute())
+                else:
+                    # Explorer's "Copy as path" pastes the folder in double quotes; stray spaces come with it.
+                    value=value.strip()
+                    if len(value)>=2 and value[0]==value[-1]=='"':value=value[1:-1].strip()
+                    if value:value=str(Path(value).expanduser().absolute())
                 candidate[name]=value
         if not candidate.get('data_dir'):raise UpdateError('Choose a save/settings folder.')
         for key in ['data_dir','game_dir']:
@@ -1088,7 +1099,7 @@ class Launcher:
         manifest=validate_manifest(fetch_json(location(package['manifest'],data['_source']),self.ca,package['manifest_sha256'],channel=data['_source']))
         if not isinstance(package.get('prefix',''),str) or '\\' in package.get('prefix',''):raise UpdateError('Invalid archive prefix.')
         if manifest.get('release_id')!=release['id'] or manifest.get('platform')!=self.platform:raise UpdateError('Update manifest version mismatch.')
-        self.check_path_lengths(manifest['files'])
+        self.check_path_lengths(manifest['files'],release['id'])
         cache=self.root/'cache';cache.mkdir(exist_ok=True);archive=cache/(package['sha256']+'.zip')
         cached=archive.exists() and archive.stat().st_size==size and digest(archive)==package['sha256']
         if not cached:self.require_space(size)
@@ -1175,12 +1186,15 @@ class Launcher:
         finally:
             if stage.exists():shutil.rmtree(stage,ignore_errors=True)
 
-    def check_path_lengths(self, files):
+    def check_path_lengths(self, files, release_id=None):
         """Refuse before downloading when Windows (without long paths) could not create every file."""
         limit=windows_path_limit(self.platform)
         if not limit or not files:return
-        base=str(self.root/'versions')+'\\.staging-xxxxxxxx\\'
-        needed=len(base)+max(len(name) for name in files)
+        # Files are unpacked under versions\.staging-xxxxxxxx and then live under versions\<release id>;
+        # Windows counts UTF-16 units, so a character outside the BMP (an emoji) takes two.
+        folder=max('.staging-xxxxxxxx',str(release_id or ''),key=len)
+        width=lambda text:len(text.encode('utf-16-le','surrogatepass'))//2
+        needed=width(str(self.root/'versions')+'\\'+folder+'\\')+max(width(name) for name in [*files,'installed-manifest.json'])
         if needed>limit:
             raise UpdateError(f'The SST folder path is too long for Windows: the update needs paths of {needed} characters and Windows allows {limit}. '
                               f'{MOVE_HINT} Your installed build is unchanged.')
