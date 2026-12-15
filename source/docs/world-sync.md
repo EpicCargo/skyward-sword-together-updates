@@ -309,12 +309,12 @@ Bosses stay personal (5, 7, 11, 13, 15; triggers 136, 288, 775). Required items 
 tiers (items 9-14), Sailcloth 15, Harp 16, tablets 177-179, songs 186-193, tools and traversal
 gear by receipt, Triforces. The 120 and 22 gates hold. Open risks, most serious first:
 
-1. **Gate of Time (c). Still open; see "Gate of Time: what is known" below.** No reviewed ID
-   covers raising or opening the gate, and 136 is excluded. A live trial on 2026-12-13 found no
-   gate flag. Static data (2026-12-14) shows why: F402 has a gate actor only from layer 2 (story
-   140, shared), and the trial never set 140. 342 is the late-game layer selector, not the gate.
-   The raise most likely comes from the layer-2 harp switch, as a scene flag. No story ID is
-   recommended yet; 149 is a fallback (recipe in that section). 349, 350, 798 and 484 are shared.
+1. **Gate of Time (c). Flags found, not yet shared; see "Gate of Time: what is known" below.**
+   Story 340 = gate raised, 341 = gate opened, 132 = second Imprisoned beaten ("can target the
+   gate"). All three are unreviewed, so none is sent. The 2026-12-13 trial saw nothing because it
+   never set 140, so F402 stayed on layer 0, which has no gate actor. Sharing 340 alone could strand
+   a teammate who skips the raise scene (see the recipe). 136 is excluded; 349, 350, 798 and 484
+   are shared.
    Every player must walk through the gate to reach the ending.
 2. **Bokoblin Base (b). Gated in engine 0115, needs one live check.** A teammate's story flags
    are now held while the local inventory is temporary (`sst_world_apply_held`), the same test
@@ -425,6 +425,60 @@ appears after a win. If the fight is gone, the heart container is lost for that 
 is then a heart-container transaction, not a flag hold.
 
 ### Gate of Time: what is known
+
+#### Actor parameters and flags decoded 2026-12-14 (supersedes the reading below)
+
+Sources: the room 2 objects from the static read below, and the public SSHD randomizer
+(https://github.com/mint-choc-chip-skyblade/sshd-rando): `data/patches/startflags.yaml`
+("340 # Gate of Time raised", "132 # Can Target Gate of Time (Imp 2 defeated)", "138 # Sealed
+Temple layer 1", Sealed Grounds = scene index 10), `data/patches/eventpatches.yaml` (501-Inpa
+"Set GoT raised" = set story 340, and the harp-skip path sets scene flag 29, "obtained item scene
+flag"), and `data/patches/stagepatches.yaml` (F402 room 2: 0xFC4A on layer 2 = "Closed Gate of
+Time", 0xFC50 = "Playing BotG SwHrp", 0xFC51 = "Harp Tutorial SwHrp", 0xFC4A on layer 4 = "Open
+GoT"; F403 comment "flag 342 (Beat Sky Keep)"). The SS decomp (https://github.com/zeldaret/ss)
+still has these actors as stubs, so no field is confirmed from code.
+
+| Actor (room 2) | p1 | Decoded | Evidence |
+| --- | --- | --- | --- |
+| `TDoorB` 0xFC4A, layers 2/3/4/18, closed gate | `078aa954` | `p1 & 0x7ff` = **340**, the story flag that marks it raised | Good. Matches the randomizer's "340 = Gate of Time raised"; Impa's first line changes on 340 |
+| `TDoor` 0xFC4A/4D, layers 4-7/14/15/19, open gate | `ffe02955` | `p1 & 0x7ff` = **341**, gate opened | Good. Same field and next ID; Groose's line changes on 341 ("Zelda's on the other side of that gate") |
+| `SwHrp` 0xFC51, harp tutorial | `ff1c031d` | byte 0 = scene flag **29** (set on success), byte 2 = 0x1c (link to `Cam2Tag` `ff1c0001`) | Medium. 29 matches the randomizer's "obtained item scene flag" that leads to the Ballad (item 186) |
+| `SwHrp` 0xFC50, Ballad at the gate | `ff1d0115` | by the same layout: scene flag **21** on success, link 0x1d (`Cam2Tag` `ff1d0001`) | Weak. Inferred from the tutorial switch only |
+
+- **The raise is a story flag after all.** Playing the Ballad at the gate (scene flag 21) starts the
+  room 2 cutscene whose EVNT row carries story_flag1 = 340 and story_flag2 = 796. The randomizer
+  removes 796 there as "Imp trigger stuff", so 796 starts the second Imprisoned fight. The gate
+  actor then reads 340.
+- **Opening:** beating that Imprisoned (132) moves F402 to layer 4, where the open gate exists.
+  The strike reads scene flags 80/81 and leaves 341.
+- **342** marks Sky Keep beaten (the randomizer comment, and the top F400/F402 layer). Never share it.
+- **Correction to the bullets below:** 340 and 341 are not only dialogue checks; they are the gate
+  states. 149 is not a gate candidate.
+- **Scene flags already travel.** The mod's scene kind covers all 26 tables × 128 bits
+  (`SST_WORLD_SCENE`, id = table × 128 + bit, `sst_world_flag_allowed`). Only chest, key-piece,
+  heart and crystal receipt bits are excluded. A bit travels only when it rises live outside a
+  boss/miniboss encounter or Silent Realm (`sst_world_scene_rose`), or via the offline catch-up
+  queue. F402 is not a boss stage. If the mod's table number for the Sealed Grounds is the
+  randomizer's index 10, the Sealed Temple flags are ids 1301 (21), 1309 (29), 1360 (80) and 1361
+  (81); that table number is not verified. Old switches are not bulk-sent to a late joiner.
+
+Recommendation (not applied): the gate flag is **340**, with **341** for the opened gate. Do not
+share 340 alone. A receiver with 340 most likely skips the raise cutscene, never gets 796, never
+fights the second Imprisoned, never gets 132, and so stays on layer 2/3, where the gate cannot be
+targeted and no open gate exists. Options for the owner after the check: share 340 together with
+132 (and 341), accepting that the receiver skips that Imprisoned fight; or keep all local, so
+each player raises the gate with their own harp (a repeat, not a lock).
+
+Live check (debug data on, copies of saves, `SST_TRACE=1`; replaces the recipe below):
+
+1. One client, save after the Harp: `storyflag 140 1`, `SST_GATE_WARP=5945`. Expect layer 2 and the
+   closed gate lowered. `storyflag 340 1`, reload: pass if the gate stands raised.
+2. Same client, saved copy, no 340: play the Ballad at the gate pedestal. Note the scene switch the
+   trace logs (expected Sealed Grounds bit 21), the cutscene, and that 340 and 796 rise.
+3. Two clients, both with `SST_STORY_TRIAL=340`, both prepped with 140; the host raises the gate.
+   Pass only if the guest logs `applied kind=0 id=340`, sees the raised gate, **and** still gets the
+   second Imprisoned fight (796, then 132) or can otherwise target the gate. If not, repeat with
+   `SST_STORY_TRIAL=340,132,341` and note what the guest skips. Then the owner picks the option.
 
 #### Static data read 2026-12-14 (game files read only, nothing copied into the tree)
 
