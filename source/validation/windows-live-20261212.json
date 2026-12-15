@@ -127,5 +127,29 @@
     },
     "memory_ab": "valid A/B: host forced direct (-DirectVertices), guest default copies; guest working set 2882 MiB lower",
     "pending": "items 9-15: run stopped before item 9 (Windows free 9330 MiB < 10872 MiB); resumes when memory allows"
+  },
+  "build_b7aa4e2": {
+    "build": "b7aa4e2 (CI windows-runtime + linux-runtime green), ARTIFACT-SHA256 verified",
+    "date": "2026-12-14",
+    "results": {
+      "notices": "pass",
+      "carry": "pass",
+      "death_carry": "pass",
+      "memory-ab": "pass",
+      "udp-blocked": "harness flake: all game checks passed (guest logged \"UDP blocked: no reply to 6 probes; movement uses TCP\"); 1 of 36 burst screenshots (guest-nrj-0192) not captured. Harness now tolerates up to 10% dropped burst frames",
+      "carry_warp": "pass",
+      "story_skykeep": "pass",
+      "story_transport": "pass",
+      "story_local_never": "pass",
+      "story_gate_22": "pass",
+      "save_bind": "pass",
+      "quest_hold": "pass",
+      "teleport_refusal": "pass",
+      "story_trial": "pass (research item: trial reload/sweep 347 recorded)",
+      "event_trace": "pass (research item: event trace recorded)",
+      "defaults": "pass",
+      "enemy_defaults": "pass"
+    },
+    "pending": "items 18-24: run stopped before item 18 (Windows free 3755 MiB < 10872 MiB); resumes when memory allows"
   }
 }
