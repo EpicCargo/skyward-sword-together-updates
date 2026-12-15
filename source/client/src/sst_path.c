@@ -66,7 +66,7 @@ int sst_utf16_to_utf8(const uint16_t *utf16, char *out, size_t cap) {
 #include <wchar.h>
 #include <windows.h>
 
-#define WIDE_CAP 4096
+#define WIDE_CAP 2048 // UTF-16 units; callers cap paths at 2048 bytes, and this sits on the caller's stack
 _Static_assert(sizeof(wchar_t) == sizeof(uint16_t), "Windows wide characters are UTF-16 units");
 
 static bool wide(const char *path, wchar_t *out) {
