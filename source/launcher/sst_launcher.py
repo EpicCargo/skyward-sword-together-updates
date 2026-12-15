@@ -252,7 +252,36 @@ def digest(path: Path) -> str:
 
 def runtime_file_mode(name, entrypoint):
     # Only these root-level runtime programs may be executable on POSIX.
-    return 0o755 if name in {entrypoint,'sst-session-host','sst-network-check'} else 0o644
+    return 0o755 if name in {entrypoint,'sst-session-host','sst-network-check','skygen/skygen'} else 0o644
+
+# Linux first setup runs skygen/skygen (publish.py LINUX_GENERATOR: the engine base tree's tools/gen.py) with a
+# Python that has these modules; the Windows skygen.exe pins the same versions.
+GENERATOR_MODULES=('capstone','unicorn','lz4')
+GENERATOR_PINS='capstone==5.0.9 unicorn==2.1.4 lz4==4.4.5'
+
+def generator_python(root:Path,environ=None)->str:
+    """A Python for the Linux game code generator: SST_GEN_PYTHON, <launcher>/gen-python, then this one; '' if none."""
+    environ=os.environ if environ is None else environ
+    if environ.get('SST_GEN_PYTHON'):return environ['SST_GEN_PYTHON']
+    venv=root/'gen-python'
+    if (venv/'bin/python').exists() and any(all((site/name).is_dir() for name in GENERATOR_MODULES) for site in venv.glob('lib/python3*/site-packages')):
+        return str(venv/'bin/python')
+    import importlib.util
+    if all(importlib.util.find_spec(name) for name in GENERATOR_MODULES):return sys.executable
+    return ''
+
+def linux_setup_problem(root:Path,folder:Path,env:dict)->str:
+    """One sentence if this Linux build cannot run first setup's game code builder; sets SST_GEN_PYTHON when it can."""
+    if env.get('LARECOMP_GEN') or not (folder/'skygen/skygen').is_file():return ''  # (older builds: the runtime says so)
+    if not env.get('LARECOMP_CC') and not shutil.which('clang'):
+        return 'First setup on Linux needs the clang compiler to build the game code. Install clang with your package manager (for example: sudo apt install clang), then press Update & Play again.'
+    python=generator_python(root,env)
+    if not python:
+        venv=root/'gen-python'
+        return (f'First setup on Linux needs the Python modules {", ".join(GENERATOR_MODULES)} to build the game code. '
+                f'Install them once with: python3 -m venv "{venv}" && "{venv}/bin/pip" install {GENERATOR_PINS} ; then press Update & Play again.')
+    env['SST_GEN_PYTHON']=python
+    return ''
 
 def atomic_json(path: Path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1237,6 +1266,9 @@ class Launcher:
             if not setup and (game_path/library).is_file():args.append('--play')
             args.append(str(game_path))
         if self.platform.startswith('linux') and shutil.which('clang'):env.setdefault('LARECOMP_CC',shutil.which('clang'))
+        if self.platform.startswith('linux') and '--play' not in args:
+            problem=linux_setup_problem(self.root,executable.parent,env)
+            if problem and game:raise UpdateError(problem)
         with self._online_lock:
             if self._closing:raise UpdateError('The launcher is closing.')
             try:

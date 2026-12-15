@@ -91,6 +91,59 @@ class GameFolder(Fixture):
         self.assertEqual(self.app.config['game_dir'],str(game));self.assertEqual(self.app.config['data_dir'],str(self.data))
         self.assertEqual(self.app.snapshot()['game_dir_problem'],'')
 
+class LinuxGenerator(Fixture):
+    """Linux first setup runs the shipped skygen/skygen wrapper (publish.LINUX_GENERATOR_WRAPPER) with a Python
+    that has capstone, unicorn and lz4, and the runtime needs clang; a missing one is one sentence before start."""
+    FAKE_GEN=b'import os,sys\nprint("fake generator", os.environ["PYTHONHASHSEED"], *sys.argv[1:])\n'
+    def setUp(self):
+        super().setUp()
+        import publish
+        self.release(files={'skyrecomp':b'#!/bin/sh\nexit 0\n','skygen/skygen':publish.LINUX_GENERATOR_WRAPPER,'skygen/gen.py':self.FAKE_GEN})
+        self.app.run('update');self.game=self.game_folder(self.base/'SSHD');self.app.config['game_dir']=str(self.game)
+        clean={k:v for k,v in os.environ.items() if k not in ('SST_GEN_PYTHON','LARECOMP_GEN','LARECOMP_CC')}
+        patcher=mock.patch.dict(os.environ,clean,clear=True);patcher.start();self.addCleanup(patcher.stop)
+    def play(self,which='/usr/bin/clang',python=None):
+        with mock.patch.object(m.shutil,'which',return_value=which),mock.patch.object(m.subprocess,'Popen') as popen:
+            if python is None:self.app.run('play')
+            else:
+                with mock.patch.object(m,'generator_python',return_value=python):self.app.run('play')
+        return popen
+    def test_installed_wrapper_is_executable(self):
+        self.assertEqual(stat.S_IMODE((self.app.active_dir()/'skygen/skygen').stat().st_mode),0o755)
+    def test_missing_clang_is_one_sentence_before_start(self):
+        with self.assertRaises(m.UpdateError) as caught:self.play(which=None,python=sys.executable)
+        text=str(caught.exception);self.no_traceback(text);self.assertIn('clang',text);self.assertIn('Update & Play',text)
+    def test_missing_python_modules_name_the_one_time_install(self):
+        with self.assertRaises(m.UpdateError) as caught:self.play(python='')
+        text=str(caught.exception);self.no_traceback(text)
+        for part in ('capstone','unicorn','lz4','gen-python','capstone==5.0.9 unicorn==2.1.4 lz4==4.4.5'):self.assertIn(part,text)
+    def test_launcher_venv_is_found_and_passed_to_the_generator(self):
+        venv=self.app.root/'gen-python';(venv/'bin').mkdir(parents=True);(venv/'bin/python').symlink_to(sys.executable)
+        for name in m.GENERATOR_MODULES:(venv/'lib/python3.12/site-packages'/name).mkdir(parents=True)
+        popen=self.play()
+        self.assertEqual(popen.call_args.kwargs['env']['SST_GEN_PYTHON'],str(venv/'bin/python'))
+        self.assertEqual(popen.call_args.kwargs['env']['LARECOMP_CC'],'/usr/bin/clang')
+    def test_runtime_runs_the_installed_wrapper_with_the_launchers_environment(self):
+        popen=self.play(python=sys.executable);env=popen.call_args.kwargs['env']
+        # What runtime/gamebuild.c does: <exe dir>/skygen/skygen <generator arguments>, inherited environment.
+        done=subprocess.run([str(self.app.active_dir()/'skygen/skygen'),'main','x.nso','0x7100000000','out'],env=env,capture_output=True,text=True,timeout=60)
+        self.assertEqual(done.returncode,0,done.stderr);self.assertEqual(done.stdout,'fake generator 0 main x.nso 0x7100000000 out\n')
+    def test_built_game_code_skips_the_check(self):
+        (self.game/'skygame.so').write_bytes(b'lib')
+        popen=self.play(which=None,python='')
+        self.assertIn('--play',popen.call_args.args[0])
+    def test_user_generator_override_skips_the_check(self):
+        os.environ['LARECOMP_GEN']='/opt/skygen'
+        popen=self.play(which=None,python='');popen.assert_called_once()
+    def test_generator_python_prefers_override_then_venv_then_this_python(self):
+        root=self.base/'gp';root.mkdir()
+        self.assertEqual(m.generator_python(root,{'SST_GEN_PYTHON':'/x/python'}),'/x/python')
+        with mock.patch('importlib.util.find_spec',return_value=None):self.assertEqual(m.generator_python(root,{}),'')
+        with mock.patch('importlib.util.find_spec',return_value=object()):self.assertEqual(m.generator_python(root,{}),sys.executable)
+        (root/'gen-python/bin').mkdir(parents=True);(root/'gen-python/bin/python').write_bytes(b'')
+        (root/'gen-python/lib/python3.13/site-packages/capstone').mkdir(parents=True)
+        with mock.patch('importlib.util.find_spec',return_value=None):self.assertEqual(m.generator_python(root,{}),'')  # incomplete venv
+
 class NonAsciiPath(Fixture):
     app_name='Jürgen Ølsen 李小龍/SST Launcher'
     def test_install_play_and_fatal_report_with_non_ascii_user_folder(self):

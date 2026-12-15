@@ -101,7 +101,7 @@ def stage_executable(relative:str,linux:bool)->bool:
     parts=relative.split('/')
     if not linux:return False
     if relative=='Start SST.sh':return True
-    return len(parts)==3 and parts[0]=='versions' and updater.runtime_file_mode(parts[2],'skyrecomp')==0o755
+    return len(parts)>=3 and parts[0]=='versions' and updater.runtime_file_mode('/'.join(parts[2:]),'skyrecomp')==0o755
 
 def zip_stage(stage,target,linux=False):
     try:

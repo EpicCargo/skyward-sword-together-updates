@@ -12,9 +12,11 @@ their own save"); COOP-REMAINING.md priority 1 ("A real two-PC internet session 
 ## Install and update
 
 1. Extract the whole `SST-Launcher-Windows.zip` once and open **SST Update and Play.exe**.
-   On Linux, extract `SST-Launcher-Linux.zip` and open `Start SST.sh` (needs Python 3). The Linux
-   package does not ship the game code builder yet, so first setup on Linux is expected to stop
-   with a message that the builder is missing (not yet tried).
+   On Linux, extract `SST-Launcher-Linux.zip` and open `Start SST.sh` (needs Python 3). First
+   setup on Linux also needs `clang` (for example `sudo apt install clang`) and the Python modules
+   capstone 5.0.9, unicorn 2.1.4 and lz4 4.4.5. If they are missing, the launcher prints the
+   one-time command that installs them into a `gen-python` folder next to the launcher. Linux first
+   setup has not been tried on a real game folder yet.
 2. Under **Game folder & settings**, choose your **Prepared game folder** (see
    [The game folder](#the-game-folder)) and a **Save and settings folder**. Game files are never
    downloaded or included. To keep older SST saves, choose the existing SST folder that holds

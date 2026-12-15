@@ -48,6 +48,16 @@ def make_root(root):
     for name, data in fakes.items():
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_bytes(data)
+    # The pinned base-tree generator sources, as git objects of the restored engine (publish.linux_generator).
+    try:
+        generator = publish.linux_generator(SOURCE)
+    except sst_launcher.UpdateError:
+        raise unittest.SkipTest('needs the restored engine (scripts/restore-engine.py)')
+    subprocess.run(['git', 'init', '-q', str(root / 'engine')], check=True)
+    for name, data in generator.items():
+        if name != 'skygen/skygen':
+            subprocess.run(['git', '-C', str(root / 'engine'), 'hash-object', '-w', '--stdin'], input=data,
+                           check=True, capture_output=True)
     with zipfile.ZipFile(root / 'windows.zip', 'w') as z:
         for name, data in [('skyrecomp.exe', b'MZ fake runtime'), ('sst-session-host.exe', b'MZ fake host')]:
             z.writestr(zipfile.ZipInfo(PREFIX + name, (2020, 1, 1, 0, 0, 0)), data)
@@ -140,6 +150,8 @@ class BundleDryRun(unittest.TestCase):
             modes = {i.filename: (i.external_attr >> 16) & 0o777 for i in z.infolist()}
         self.assertEqual(modes['SST/Start SST.sh'], 0o755)
         self.assertEqual(modes['SST/versions/dry-1/skyrecomp'], 0o755)
+        self.assertEqual(modes['SST/versions/dry-1/skygen/skygen'], 0o755)
+        self.assertEqual(modes['SST/versions/dry-1/skygen/gen.py'], 0o644)
         self.assertEqual(modes['SST/versions/dry-1/README-SST.txt'], 0o644)
 
     def test_package_readme_is_docs_playing_md(self):

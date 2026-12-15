@@ -323,6 +323,28 @@ jobs:
           python3 scripts/build-linux-runtime-ci.py --validate-inputs
           python3 scripts/restore-engine.py
           echo "engine tree $(git -C engine rev-parse 'HEAD^{tree}') with $(ls engine-patches/*.patch | wc -l) patches; last: $(git -C engine log -1 --format=%s)"
+      # Linux first setup runs skygen/skygen: the engine BASE tree's gen.py (as frozen into the Windows
+      # skygen.exe), shipped as source by launcher/publish.py and run with the player's Python. Check that
+      # those pinned sources import and run on Linux with hash-pinned wheels (Ubuntu 24.04 python3 3.12).
+      - name: Check the Linux game code generator (base-tree gen.py, hash-pinned wheels)
+        timeout-minutes: 10
+        run: |
+          gen=build/linux-generator
+          python3 -c "
+          import sys;from pathlib import Path;sys.path.insert(0,'launcher');import publish
+          for name,data in publish.linux_generator(Path('.')).items():
+              p=Path(sys.argv[1])/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(data);p.chmod(0o755 if name=='skygen/skygen' else 0o644)
+          " "$gen"
+          python3 -m venv "$gen/gen-python"
+          "$gen/gen-python/bin/pip" install --disable-pip-version-check --no-deps --only-binary :all: --require-hashes -r /dev/stdin <<'REQ'
+          capstone==5.0.9 --hash=sha256:273fd8d747d2e35c88f91450be51a603ecfaafb00d96d9f315dcb8689c86193e
+          unicorn==2.1.4 --hash=sha256:9d6e6dea140560de4ebd8446661f7ef84a357d428c14a3ef09dacd306ec8c239
+          lz4==4.4.5 --hash=sha256:24092635f47538b392c4eaeff14c7270d2c8e806bf4be2a6446a378591c5e69e
+          REQ
+          SST_GEN_PYTHON="$gen/gen-python/bin/python" "$gen/skygen/skygen" --help
+          (cd "$gen/skygen" && PYTHONDONTWRITEBYTECODE=1 ../gen-python/bin/python -c "import gen,analyze,lifter,nso,patches,simd_c,capstone,unicorn,lz4.block;unicorn.Uc(unicorn.UC_ARCH_ARM64,unicorn.UC_MODE_ARM);capstone.Cs(capstone.CS_ARCH_ARM64,capstone.CS_MODE_ARM);assert lz4.block.decompress(lz4.block.compress(b'x'*64))==b'x'*64")
+          test ! -e "$gen/skygen/__pycache__"
+          rm -rf "$gen"
       - name: Check real versioned ELF link contracts
         run: |
           python3 scripts/resource_runner.py --rss-mib 512 --available-mib 6144 --nice 10 --seconds 180 \

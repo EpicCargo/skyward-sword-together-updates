@@ -69,6 +69,38 @@ def windows_release(source: Path,out:Path,rid:str,platform='windows-x86_64',prev
         entry['patches']={old['release_id']:{'url':patch.name,'size':patch.stat().st_size,'sha256':digest(patch),'prefix':prefix}}
     return entry,manifest
 
+# Linux game code generator: the Windows skygen.exe is PyInstaller-frozen from the PRISTINE engine base tree
+# (engine-patches/base.txt; .github/workflows/windows-support-rebuild.yml), so Linux ships the same base-tree
+# sources run by the player's Python. The patched tree's gen.py/patches.py add test-only Windows-CRT site patches.
+# Git blob ids (found in any restored engine, whatever its commit ids) and SHA256 of the exact bytes.
+LINUX_GENERATOR={
+    'skygen/gen.py':('a62d6955f93484c974b53eb3e30bc9b01214b4e2','fad9419cbfc4b7538bc659749819173de20d2eb984f0c231a3a476a27dd9e5ec'),
+    'skygen/lifter.py':('ab9987e5012cd8d966be2b2e8cb2df111920c91b','698cc14400b3c9f83530fa2a3c1c9fdc5c9a6819cca7c76d7708f970039dba79'),
+    'skygen/analyze.py':('b9091ede3ebf4d4758d024710a236f1a2cac290a','6839cbaee754a6c58669c58b77fb0ab543ac2be70ecf0ca32c9adf8f0e6b4283'),
+    'skygen/nso.py':('a4c81abbadeaf771af61a57d0ceb2f1bf7a0e02c','edff083720f9ccdd6074a81197a718e4ee3c63f5aad5e5005423ec6b43ff14ab'),
+    'skygen/patches.py':('5575e5491e244ff2ca6593c7e9e52dd69e5635ef','11bb56a620f0a4045055191eed452e14afdbc482ff1d42db985b43891c186292'),
+    'skygen/simd_c.py':('ab82f3826f68d6eda8e7b651391def8515343a95','1db85aaa51e1bd95281744e53c8199e7f745044f735124aef567ec00da28fbeb'),
+    'skygen/rando/patch_variants.json':('61449ce5d869e03cf418f7474218e2169b988b40','1fad38a70e6b8470d0340b89a27c3e17702a13e64c8ec21508f604b3d559eb76'),
+}
+# The runtime (engine runtime/gamebuild.c find_tools) runs <exe dir>/skygen/skygen with the same arguments as
+# gen.py. The launcher sets SST_GEN_PYTHON to a Python with capstone, unicorn and lz4; hash seed 0 as in skygen.spec.
+LINUX_GENERATOR_WRAPPER=(b'#!/bin/sh\n'
+    b'# SST game code generator for Linux: the engine base tree\'s tools/gen.py, run with the launcher\'s Python.\n'
+    b'PYTHONHASHSEED=0\nPYTHONDONTWRITEBYTECODE=1\nexport PYTHONHASHSEED PYTHONDONTWRITEBYTECODE\n'
+    b'exec "${SST_GEN_PYTHON:-python3}" "$(dirname "$0")/gen.py" "$@"\n')
+
+def linux_generator(project:Path)->dict:
+    """The pinned generator files by package name, read from the restored engine's git objects."""
+    engine=project/'engine';files={}
+    for name,(blob,sha) in LINUX_GENERATOR.items():
+        try:data=subprocess.run(['git','-C',str(engine),'cat-file','blob',blob],capture_output=True,check=True,timeout=60).stdout
+        except (OSError,subprocess.SubprocessError):data=None
+        if data is None or hashlib.sha256(data).hexdigest()!=sha:
+            raise UpdateError(f'The Linux game code generator source {name} (engine base blob {blob}) is missing or different; restore the engine with scripts/restore-engine.py.')
+        files[name]=data
+    files['skygen/skygen']=LINUX_GENERATOR_WRAPPER
+    return files
+
 def linux_release(binary:Path,out:Path,rid:str,project:Path):
     platform='linux-x86_64';archive=out/f'SST-runtime-{platform}-{rid}.zip'
     mn=f'sst-manifest-{platform}-{rid}.json'
@@ -92,11 +124,12 @@ def linux_release(binary:Path,out:Path,rid:str,project:Path):
     for n in ['cpu.h','simd.h','simd_fp.h','gamelib.h']:mapping['gamelib-src/'+n]=project/'engine/runtime'/n
     mapping['gamelib-src/gamelib_entry.c']=project/'engine/tools/gamelib_entry.c';mapping['gamelib-src/hle_symbols.txt']=project/'engine/runtime/hle/hle_symbols.txt'
     mapping['README-SST.txt']=project/'docs/windows-package-readme.txt'
-    manifest={'schema':1,'app':APP_ID,'release_id':rid,'platform':platform,'entrypoint':'skyrecomp','files':{n:{'sha256':digest(p),'size':p.stat().st_size} for n,p in mapping.items()}}
+    data={n:p.read_bytes() for n,p in mapping.items()};data.update(linux_generator(project))
+    manifest={'schema':1,'app':APP_ID,'release_id':rid,'platform':platform,'entrypoint':'skyrecomp','files':{n:{'sha256':hashlib.sha256(b).hexdigest(),'size':len(b)} for n,b in data.items()}}
     validate_manifest(manifest)
     out.mkdir(parents=True,exist_ok=True)
     with zipfile.ZipFile(archive,'x',zipfile.ZIP_DEFLATED,compresslevel=6) as z:
-        for n,p in sorted(mapping.items()):zip_add(z,n,p,executable=runtime_file_mode(n,'skyrecomp')==0o755)
+        for n,b in sorted(data.items()):zip_add(z,n,data=b,executable=runtime_file_mode(n,'skyrecomp')==0o755)
     atomic_json(out/mn,manifest)
     return {'url':archive.name,'size':archive.stat().st_size,'sha256':digest(archive),'prefix':'','kind':'full','manifest':mn,'manifest_sha256':digest(out/mn)},manifest
 

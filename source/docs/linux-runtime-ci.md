@@ -10,4 +10,6 @@ The final executable requests the real `libSDL3.so.0`, FFmpeg 63/61/10 and `libs
 
 The build uses one compiler, nice level 10, a 4096 MiB owned-group RSS cap and a 6144 MiB free-memory reserve. Contract fixtures use the smaller 512 MiB cap with the same hosted reserve. Real ELF fixtures check versioned imports, SONAMEs, weak symbols and data sizes without executing their trap functions. The engine tree, every frozen native hash and the source inventory are checked before/after the build.
 
+Before the build, the job also checks the Linux game code generator that `launcher/publish.py` ships as `skygen/` in the Linux runtime ZIP: the engine base tree's `tools/gen.py` and modules (pinned by git blob and SHA256), run through `skygen/skygen` in a venv with hash-pinned capstone 5.0.9, unicorn 2.1.4 and lz4 4.4.5 wheels (`--help`, module imports, ARM64 emulator and disassembler set-up). It uses no game data.
+
 The artifact contains only the runtime, static receipts and license notices. It contains no game library, game files, personal saves or link-interface libraries. No runtime/game is launched in CI; an actual guarded WSL game run remains a separate acceptance step. No installation or release feed is changed.

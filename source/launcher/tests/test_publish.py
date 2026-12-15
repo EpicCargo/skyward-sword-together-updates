@@ -1,7 +1,9 @@
 """Pure temporary-file release/provenance tests; no binaries execute or publish."""
 import importlib.util
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -14,6 +16,17 @@ import publish
 import sst_launcher
 spec=importlib.util.spec_from_file_location('sst_release_provenance_tests',LAUNCHER/'release.py')
 release=importlib.util.module_from_spec(spec);spec.loader.exec_module(release)
+SOURCE=LAUNCHER.parent
+
+
+def seed_generator(root):
+ """Put the pinned base-tree generator blobs (from this checkout's restored engine) into root/engine's git objects."""
+ try:files=publish.linux_generator(SOURCE)
+ except sst_launcher.UpdateError:raise unittest.SkipTest('needs the restored engine (scripts/restore-engine.py)')
+ engine=root/'engine';engine.mkdir(parents=True,exist_ok=True)
+ subprocess.run(['git','init','-q',str(engine)],check=True)
+ for name,data in files.items():
+  if name!='skygen/skygen':subprocess.run(['git','-C',str(engine),'hash-object','-w','--stdin'],input=data,check=True,capture_output=True)
 
 
 class PublishTests(unittest.TestCase):
@@ -27,6 +40,7 @@ class PublishTests(unittest.TestCase):
   self.binaries={name:sst_launcher.digest(self.root/name) for name in ['engine/build/skyrecomp',*release.ONLINE_VERIFIED]}
   self.windows=self.root/'windows.zip'
   self.write_windows()
+  seed_generator(self.root)
 
  def write_windows(self,online=True,missing=None,alter=None):
   mapping={'skyrecomp.exe':b'test PE fixture'}
@@ -66,6 +80,34 @@ class PublishTests(unittest.TestCase):
   self.assertIn('sst-network-check',manifest['files'])
   with zipfile.ZipFile(self.out/entry['url']) as archive:self.assertEqual(archive.read('sst-network-check'),b'checker fixture')
   self.assertEqual(sst_launcher.runtime_file_mode('sst-network-check','skyrecomp'),0o755)
+
+ def test_linux_ships_the_base_tree_generator_and_its_wrapper(self):
+  entry,manifest=publish.linux_release(self.root/'engine/build/skyrecomp',self.out,'gen',self.root)
+  self.assertTrue({*publish.LINUX_GENERATOR,'skygen/skygen'}<=manifest['files'].keys())
+  with zipfile.ZipFile(self.out/entry['url']) as archive:
+   modes={i.filename:(i.external_attr>>16)&0o777 for i in archive.infolist()}
+   self.assertEqual(modes['skygen/skygen'],0o755);self.assertEqual(modes['skygen/gen.py'],0o644)
+   self.assertEqual(archive.read('skygen/skygen'),publish.LINUX_GENERATOR_WRAPPER)
+   # The patched tree's test-only site patches call the Windows CRT; the base tree has none.
+   self.assertNotIn(b'SKY_PATCHES',archive.read('skygen/gen.py'))
+   self.assertNotIn(b'__acrt_iob_func',archive.read('skygen/patches.py'))
+  self.assertEqual(sst_launcher.runtime_file_mode('skygen/skygen','skyrecomp'),0o755)
+  self.assertEqual(sst_launcher.runtime_file_mode('skygen/gen.py','skyrecomp'),0o644)
+
+ def test_linux_wrapper_runs_gen_py_with_the_chosen_python(self):
+  folder=self.root/'skygen';folder.mkdir()
+  (folder/'skygen').write_bytes(publish.LINUX_GENERATOR_WRAPPER);(folder/'skygen').chmod(0o755)
+  (folder/'gen.py').write_text('import os,sys\nprint(os.environ["PYTHONHASHSEED"],*sys.argv[1:])\nsys.exit(3)\n')
+  env={k:v for k,v in os.environ.items() if k!='PYTHONHASHSEED'};env['SST_GEN_PYTHON']=sys.executable
+  done=subprocess.run([str(folder/'skygen'),'main','a b',' 0x7100000000','out'],env=env,capture_output=True,text=True,timeout=60)
+  self.assertEqual(done.returncode,3);self.assertEqual(done.stdout,'0 main a b  0x7100000000 out\n')
+  self.assertFalse((folder/'__pycache__').exists())
+
+ def test_linux_release_needs_the_pinned_generator_sources(self):
+  subprocess.run(['rm','-rf',str(self.root/'engine/.git')],check=True)
+  with self.assertRaisesRegex(sst_launcher.UpdateError,'generator'):
+   publish.linux_release(self.root/'engine/build/skyrecomp',self.out,'nogen',self.root)
+  self.assertFalse((self.out/'SST-runtime-linux-x86_64-nogen.zip').exists())
 
  def test_existing_published_zip_and_manifest_are_untouched(self):
   self.out.mkdir();archive=self.out/'SST-runtime-linux-x86_64-test.zip';archive.write_bytes(b'published archive')
