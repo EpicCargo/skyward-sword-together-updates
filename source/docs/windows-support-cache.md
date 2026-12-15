@@ -47,7 +47,7 @@ build. Full builds retain their existing resource guards.
 
 The upstream repository (`Apolinario-coder/SkyRecomp`) returned 404 on 2026-12-10, not just the
 release asset. `engine-patches/windows-support-sources.json` pins a public origin
-for 78 of the 85 support files. Each entry keeps the size, CRC32 and SHA256 that
+for 82 of the 85 support files. Each entry keeps the size, CRC32 and SHA256 that
 was recorded from the official v2.0.2 ZIP, so the accepted bytes are unchanged:
 
 ```sh
@@ -66,8 +66,8 @@ archives stay in `.deps/windows-upstream-v202/public-sources/`. That is 193 MB,
 mostly the 157 MB Windows SDK NuGet package. The resulting manifest is
 byte-identical to one from the official release, including its original
 `validation` text. A clean-cache run on 2026-12-10 downloaded all 11 archives
-and reproduced the preserved 85-file support folder and manifest exactly. The 7
-unsourced files were supplied with `--extra`.
+and reproduced the preserved 85-file support folder and manifest exactly. The then
+unsourced 7 files were supplied with `--extra`.
 
 | Support files | Public source (version) |
 |---|---|
@@ -77,19 +77,29 @@ unsourced files were supplied with `--extra`.
 | `unicorn.dll`, `capstone.dll`, lz4 `.pyd` and dist-info files | PyPI wheels unicorn 2.1.4 (cp37-abi3), capstone 5.0.9, lz4 4.4.5 (cp313) |
 | lz4 `INSTALLER` and `RECORD` | pip-generated text, pinned inline |
 | `Baloo2-*`, `icon.png`, `LICENSE*`, `skygen/_internal/rando/patch_variants.json` | Git blobs of the engine base tree (`patch_variants.json` with CRLF line endings, as in the Windows checkout) |
+| `avcodec-63.dll`, `avformat-63.dll`, `avutil-61.dll`, `swscale-10.dll` | Upstream's first commit `98665773c7` (2026-10-17) at the repo root, still served by the unofficial forks `iWas-Coder/SkyRecomp` and `Tell-Shanks/SkyRecomp-Android` via raw.githubusercontent.com |
 
-These 7 files have no public binary origin. They were build outputs that existed
-only in the deleted release:
+The FFmpeg DLLs are the LGPL FFmpeg 9.0.2 that `engine/tools/build_deps_windows.sh`
+built in MSYS2 (embedded configure line: no `--enable-gpl` or `--enable-nonfree`;
+`libavcodec license: LGPL version 2.1 or later`). Upstream committed them to the
+repo before removing them in `cdf98b629c`. The forks are third-party copies with no
+licence assertion of their own, so they are trusted only by pin: every URL names
+the commit SHA, each download must match the file's size, CRC32 and SHA256, and a
+missing or different mirror is skipped. If both mirrors are gone the files fall
+through to `--extra` like the three below. Verified 2026-12-14: all 8 mirror URLs
+served the pinned bytes, and a Wayback capture of upstream's `avutil-61.dll`
+matches too.
 
-- `avcodec-63.dll`, `avformat-63.dll`, `avutil-61.dll`, `swscale-10.dll`: the LGPL
-  FFmpeg 9.0.2 that `engine/tools/build_deps_windows.sh` built in MSYS2. Its source
-  tarball pin (`8c385028…e002e`) still matches ffmpeg.org.
-- `skygen/skygen.exe`, `skygen/lasgen.exe` (identical copies) and
-  `skygen/_internal/base_library.zip`: PyInstaller 6.12.0 output of
-  `tools/skygen.spec` under Python 3.13.7.
+These 3 files have no public binary origin. They are PyInstaller 6.12.0 output of
+`tools/skygen.spec` under Python 3.13.7 that existed only in the deleted release
+(not in any commit or branch of the surviving forks, nor in the Wayback Machine):
+
+- `skygen/skygen.exe`, `skygen/lasgen.exe` (identical copies)
+- `skygen/_internal/base_library.zip`
 
 **Rebuilt byte-identically in CI.** `.github/workflows/windows-support-rebuild.yml`
-("Rebuild unsourced Windows support files", `workflow_dispatch`) rebuilds all 7 and
+("Rebuild unsourced Windows support files", `workflow_dispatch`) rebuilds these 3
+and the 4 FFmpeg DLLs (the durable route if the mirrors disappear), and
 its `compare` job fails unless every file matches its pin (size, CRC32, SHA256).
 Verified in run 48643472097 (commit e2cd195). Its `windows-support-rebuilt-7`
 artifact is already in `--extra` layout, so a clean PC needs no private backup:

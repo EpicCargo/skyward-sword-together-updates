@@ -133,6 +133,66 @@ class PublicSourceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             fetcher.load_sources(config)
 
+    def mirror_entry(self, data):
+        commit = "a" * 40
+        urls = [f"https://raw.githubusercontent.com/one/repo/{commit}/avutil-61.dll",
+                f"https://raw.githubusercontent.com/two/repo/{commit}/avutil-61.dll"]
+        self.entries[2] = entry("avutil-61.dll", data, dict(urls=urls, missing="mirrors gone"))
+        self.write_pins()
+        self.seed_archive()
+        return urls
+
+    @staticmethod
+    def responder(served):
+        def urlopen(url, timeout=None):
+            value = served[url]
+            if isinstance(value, Exception):
+                raise value
+            response = mock.MagicMock()
+            response.__enter__.return_value.read.side_effect = lambda limit: value[:limit]
+            return response
+        return urlopen
+
+    def test_mirror_file_publishes_and_a_dead_or_wrong_mirror_falls_through(self):
+        data = b"mirrored LGPL DLL fixture"
+        urls = self.mirror_entry(data)
+        served = {urls[0]: fetcher.urllib.error.HTTPError(urls[0], 404, "gone", {}, None), urls[1]: data}
+        with mock.patch.object(fetcher.urllib.request, "urlopen", side_effect=self.responder(served)):
+            fetcher.main_public(self.root)
+        self.assertEqual((self.support / "avutil-61.dll").read_bytes(), data)
+        self.assertTrue((self.cache / "support-manifest.json").exists())
+
+    def test_unavailable_mirrors_still_accept_extra_and_never_publish_wrong_bytes(self):
+        data = b"mirrored LGPL DLL fixture"
+        urls = self.mirror_entry(data)
+        served = {urls[0]: fetcher.urllib.error.URLError("offline"), urls[1]: b"y" * len(data)}
+        with mock.patch.object(fetcher.urllib.request, "urlopen", side_effect=self.responder(served)):
+            with self.assertRaises(SystemExit) as raised:
+                fetcher.main_public(self.root)
+            self.assertIn("mirrors gone", str(raised.exception))
+            self.assertFalse((self.support / "avutil-61.dll").exists())
+            folder = self.root / "extra"
+            folder.mkdir()
+            (folder / "avutil-61.dll").write_bytes(data)
+            fetcher.main_public(self.root, folder)
+        self.assertEqual((self.support / "avutil-61.dll").read_bytes(), data)
+
+    def test_mirror_urls_must_be_allowlisted_and_commit_pinned(self):
+        config = fetcher.load_config(self.root)
+        commit = "a" * 40
+        for urls in ([], ["http://raw.githubusercontent.com/o/r/%s/f.dll" % commit],
+                     ["https://example.com/o/r/%s/f.dll" % commit],
+                     ["https://raw.githubusercontent.com/o/r/main/f.dll"],
+                     ["https://raw.githubusercontent.com/o/r/%s/f.dll?x=1" % commit]):
+            self.entries[2]["source"] = dict(urls=urls)
+            self.write_pins()
+            with self.assertRaises(ValueError, msg=str(urls)):
+                fetcher.load_sources(config)
+        self.entries[2]["source"] = dict(text="x", missing="both")
+        self.write_pins()
+        with self.assertRaises(ValueError):
+            fetcher.load_sources(config)
+
     @unittest.skipUnless(shutil.which("zstd"), "zstd command not installed")
     def test_msys2_style_tar_zst_members_are_read_without_extraction(self):
         folder = Path(self.folder.name)
@@ -157,10 +217,10 @@ class CommittedPinsTests(unittest.TestCase):
             self.skipTest("the active patchset has no public source pins")
         archives, entries = fetcher.load_sources(config)
         self.assertEqual(len(entries), 85)
-        missing = sorted(item["name"] for item in entries if "missing" in item["source"])
-        self.assertEqual(missing, ["avcodec-63.dll", "avformat-63.dll", "avutil-61.dll",
-                                   "skygen/_internal/base_library.zip", "skygen/lasgen.exe",
-                                   "skygen/skygen.exe", "swscale-10.dll"])
+        missing = sorted(item["name"] for item in entries if set(item["source"]) == {"missing"})
+        self.assertEqual(missing, ["skygen/_internal/base_library.zip", "skygen/lasgen.exe", "skygen/skygen.exe"])
+        mirrored = sorted(item["name"] for item in entries if "urls" in item["source"])
+        self.assertEqual(mirrored, ["avcodec-63.dll", "avformat-63.dll", "avutil-61.dll", "swscale-10.dll"])
         self.assertTrue(all(item["source"]["archive"] in archives for item in entries if "archive" in item["source"]))
 
 

@@ -457,6 +457,9 @@ def main(root=ROOT):
 # bytes come from but not what is accepted.
 SOURCES = "windows-support-sources.json"
 SOURCE_HOSTS = {"repo.msys2.org", "www.python.org", "files.pythonhosted.org", "api.nuget.org"}
+# Single files from third-party mirrors, addressed by commit SHA. They are optional:
+# an unreachable or different mirror falls through to --extra instead of failing.
+FILE_HOSTS = {"raw.githubusercontent.com"}
 MAX_SOURCE_ARCHIVE = 256 * 1024 * 1024
 SHA256 = re.compile(r"[0-9a-f]{64}")
 
@@ -484,7 +487,10 @@ def load_sources(config):
     names = set()
     for entry in entries:
         source = entry.get("source") if isinstance(entry, dict) else None
-        if (not isinstance(source, dict) or len({"archive", "engine_blob", "text", "missing"} & source.keys()) != 1 or
+        kinds = {"archive", "engine_blob", "text", "urls"} & source.keys() if isinstance(source, dict) else ()
+        if (not isinstance(source, dict) or len(kinds) > 1 or not kinds and "missing" not in source or
+                "missing" in source and kinds - {"urls"} or
+                "urls" in source and not valid_file_urls(source["urls"]) or
                 "archive" in source and (source["archive"] not in archives or not isinstance(source.get("member"), str)) or
                 "engine_blob" in source and not re.fullmatch(r"[0-9a-f]{40}", str(source["engine_blob"])) or
                 "text" in source and not isinstance(source["text"], str)):
@@ -496,6 +502,33 @@ def load_sources(config):
         names.add(entry["name"])
         target_path(entry, config)
     return archives, entries
+
+
+def valid_file_urls(urls):
+    if not isinstance(urls, list) or not 1 <= len(urls) <= 4:
+        return False
+    for url in urls:
+        parsed = urllib.parse.urlsplit(url) if isinstance(url, str) else None
+        if (not parsed or parsed.scheme != "https" or parsed.netloc not in FILE_HOSTS or parsed.query or
+                parsed.fragment or not re.search(r"/[0-9a-f]{40}/", parsed.path)):
+            return False
+    return True
+
+
+def source_file(entry):
+    """Return the pinned bytes from the first mirror that serves them, else None."""
+    for url in entry["source"]["urls"]:
+        try:
+            with urllib.request.urlopen(url, timeout=90) as response:
+                data = response.read(entry["size"] + 1)
+        except (urllib.error.URLError, OSError) as error:
+            print(f"Mirror unavailable for {entry['name']}: {error}", flush=True)
+            continue
+        if (len(data) == entry["size"] and zlib.crc32(data) == entry["crc"] and
+                hashlib.sha256(data).hexdigest() == entry["sha256"]):
+            return data
+        print(f"Mirror does not serve the pinned {entry['name']}; ignored", flush=True)
+    return None
 
 
 def source_archive(key, spec, folder):
@@ -628,6 +661,8 @@ def main_public(root=ROOT, extra=None):
                 data = data.replace(b"\n", b"\r\n")
         elif "text" in source:
             data = source["text"].encode("utf-8")
+        elif "urls" in source:
+            data = source_file(entry)
         if data is None and extra is not None:
             # A separately obtained file is accepted only by its pinned size/CRC/SHA256.
             candidate = Path(extra) / entry["name"]
