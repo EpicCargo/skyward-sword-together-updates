@@ -1434,8 +1434,8 @@ const char *sst_net_failure_hint(SstNetFailure f) {
     case SST_FAIL_NONE:return "";
     case SST_FAIL_ADDRESS:return "Enter a valid host address and port, for example 192.0.2.1:7623.";
     case SST_FAIL_RESOLVE:return "The host name could not be resolved. Check its spelling or use the host's current numeric IPv4 address.";
-    case SST_FAIL_CONNECT_TIMEOUT:return "No TCP reply arrived before any co-op handshake. Check the current host address, hosting listener, firewall and configured TCP port forwarding; save files cannot cause this TCP timeout.";
-    case SST_FAIL_CONNECT_REFUSED:return "The TCP connection was refused. Confirm the host pressed Host game and check the address, port and firewall.";
+    case SST_FAIL_CONNECT_TIMEOUT:return "No TCP reply arrived before any co-op handshake. Check the host's public address, its router forward of TCP 7623 (or the chosen port) and Windows Firewall. Behind carrier-grade NAT, use a launcher room code instead; save files cannot cause this.";
+    case SST_FAIL_CONNECT_REFUSED:return "The TCP connection was refused. Confirm the host pressed Host game, the port (TCP 7623 by default), its router forward and firewall. If forwarding cannot work, use a launcher room code.";
     case SST_FAIL_CONNECT_UNREACHABLE:return "No network route was available. Check your connection and routing or VPN settings.";
     case SST_FAIL_CONNECT_OTHER:case SST_FAIL_SOCKET:return "A local socket error occurred. Inspect the connection error and developer diagnostics.";
     case SST_FAIL_HANDSHAKE_TIMEOUT:return "TCP connected, but no valid co-op welcome arrived. Check the listening program, host responsiveness and matching builds.";
