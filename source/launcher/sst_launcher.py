@@ -1193,7 +1193,7 @@ class Launcher:
         # Files are unpacked under versions\.staging-xxxxxxxx and then live under versions\<release id>;
         # Windows counts UTF-16 units, so a character outside the BMP (an emoji) takes two.
         folder=max('.staging-xxxxxxxx',str(release_id or ''),key=len)
-        width=lambda text:len(text.encode('utf-16-le'))//2
+        width=lambda text:len(text.encode('utf-16-le','surrogatepass'))//2
         needed=width(str(self.root/'versions')+'\\'+folder+'\\')+max(width(name) for name in [*files,'installed-manifest.json'])
         if needed>limit:
             raise UpdateError(f'The SST folder path is too long for Windows: the update needs paths of {needed} characters and Windows allows {limit}. '

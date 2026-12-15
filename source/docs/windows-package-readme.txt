@@ -15,7 +15,7 @@ READ-ME-FIRST.txt next to the launcher (docs/playing.md in the source) is the pl
 
 The game folder
 Choose your own prepared Skyward Sword HD v1.0.0 folder: it must hold an exefs folder with
-the main file inside (exefs/main) and a packed romfs.bin next to it. See "The game folder"
+main, sdk, subsdk0 and subsdk1 inside and a packed romfs.bin next to it. See "The game folder"
 in READ-ME-FIRST.txt (docs/playing.md). SST never includes or downloads game files.
 
 Protocol

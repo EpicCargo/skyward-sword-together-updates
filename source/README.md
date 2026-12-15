@@ -16,7 +16,7 @@ Patch49 also preserves the final command name in newline-terminated live test sc
 
 ## What's new on wip/skel59
 
-Branch `wip/skel59-20261208` adds engine patches 0052–0103 and client work on top of the earlier snapshots. "Live" means seen with two full clients on one native Windows PC (`run-windows-pair.py`); "CPU" means sanitized client, host, relay or soak tests without the game. Status follows [COOP-REMAINING.md](COOP-REMAINING.md) as of 2026-12-11.
+Branch `wip/skel59-20261208` adds engine patches 0052–0135 and client work on top of the earlier snapshots. "Live" means seen with two full clients on one native Windows PC (`run-windows-pair.py`); "CPU" means sanitized client, host, relay or soak tests without the game. Status follows [COOP-REMAINING.md](COOP-REMAINING.md) as of 2026-12-11.
 
 - **Streamed skeletons (SKEL 0x12).** Each client sends its own solved Link skeleton; viewers rebuild it with their own copy of the models from their own romfs. Live: the remote Link walks and idles from its streamed skeleton with no head nodding, the first-person peer is visible and textured, sword swings render, and a cold guest sees the host's carry pose with the pot (receipt `validation/windows-skel59-live-20261209.json`). Cutscenes and death transitions are not yet fully live-tested. See [streamed skeletons](docs/streamed-skeletons.md).
 - **Enemy reconciliation (patches 0053, 0068).** Followers keep the enemy's native animation and only correct drift instead of overwriting its transform every tick. Live in Faron Woods; the motion owner is sticky (protocol 46).

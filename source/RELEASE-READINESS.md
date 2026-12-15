@@ -15,8 +15,8 @@ run with a current build. Everything "live" below is two full game clients on on
 1 of 36 burst screenshots (a harness flake; its game checks passed and the guest logged the
 TCP fallback). Items 18-24 are pending: the run stopped for low Windows memory
 ([windows-live-20261212.json](validation/windows-live-20261212.json), `build_b7aa4e2`).
-Checks 14-15 (Hylia's trial reload, event trace) are research recordings; 16-17 check the new
-defaults. The last build with every check passed is `811c9c6` (engine 0001-0127, 13 checks).
+Checks 14-15 (`story_trial`, the Gate of Time flag sweep up to 347, and `event_trace`) are research
+recordings; 16-17 (`defaults`, `enemy_defaults`) check the new defaults. The last build with every check passed is `811c9c6` (engine 0001-0127, 13 checks).
 **Engine 0135 has no live coverage yet.**
 
 | Check | Result | Builds |
