@@ -121,7 +121,7 @@
     "client/tests/protocol_compat_test.c": "822fee88e4f7b6f31053dcffa1593820c0ed797c7dd8ff21f05f960b7e57dfee",
     "client/tests/queue_e2e.py": "8028539d763c157d89945c9c2393cb50baf8a7b27bee9f96b2c6a9770afc2ff7",
     "client/tests/queue_fixture.c": "c8f0dcea699734e5ce00349a8a9a7e33ab3e54525119fa05c085587c101b197a",
-    "client/tests/refresh_e2e.py": "c33f4843c41d83085d901423ff2a6f902d83568d04836db2a090983258143f76",
+    "client/tests/refresh_e2e.py": "ee16b57dab9ccdeb6fa54c6375b36d4e5f31920c830de9fb12bf44a4c7f2ccc6",
     "client/tests/refresh_host_test.py": "f812d45f4cc5c6457ea7e3fb96079234b73c05e9c1c465d9b11e4da26a28b036",
     "client/tests/rejoin_test.c": "a98c10c43d9dce5dd56477b433ce17c9fc28cc5e18679ed42aad8f520c086f04",
     "client/tests/remote_frame_test.c": "fef7a9ed739b8f5949cc2e67f78b535408e20b0d5d0d8ca64aaa4f619f06f796",

@@ -40,7 +40,8 @@ try:
     assert rig.command(f'refresh {newest}')['state']==2
     rig.sock.shutdown(2)
     end=time.monotonic()+3
-    while time.monotonic()<end and rig.command(f'refresh {newest}')['state']!=0:time.sleep(.02)
+    # The refresh state and the pending request token clear separately after the disconnect; wait for both (CI load).
+    while time.monotonic()<end and (rig.command(f'refresh {newest}')['state']!=0 or rig.command('request')['token']!=0):time.sleep(.02)
     assert rig.command(f'refresh {newest}')['state']==0
     assert rig.command('request')['token']==0
     print('Snapshot recovery PASS: delayed/malformed/stale acknowledgements, both consumer queues, supersession, lossless oversized replay and disconnect')
