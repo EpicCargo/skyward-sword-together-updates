@@ -519,6 +519,70 @@ int main(void) {
         sst_world_reset(); assert(!sst_world_quest_held_count()); // a new session re-notes and logs
         assert(sst_world_quest_held(476, true) && !sst_world_quest_held(476, false) && !sst_world_quest_held_count());
     }
+    {   // Opt-in Gate of Time group (SST_SHARE_GATE=1, docs/world-sync.md): 340 gate raised, 132 second
+        // Imprisoned beaten, 341 gate opened. A receiver writes none of them until both 340 and 132
+        // are known, so 340 never lands alone (it would skip the raise scene and strand the player).
+        static const unsigned gate[] = {132, 340, 341};
+        bool wrote[1202], stuck = false; // wrote = the receiver's save; stuck = 132's write does not take
+#define GATE_PASS(world) for (unsigned id = 0; id < 1202; id++) \
+            if (sst_world_pending(&(world), SST_WORLD_STORY, id) && !sst_world_gate_held(&(world), SST_WORLD_STORY, id, wrote[132]) && \
+                !(id == 132 && stuck)) { sst_world_applied(&(world), SST_WORLD_STORY, id); wrote[id] = true; }
+        // Off (the default, and any value but "1"): byte-for-byte the old policy.
+        for (unsigned i = 0; i < 6; i++)
+            assert(!sst_world_share_gate((const char *[]){NULL, "", "0", "yes", "11", " 1"}[i]));
+        SstWorld off = {0};
+        for (unsigned i = 0; i < 3; i++) {
+            assert(!sst_world_flag_allowed(SST_WORLD_STORY, gate[i]) && !sst_world_receive(&off, SST_WORLD_STORY, gate[i], 1));
+            assert(!sst_world_gate_held(&off, SST_WORLD_STORY, gate[i], false) && !sst_world_pending(&off, SST_WORLD_STORY, gate[i]));
+        }
+        // Off with the test-only trial list: 340 still applies alone, as before.
+        assert(sst_world_story_trial("340") == 1 && sst_world_receive(&off, SST_WORLD_STORY, 340, 1));
+        memset(wrote, 0, sizeof wrote); GATE_PASS(off); assert(wrote[340]);
+        assert(sst_world_story_trial(NULL) == 0);
+        // On: the three IDs travel, other IDs and kinds are never held.
+        assert(sst_world_share_gate("1"));
+        for (unsigned i = 0; i < 3; i++) assert(sst_world_flag_allowed(SST_WORLD_STORY, gate[i]));
+        assert(!sst_world_flag_allowed(SST_WORLD_STORY, 796) && !sst_world_flag_allowed(SST_WORLD_STORY, 342));
+        SstWorld rx = {0};
+        assert(!sst_world_gate_held(&rx, SST_WORLD_STORY, 46, false) && !sst_world_gate_held(&rx, SST_WORLD_ITEM, 340, false) &&
+               !sst_world_gate_held(&rx, SST_WORLD_SCENE, 132, false));
+        // 340 alone is held across passes, pending and not lost; 341 waits with it.
+        memset(wrote, 0, sizeof wrote);
+        assert(sst_world_receive(&rx, SST_WORLD_STORY, 340, 1));
+        for (int pass = 0; pass < 3; pass++) { GATE_PASS(rx); }
+        assert(!wrote[340] && sst_world_pending(&rx, SST_WORLD_STORY, 340) && sst_world_gate_held(&rx, SST_WORLD_STORY, 340, false));
+        assert(sst_world_receive(&rx, SST_WORLD_STORY, 341, 1));
+        GATE_PASS(rx); assert(!wrote[340] && !wrote[341]);
+        // 132 arrives: 132, 340 and 341 are written in the same pass.
+        assert(sst_world_receive(&rx, SST_WORLD_STORY, 132, 1));
+        GATE_PASS(rx); assert(wrote[132] && wrote[340] && wrote[341]);
+        for (unsigned i = 0; i < 3; i++) assert(!sst_world_pending(&rx, SST_WORLD_STORY, gate[i]));
+        // 132 alone (no raise known) is held too.
+        SstWorld solo = {0}; memset(wrote, 0, sizeof wrote);
+        assert(sst_world_receive(&solo, SST_WORLD_STORY, 132, 1)); GATE_PASS(solo); assert(!wrote[132]);
+        // Late joiner: the catch-up burst arrives in any order; nothing lands before the pair is complete.
+        SstWorld late = {0}; memset(wrote, 0, sizeof wrote);
+        assert(sst_world_receive(&late, SST_WORLD_STORY, 341, 1)); GATE_PASS(late);
+        assert(sst_world_receive(&late, SST_WORLD_STORY, 340, 1)); GATE_PASS(late);
+        assert(sst_world_receive(&late, SST_WORLD_STORY, 46, 1)); GATE_PASS(late); // ordinary flags still flow
+        assert(wrote[46] && !wrote[340] && !wrote[341]);
+        assert(sst_world_receive(&late, SST_WORLD_STORY, 132, 1)); GATE_PASS(late);
+        assert(wrote[132] && wrote[340] && wrote[341]);
+        // 132 received but its write does not take (or has no location): 340 and 341 still wait,
+        // because they need 132 in the receiver's own save, not only a received copy.
+        SstWorld fail = {0}; memset(wrote, 0, sizeof wrote); stuck = true;
+        for (unsigned i = 0; i < 3; i++) assert(sst_world_receive(&fail, SST_WORLD_STORY, gate[i], 1));
+        for (int pass = 0; pass < 3; pass++) { GATE_PASS(fail); }
+        assert(!wrote[132] && !wrote[340] && !wrote[341] && sst_world_pending(&fail, SST_WORLD_STORY, 340));
+        stuck = false; GATE_PASS(fail); assert(wrote[132] && wrote[340] && wrote[341]);
+        // A receiver who beat the second Imprisoned (132 set locally) takes 340 at once.
+        SstWorld own = {0}; memset(wrote, 0, sizeof wrote); wrote[132] = true;
+        assert(sst_world_learn(&own, SST_WORLD_STORY, 132) && sst_world_receive(&own, SST_WORLD_STORY, 340, 1));
+        GATE_PASS(own); assert(wrote[340]);
+#undef GATE_PASS
+        // Off again: the IDs are refused and nothing is held.
+        assert(!sst_world_share_gate(NULL) && !sst_world_flag_allowed(SST_WORLD_STORY, 340) && !sst_world_gate_held(&solo, SST_WORLD_STORY, 132, false));
+    }
     assert(sst_world_quest_hold(NULL) == 0 && sst_world_quest_hold("") == 0 && !sst_world_quest_release(476, 0));
     assert(!sst_world_flag_allowed(SST_WORLD_ITEM, 180)); // Stone needs its trial receipt
     assert(!sst_world_receive(&w,SST_WORLD_ITEM,180,1));

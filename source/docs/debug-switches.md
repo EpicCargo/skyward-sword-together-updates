@@ -102,10 +102,15 @@ Not debug switches (session plumbing or feature switches, listed so nothing is u
 `SST_SESSION_ROLE`, `SST_SESSION_LEASE_FILE`, `SST_CONNECT_TIMEOUT_MS`,
 `SST_HANDSHAKE_TIMEOUT_MS`, `SST_BUILD_JOBS`, `SST_NETDIAG_LOG` (path, or `off`),
 `SST_NO_NOTICES`, `SST_HIDE_PEERS_IN_EVENTS`, `SST_FIRST_PERSON_AVATARS`, `SST_SAVE_BIND`,
-`SST_QUEST_HOLD`, `SST_PROP_REVOKE_PUTDOWN`, `SST_ENEMY_ANIM`, `SST_ENEMY_RATE`,
+`SST_QUEST_HOLD`, `SST_SHARE_GATE`, `SST_PROP_REVOKE_PUTDOWN`, `SST_ENEMY_ANIM`, `SST_ENEMY_RATE`,
 `SST_ENEMY_ANIM_POLICY`, `SST_ENEMY_ANIM_DRYRUN` (logs frame writes instead of making them).
-`SST_QUEST_HOLD` and the enemy animation switches change what a team shares, so every player
-should use the same values; both print a boot line.
+`SST_QUEST_HOLD`, `SST_SHARE_GATE` and the enemy animation switches change what a team shares, so
+every player should use the same values; each prints a boot line.
+`SST_SHARE_GATE=1` (engine 0138, off by default, any other value is off) shares the Gate of Time
+group: story 340 (gate raised), 132 (second Imprisoned beaten) and 341 (gate opened). A receiver
+writes them only together: nothing before 340 is known, and 340/341 only once 132 is set in its
+own save, never 340 alone. Recipe in
+`docs/world-sync.md` "Gate of Time: what is known".
 
 ## Base engine (`LARECOMP_*`)
 
