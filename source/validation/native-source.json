@@ -1,7 +1,7 @@
 {
   "base_commit": "506a9bc5aead5fc9598bb8f4a521f3b26f8897e8",
-  "engine_tree": "ddf3eda5bb0117d7bddc965f55592f75f13145d4",
-  "engine_patches": 138,
+  "engine_tree": "1095ada6d198baa97219847be584f41b83948a27",
+  "engine_patches": 139,
   "native_file_sha256": {
     "client/Makefile": "25ed20aa1aff58a864d574bc49bd027d31315d7525d4182d13d8b8ddfdd3218a",
     "client/src/sst_animation.c": "a0e2799fa417033c65f7d05652e7f4f48e571d9b63b2842f27291f6c92b6fe8c",
@@ -34,7 +34,7 @@
     "client/src/sst_host.h": "cd5cf8c35a799277881be68cfbec90169bda28f24d2a4bde08abf3ac36c920ee",
     "client/src/sst_model_bindings.c": "f0222dec00a8eb8efa1b82d98ae9ccb9fcbc9cde412e468b003874d2cf904b3e",
     "client/src/sst_model_bindings.h": "8133f15047cbf429f91f3dde7478241686456315e032e5eaade68a04ec039c2c",
-    "client/src/sst_net.c": "e527a5c95dfa2eac0dd71ead325ebd9805afa9c366be1ac88ef43f565048716c",
+    "client/src/sst_net.c": "1eed4f389078c587202e9b0550f0e360c0bf6eb0d81a543d539e1a94c49b8fd9",
     "client/src/sst_net.h": "defd95e2e14c17c46c3b307de4de912620b90735258f0a98117a356d8a3aae3a",
     "client/src/sst_origin.c": "5bf8f79d450ebe6dc834bcd14cc1fee2021e0217b4aef440b4ea162e9fdcebe9",
     "client/src/sst_origin.h": "465bad17a03bdd463ad4ba4002f358a762a636e7168931cbedc224aa54e32201",
@@ -292,6 +292,7 @@
     "engine-patches/0136-Keep-an-object-carried-into-another-area-local-to-it.patch": "20301491235f91134be6281a8c84edbddbcf433857dca760f51895b8a094ab84",
     "engine-patches/0137-Carried-in-records-keep-several-and-only-for-objects.patch": "552614d2252d8cfea21734cf1af6775bd6552f8b364c2b32c2845bf5c01a7d7a",
     "engine-patches/0138-World-bridge-opt-in-SST_SHARE_GATE-applies-the-Gate-.patch": "57c1ef230f1097fe235c19e77434538ee375c4315aa1aff19f618cb484d3de81",
+    "engine-patches/0139-Multiplayer-tab-say-which-address-friends-join-when-.patch": "8c2b0f9500bc08c6ded9f3807a3949f468d39136355ef47b58c37fc519394801",
     "engine/runtime/cpu.h": "0e601f6c37ac49ec3b7c7f2f76327f5089e6a58795dffb9f7b2f00cc3e10fe15",
     "engine/runtime/dispatch.c": "2bf304a407f43b6ae4ac361e6bf8df398979ce900e8e4549305bb80487734865",
     "engine/runtime/fnprof.c": "00ac0607ccc8c9b4b914a06d358a01658531b3faff18c693b929aa7cb3ecaf97",

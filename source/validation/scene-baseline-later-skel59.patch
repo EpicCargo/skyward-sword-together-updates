@@ -1,5 +1,5 @@
 diff --git a/sst_net.c b/sst_net.c
-index de27398..7316973 100644
+index de27398..69f9c07 100644
 --- a/sst_net.c
 +++ b/sst_net.c
 @@ -2,15 +2,19 @@
@@ -1141,7 +1141,7 @@ index de27398..7316973 100644
      case SST_FAIL_RESOLVE:return "The host name could not be resolved. Check its spelling or use the host's current numeric IPv4 address.";
 -    case SST_FAIL_CONNECT_TIMEOUT:return "No TCP reply arrived before any co-op handshake. Check the current host address, hosting listener, firewall and configured TCP port forwarding; save files cannot cause this TCP timeout.";
 -    case SST_FAIL_CONNECT_REFUSED:return "The TCP connection was refused. Confirm the host pressed Host game and check the address, port and firewall.";
-+    case SST_FAIL_CONNECT_TIMEOUT:return "No TCP reply arrived before any co-op handshake. Check the host's public address, its router forward of TCP 7623 (or the chosen port) and Windows Firewall. Behind carrier-grade NAT, use a launcher room code instead; save files cannot cause this.";
++    case SST_FAIL_CONNECT_TIMEOUT:return "No TCP reply arrived before any co-op handshake. Check the host's public IP, its TCP 7623 forward and Windows Firewall. Behind carrier-grade NAT, use a room code; save files cannot cause this.";
 +    case SST_FAIL_CONNECT_REFUSED:return "The TCP connection was refused. Confirm the host pressed Host game, the port (TCP 7623 by default), its router forward and firewall. If forwarding cannot work, use a launcher room code.";
      case SST_FAIL_CONNECT_UNREACHABLE:return "No network route was available. Check your connection and routing or VPN settings.";
      case SST_FAIL_CONNECT_OTHER:case SST_FAIL_SOCKET:return "A local socket error occurred. Inspect the connection error and developer diagnostics.";
