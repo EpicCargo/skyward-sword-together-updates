@@ -1,0 +1,35 @@
+From 2989eff491ea443edc2967678e203355a0164cfb Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Tue, 15 Dec 2026 03:16:34 -0500
+Subject: [PATCH] Multiplayer tab: say which address friends join when hosting
+
+"Friends join your IP" did not say LAN or public. The host line now
+names this PC's LAN address for the same network, and the public IP
+(router WAN address) with TCP and UDP of the hosting port forwarded, or
+a launcher room code, for the internet.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/ui/multiplayer_tab.mm | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/runtime/ui/multiplayer_tab.mm b/runtime/ui/multiplayer_tab.mm
+index c581c5c..7a80ce7 100644
+--- a/runtime/ui/multiplayer_tab.mm
++++ b/runtime/ui/multiplayer_tab.mm
+@@ -93,8 +93,10 @@ void tab_multiplayer(float scale) {
+         sst_disconnect();
+     }
+     if (host_error[0]) ImGui::TextWrapped("%s", host_error);
+-    if (sst_host_port()) ImGui::TextWrapped("Hosting on port %u. Friends join your IP and use the same room and team.", sst_host_port());
+-    else ImGui::TextWrapped("Host a four-player game, or enter your friend's address and join.");
++    if (sst_host_port()) {
++        ImGui::TextWrapped("Hosting on port %u. Friends use the same room and team. Same network: this PC's LAN address (see ipconfig).", sst_host_port());
++        ImGui::TextWrapped("Internet: your public IP (router WAN address) with TCP and UDP port %u forwarded, or a launcher room code.", sst_host_port());
++    } else ImGui::TextWrapped("Host a four-player game, or enter your friend's address and join.");
+     if (sst_host_port()) {
+         bool locked = sst_host_locked();
+         if (ImGui::Checkbox("Lock session to new players", &locked)) sst_host_lock(locked);
+-- 
+2.43.0
+
