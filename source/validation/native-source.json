@@ -1,7 +1,7 @@
 {
   "base_commit": "506a9bc5aead5fc9598bb8f4a521f3b26f8897e8",
-  "engine_tree": "317db18b34e6c893fc9d929c891082d6e4ac7534",
-  "engine_patches": 136,
+  "engine_tree": "20892a5081e439907670b9cb415f6080a4a787f0",
+  "engine_patches": 137,
   "native_file_sha256": {
     "client/Makefile": "25ed20aa1aff58a864d574bc49bd027d31315d7525d4182d13d8b8ddfdd3218a",
     "client/src/sst_animation.c": "a0e2799fa417033c65f7d05652e7f4f48e571d9b63b2842f27291f6c92b6fe8c",
@@ -290,6 +290,7 @@
     "engine-patches/0134-Outage-carry-expiry-read-retry-and-backoff-restrict-.patch": "3193c31e73e0717122a402f86d837efd70c6dc1e99aa12bb6f9e1ef2e0b53e0d",
     "engine-patches/0135-Start-on-Windows-from-folders-outside-the-system-cod.patch": "c643e7dec0721fb7a047b6a12105a7dc880524da1be2aa6da415730ce0ae2cd8",
     "engine-patches/0136-Keep-an-object-carried-into-another-area-local-to-it.patch": "20301491235f91134be6281a8c84edbddbcf433857dca760f51895b8a094ab84",
+    "engine-patches/0137-Carried-in-records-keep-several-and-only-for-objects.patch": "552614d2252d8cfea21734cf1af6775bd6552f8b364c2b32c2845bf5c01a7d7a",
     "engine/runtime/cpu.h": "0e601f6c37ac49ec3b7c7f2f76327f5089e6a58795dffb9f7b2f00cc3e10fe15",
     "engine/runtime/dispatch.c": "2bf304a407f43b6ae4ac361e6bf8df398979ce900e8e4549305bb80487734865",
     "engine/runtime/fnprof.c": "00ac0607ccc8c9b4b914a06d358a01658531b3faff18c693b929aa7cb3ecaf97",
@@ -327,7 +328,7 @@
     "engine/runtime/hle/sst_dev.c": "497447d6f82e01ac570b0e1df77748242ce1771b93ef24656076d1b68f245bf8",
     "engine/runtime/hle/sst_dev.h": "90c719f26f9466c4e0f8c39308caba7729f4239ba5326565da0dc99d6588c948",
     "engine/runtime/hle/sst_pickup_bridge.h": "8663113d90bfc1f655f9915f044a8a91efe15aebdda96a133b16c7ace87eff62",
-    "engine/runtime/hle/sst_prop_bridge.h": "0f15b4c8ee44a0150854314728fc73ed4807f51a818476b16549afb27dfe5216",
+    "engine/runtime/hle/sst_prop_bridge.h": "2da0c3af8c61fc73667b399108aab94bb288de4caa6dd391e1ae0642638107d2",
     "engine/runtime/hle/sst_prop_native.h": "edfca5d51048ce097135e5aab7d20ab895edb89488c29b568432d8dc8d93b171",
     "engine/runtime/hle/sst_prop_rest.h": "8ad670ae59d89d583fb23544aadbdb999398fe346b42e1c5bada33735109a975",
     "engine/runtime/hle/sst_prop_walk.h": "092ad1e499eaeaf16e66dcb2cc3eda6c72af720082e7f1c1694bea8bc4170a03",
