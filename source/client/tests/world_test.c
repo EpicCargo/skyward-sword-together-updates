@@ -358,7 +358,23 @@ static void check_pumm_293_without_292(void) {
     assert(sst_world_receive(&w, SST_WORLD_STORY, 290, 1) && sst_world_pending(&w, SST_WORLD_STORY, 290));
     assert(sst_world_receive(&w, SST_WORLD_STORY, 291, 1));
 }
+// The receiver's trace line for an applied scene switch (engine runtime/hle/sst_world.c tables(),
+// SST_TRACE only, once per pending id): wire kind 2, global id, then table and bit for the harness.
+static void check_scene_applied_line(void) {
+    char line[96];
+    assert(sst_world_scene_applied_line(line, sizeof line, 10 * 128 + 21, true) > 0);
+    assert(!strcmp(line, "[sst-world] applied kind=2 id=1301 table=10 bit=21 wrote=1\n"));
+    assert(sst_world_scene_applied_line(line, sizeof line, 0, false) > 0);
+    assert(!strcmp(line, "[sst-world] applied kind=2 id=0 table=0 bit=0 wrote=0\n"));
+    assert(sst_world_scene_applied_line(line, sizeof line, 26 * 128 - 1, true) > 0);
+    assert(!strcmp(line, "[sst-world] applied kind=2 id=3327 table=25 bit=127 wrote=1\n"));
+    assert(sst_world_scene_applied_line(line, sizeof line, 26 * 128, true) == 0 && !line[0]); // out of range
+    char small[8] = "x";
+    assert(sst_world_scene_applied_line(small, sizeof small, 1301, true) == 0 && !small[0]); // never truncated
+    assert(sst_world_scene_applied_line(NULL, 0, 1301, true) == 0);
+}
 int main(void) {
+    check_scene_applied_line();
     check_pumm_293_without_292();
     check_observe_without_sender();
     check_scene_catchup();

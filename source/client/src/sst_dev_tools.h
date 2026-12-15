@@ -34,6 +34,13 @@ bool sst_dev_flight_delta(const float view[12], int32_t x, int32_t y,
 // Moon jump, noclip and Teleport anywhere are available to every player (owner decision 2026-12-13,
 // docs/debug-switches.md). Always true; engine patch 0125 still asks before drawing and applying them.
 bool sst_dev_tools_unlocked(void);
+// Test-only dev command 'sceneflag [<table 0-25>] <bit 0-127> <0|1>' (docs/debug-switches.md). Same gate as
+// 'storyflag': LOCKED unless LARECOMP_DEBUG_DATA is set, so a release session never parses it. Without a
+// table the request is for the live table (SST_SCENEFLAG_LIVE_TABLE); the engine refuses any other table
+// than the live one. Outputs are written only on OK.
+enum { SST_SCENEFLAG_LIVE_TABLE = 26 };
+typedef enum { SST_SCENEFLAG_OK, SST_SCENEFLAG_LOCKED, SST_SCENEFLAG_USAGE } SstSceneflagParse;
+SstSceneflagParse sst_dev_parse_sceneflag(const char *line, unsigned *table, unsigned *bit, unsigned *value);
 // Debug, test and diagnostic environment switches a play session should not carry.
 enum { SST_SWITCH_LOG = 1,       // extra log lines only
        SST_SWITCH_HEAVY = 2,     // can lower the frame rate

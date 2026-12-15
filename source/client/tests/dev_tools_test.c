@@ -70,7 +70,28 @@ int sst_net_players(SstPlayer *out,int capacity){
  strcpy(out->scene.stage,"F001r");out->scene.room=1;out->scene.layer=1;return 1;
 }
 static void near(float a,float b){assert(fabsf(a-b)<.001f);}
+// Test-only 'sceneflag [<table>] <bit> <0|1>' (docs/debug-switches.md): the same LARECOMP_DEBUG_DATA gate
+// as storyflag, so a release session (no debug data) never parses it; strict syntax and ranges.
+static void sceneflag_command(void){
+ unsigned t=99,b=99,v=99;
+ env("LARECOMP_DEBUG_DATA",NULL);
+ assert(sst_dev_parse_sceneflag("sceneflag 21 1\n",&t,&b,&v)==SST_SCENEFLAG_LOCKED&&t==99&&b==99&&v==99);
+ env("LARECOMP_DEBUG_DATA","1");
+ assert(sst_dev_parse_sceneflag("sceneflag 21 1\n",&t,&b,&v)==SST_SCENEFLAG_OK&&t==SST_SCENEFLAG_LIVE_TABLE&&b==21&&v==1);
+ assert(sst_dev_parse_sceneflag("sceneflag 10 29 0",&t,&b,&v)==SST_SCENEFLAG_OK&&t==10&&b==29&&v==0);
+ assert(sst_dev_parse_sceneflag("sceneflag 0 127 1 \r\n",&t,&b,&v)==SST_SCENEFLAG_OK&&t==0&&b==127&&v==1);
+ assert(sst_dev_parse_sceneflag("sceneflag 25 0 1",&t,&b,&v)==SST_SCENEFLAG_OK&&t==25&&b==0);
+ const char *bad[]={"sceneflag","sceneflag 21","sceneflag 128 1","sceneflag 21 2","sceneflag 26 0 1",
+  "sceneflag 10 128 1","sceneflag 21 1 x","sceneflag 10 21 1 1","sceneflag -1 1","sceneflag 21 -1",
+  "sceneflag x 1","sceneflags 21 1","storyflag 21 1","sceneflag 99999999999 1",NULL};
+ for(int i=0;bad[i];i++){t=b=v=77;assert(sst_dev_parse_sceneflag(bad[i],&t,&b,&v)==SST_SCENEFLAG_USAGE&&t==77&&b==77&&v==77);}
+ assert(sst_dev_parse_sceneflag(NULL,&t,&b,&v)==SST_SCENEFLAG_USAGE);
+ env("LARECOMP_DEBUG_DATA","0"); // set at all is the debug switch, exactly as ENV() reads it
+ assert(sst_dev_parse_sceneflag("sceneflag 21 1",&t,&b,&v)==SST_SCENEFLAG_OK);
+ env("LARECOMP_DEBUG_DATA",NULL);
+}
 int main(void){
+ sceneflag_command();
  switch_report();travel_for_everyone();
  sst_dev_reset();SstDevControls c=sst_dev_controls();assert(!c.moon_jump&&!c.noclip);near(c.flight_speed,600);
  c.moon_jump=c.noclip=true;c.flight_speed=NAN;sst_dev_set_controls(c);near(sst_dev_controls().flight_speed,600);

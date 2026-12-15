@@ -1,0 +1,111 @@
+From b7a50f158866e30d74ae9305cc06e6d436f51444 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Tue, 15 Dec 2026 08:28:32 -0500
+Subject: [PATCH] Test-only dev command 'sceneflag [<table>] <bit> <0|1>' and a
+ traced scene apply line
+
+Same LARECOMP_DEBUG_DATA gate as storyflag. Writes the live scene table word
+like a remote apply, so the sampler sees and sends a live rise. The receiver
+logs '[sst-world] applied kind=2 id=<id> table=<t> bit=<b> wrote=<0|1>' under
+SST_TRACE.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/hle/sst_dev.c   |  5 +++++
+ runtime/hle/sst_world.c | 38 ++++++++++++++++++++++++++++++++++++--
+ 2 files changed, 41 insertions(+), 2 deletions(-)
+
+diff --git a/runtime/hle/sst_dev.c b/runtime/hle/sst_dev.c
+index 6844f4f..9214011 100644
+--- a/runtime/hle/sst_dev.c
++++ b/runtime/hle/sst_dev.c
+@@ -186,6 +186,11 @@ static void test_input(void) {
+         if(sscanf(line,"storyflag %u %u",&id,&value)==2 && id<1202 && value<=1)sst_world_debug_storyflag(id,value);
+         else LOG("[sst-dev] storyflag refused: usage 'storyflag <id 0-1201> <0|1>'\n");
+     }
++    else if(!strcmp(command,"sceneflag")) {  // test-only: one scene switch in the live table for world-sync live checks
++        unsigned table=0,bit=0,value=0;extern void sst_world_debug_sceneflag(unsigned table,unsigned bit,unsigned value);
++        if(sst_dev_parse_sceneflag(line,&table,&bit,&value)==SST_SCENEFLAG_OK)sst_world_debug_sceneflag(table,bit,value);
++        else LOG("[sst-dev] sceneflag refused: usage 'sceneflag [<table 0-25>] <bit 0-127> <0|1>'\n");
++    }
+     else if(!strcmp(command,"storydump")) {  // test-only, read-only: log set story ids, or 'storydump defs' the id table
+         char what[8]="";extern void sst_world_debug_storydump(bool defs);
+         int m=sscanf(line,"storydump %7s",what);
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index 2e81ff6..8bb7f2c 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -2,6 +2,7 @@
+ #include "../hle.h"
+ #include "../sst/sst_game.h"
+ #include "../sst/sst_world.h"
++#include "../sst/sst_dev_tools.h"
+ #include "../sst/sst_netdiag.h"
+ #include "../sst/sst_backup.h"
+ #include "../sst/sst_enemy_motion.h"
+@@ -109,6 +110,11 @@ static int debug_story_dump; // test-only, read-only: 1 = set boolean ids, 2 = d
+ void sst_world_debug_storydump(bool defs) {
+     if (ENV("LARECOMP_DEBUG_DATA")) debug_story_dump = defs ? 2 : 1;
+ }
++static int debug_scene_request = -1; // test-only: (table<<7|bit)<<1|value from 'sceneflag', table 26 = live (sst_dev.c, same thread)
++void sst_world_debug_sceneflag(unsigned table, unsigned bit, unsigned value) {
++    if (ENV("LARECOMP_DEBUG_DATA") && table <= SST_SCENEFLAG_LIVE_TABLE && bit < 128 && value <= 1)
++        debug_scene_request = (int)(((table << 7) | bit) << 1 | value);
++}
+ static bool debug_enemy_delay;
+ static uint16_t debug_enemy_id;
+ static bool debug_enemy_zero;
+@@ -422,13 +428,17 @@ static void tables(uint64_t fm, bool apply, bool boss, bool announce) {
+             // Wait for local metadata to protect personal container receipts before switching
+             // their scene table. Dungeon inventory is exclusively handled by chest transactions.
+             if (!apply || t != si || !sst_world_pending(&world, SST_WORLD_SCENE, id)) continue;
+-            uint64_t live = sr + w * 2;
++            uint64_t live = sr + w * 2; bool wrote = false;
+             if (!(r16(sa) & mask) || !(r16(live) & mask)) {
+                 if (!backup(fm)) continue;
+                 w16(sa, r16(sa) | mask); w16(live, r16(live) | mask);
+-                *(uint8_t *)(uintptr_t)(sm + 0x4c) = 1; applied++;
++                *(uint8_t *)(uintptr_t)(sm + 0x4c) = 1; applied++; wrote = true;
+             }
+             sst_world_applied(&world, SST_WORLD_SCENE, id);
++            if (ENV("SST_TRACE")) {
++                char text[96];
++                if (sst_world_scene_applied_line(text, sizeof text, id, wrote)) LOG("%s", text);
++            }
+             if(!boss && !history_disabled)sst_scene_history_record(&scene_history,&world,id);
+         }
+         scene_before[t][w] = r16(sa) | (t == si ? r16(sr + w * 2) : 0);
+@@ -2875,6 +2885,30 @@ void sst_world_game_tick(Cpu *c) {
+             LOG("[sst-dev] storydump %s done: %u ids in %u lines\n", defs ? "defs" : "set", total, parts);
+         }
+     }
++    // Test-only scene switch request: the same write a remote apply makes in tables() (live table word,
++    // dirty byte 0x4c), live table only, after a save backup. tables() then samples it as a live rise and
++    // learns and sends it like a played switch (never inside an encounter). Clearing also clears the
++    // saved word, or the sampled saved|live value would stay set; unsets are never sent.
++    if (debug_scene_request >= 0 && !file_hold) {
++        unsigned value = (unsigned)debug_scene_request & 1, bit = ((unsigned)debug_scene_request >> 1) & 127;
++        unsigned table = (unsigned)debug_scene_request >> 8;
++        uint64_t sm = r64(SCENE_MGR), fm = r64(FILE_MGR);
++        unsigned si = ptr(sm, 0x50) ? r16(sm + 0x4a) : 26; uint64_t sr = si < 26 ? r64(sm + 8) : 0;
++        if (si < 26 && table != SST_SCENEFLAG_LIVE_TABLE && table != si) {
++            debug_scene_request = -1;
++            LOG("[sst-dev] sceneflag refused: live table is %u, not %u\n", si, table);
++        } else if (si < 26 && ptr(sr, 16) && ptr(fm, 0xcd08) && backup(fm)) {  // else wait for gameplay
++            debug_scene_request = -1;
++            uint64_t live = sr + (bit / 16) * 2, saved = fm + 0x1a74 + si * 16 + (bit / 16) * 2;
++            uint16_t mask = (uint16_t)(1u << (bit % 16));
++            unsigned before = ((r16(saved) | r16(live)) & mask) != 0;
++            if (value) w16(live, r16(live) | mask);
++            else { w16(live, r16(live) & ~mask); w16(saved, r16(saved) & ~mask); }
++            *(uint8_t *)(uintptr_t)(sm + 0x4c) = 1;
++            LOG("[sst-dev] sceneflag table=%u bit=%u id=%u %u -> %u (read back %u)\n", si, bit, si * 128 + bit,
++                before, value, ((r16(saved) | r16(live)) & mask) != 0);
++        }
++    }
+     // Fault injection is confined to isolated debug-data runs and the local test mailbox.
+     // Align it before observation: native frame writeback can otherwise erase an external
+     // saved-only injection before the input hook gets a chance to see it.
+-- 
+2.43.0
+

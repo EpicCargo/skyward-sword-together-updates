@@ -499,6 +499,12 @@ Live check (debug data on, copies of saves, `SST_TRACE=1`; replaces the recipe b
    goes to the pedestal. Pass: the Ballad still starts the guest's own raise (340, 796, the second
    Imprisoned). Fail: the pedestal does nothing; then that switch must stop travelling (exclude
    its scene ID, after confirming the table number), since everyone has to raise their own gate.
+   Without playing, from the harness (engine 0141): host in F402 room 2 sends `sceneflag 21 1`
+   (or `sceneflag 10 21 1`, which is refused with `live table is N` if the Sealed Grounds table
+   is not 10, and so confirms it). The host logs `[sst-dev] sceneflag table=T bit=21 id=I 0 -> 1`;
+   the guest (`SST_TRACE=1`) logs `[sst-world] applied kind=2 id=I table=T bit=21 wrote=1` once it
+   is in that table. The guest then plays the Ballad at the pedestal; pass and fail as above. The
+   command only sets the switch, so the host gets no cutscene from it.
 
 #### Static data read 2026-12-14 (game files read only, nothing copied into the tree)
 

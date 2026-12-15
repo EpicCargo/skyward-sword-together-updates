@@ -115,6 +115,10 @@ bool sst_world_gate_held(const SstWorld *w, unsigned kind, unsigned bit, bool ow
 
 // Scene-switch rise filter shared by live and offline sampling: only rises against a primed
 // baseline count, and nothing rises during a boss/miniboss encounter or Silent Realm trial.
+// Receiver trace line for an applied scene switch (SST_TRACE): "[sst-world] applied kind=2 id=<id>
+// table=<id/128> bit=<id%128> wrote=<0|1>\n". Returns its length, or 0 (empty text) if id is out of range
+// or it does not fit.
+int sst_world_scene_applied_line(char *out, size_t cap, unsigned id, bool wrote);
 uint16_t sst_world_scene_rose(uint16_t before, uint16_t now, bool primed, bool encounter);
 // Offline scene catch-up. While disconnected the bridge keeps sampling the merged saved|live
 // scene tables with the live gates (readiness, encounter, receipt protection) and accumulates

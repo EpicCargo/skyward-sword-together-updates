@@ -340,6 +340,15 @@ void sst_world_announce(const SstWorld *w) {
         for (unsigned b = 0; b < SST_WORLD_BITS; b++)
             if (w->known[k][b / 8] & (1u << (b % 8))) sst_net_send_flag(k, b, 1);
 }
+int sst_world_scene_applied_line(char *out, size_t cap, unsigned id, bool wrote) {
+    if (!out || !cap) return 0;
+    out[0] = 0;
+    if (id >= 26 * 128) return 0;
+    int n = snprintf(out, cap, "[sst-world] applied kind=%u id=%u table=%u bit=%u wrote=%u\n",
+                     (unsigned)SST_WORLD_SCENE, id, id / 128, id % 128, wrote ? 1u : 0u);
+    if (n < 0 || (size_t)n >= cap) { out[0] = 0; return 0; }
+    return n;
+}
 uint16_t sst_world_scene_rose(uint16_t before, uint16_t now, bool primed, bool encounter) {
     return primed && !encounter ? (uint16_t)(now & ~before) : 0;
 }

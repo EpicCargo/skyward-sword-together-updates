@@ -56,6 +56,7 @@ is deleted when read. No menu, launcher or settings path reaches these.
 | Command | Effect | Risk |
 | --- | --- | --- |
 | `storyflag <id> <0\|1>` | sets or clears a live story flag through the game's own setter, after a save backup | **changes this save; a rise is sampled and shared with the team like a played one** |
+| `sceneflag [<table>] <bit> <0\|1>` | engine 0141: sets or clears one scene switch (bit 0-127) in the live scene table, after a save backup, with the write a received switch uses. A table (0-25) is only a check: any other than the live one is refused. Logs `[sst-dev] sceneflag table=T bit=B id=T*128+B 0 -> 1 (read back 1)` | **changes this save; a rise is sampled and shared with the team like a played switch** (not inside a boss or Silent Realm). It does not run what the switch would trigger in game |
 | `storydump` | read-only (engine 0130): logs every set boolean story ID through the lookup `storyflag` uses, as `[sst-dev] storydump set k/n: <ids>` lines and a final `done: N ids` count | none; reads only |
 | `storydump defs` | read-only: logs the game's id table as `id:word.bit/width` for `scripts/story-diff.py --defs` | none; the log is local game-derived data, do not commit or share it |
 | `warp <index>` | Teleport anywhere to a catalogue arrival | out-of-order story triggers, shared as above |
@@ -65,6 +66,10 @@ is deleted when read. No menu, launcher or settings path reaches these.
 | `kill`, `hp <n>` | writes current health | kills or heals the local player |
 | `throwpoke <n>`, `watchp <off> <len>` | throw-gesture override, write watch on the player | test plumbing; `watchp` is slow |
 | `rejoin` | joiner drops and reconnects | brief resync |
+
+With `SST_TRACE`, a receiver logs each teammate scene switch it takes once, as
+`[sst-world] applied kind=2 id=<table*128+bit> table=<t> bit=<b> wrote=<0|1>` (`wrote=0`: the bit was
+already set). Story and item applies keep their `applied kind=0|1 id=<id>` line.
 
 `SST_RECOVERY_FILE=<path>` accepts `resync`, `reload` and `peer <id>` without the debug switch;
 these are the same recovery actions as the menu. Its fault injections (`shop-proof`, `bug-proof`,

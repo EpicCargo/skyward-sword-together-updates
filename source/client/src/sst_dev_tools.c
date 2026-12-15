@@ -132,3 +132,24 @@ bool sst_dev_flight_delta(const float view[12],int32_t x,int32_t y,bool up,bool 
     float result[3];for(unsigned i=0;i<3;i++)result[i]=direction[i]*speed*(boost?3:1)*(float)seconds;
     memcpy(out,result,sizeof result);return true;
 }
+
+static bool sceneflag_number(const char **p, unsigned max, unsigned *out) {
+    while (**p == ' ' || **p == '\t') (*p)++;
+    if (**p < '0' || **p > '9') return false;
+    unsigned v = 0;
+    for (; **p >= '0' && **p <= '9'; (*p)++) { v = v * 10 + (unsigned)(**p - '0'); if (v > max) return false; }
+    *out = v; return true;
+}
+SstSceneflagParse sst_dev_parse_sceneflag(const char *line, unsigned *table, unsigned *bit, unsigned *value) {
+    if (!getenv("LARECOMP_DEBUG_DATA")) return SST_SCENEFLAG_LOCKED;
+    static const char name[] = "sceneflag";
+    if (!line || strncmp(line, name, sizeof name - 1) || (line[sizeof name - 1] != ' ' && line[sizeof name - 1] != '\t'))
+        return SST_SCENEFLAG_USAGE;
+    const char *p = line + sizeof name - 1; unsigned n[3], count = 0;
+    while (count < 3 && sceneflag_number(&p, 127, &n[count])) count++;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (*p || count < 2) return SST_SCENEFLAG_USAGE;
+    unsigned t = count == 3 ? n[0] : SST_SCENEFLAG_LIVE_TABLE, b = n[count - 2], v = n[count - 1];
+    if ((count == 3 && t >= 26) || b > 127 || v > 1) return SST_SCENEFLAG_USAGE;
+    *table = t; *bit = b; *value = v; return SST_SCENEFLAG_OK;
+}
