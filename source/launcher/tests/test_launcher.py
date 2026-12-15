@@ -69,7 +69,7 @@ class LauncherTests(unittest.TestCase):
         with self.assertRaises(m.UpdateError):self.app.run('update')
         self.assertEqual(self.app.state['active']['id'],'v1');self.assertFalse(list((self.app.root/'versions').glob('.staging-*')))
     def test_unsafe_paths_rejected(self):
-        for name in ['../escape','/escape','C:/escape','x\\escape','x:stream','save/data','exefs/main','ROMFS.BIN','skyrecomp.ini','a./b','CON.txt','foo/NUL','sst-scenes-v1.bin','installed-manifest.json']:
+        for name in ['../escape','/escape','C:/escape','x\\escape','x:stream','save/data','exefs/main','ROMFS.BIN','skyrecomp.ini','a./b','CON.txt','foo/NUL','sst-scenes-v1.bin','sst-outage-v1.bin','SST-Outage-V1.bin','installed-manifest.json']:
             with self.subTest(name=name),self.assertRaises(m.UpdateError):m.safe_name(name)
     def test_zip_traversal_is_not_extracted(self):
         self.release(unsafe_entries={'../escape':b'bad','skyrecomp':b'ok','compiler/header.h':b'SDK'})
