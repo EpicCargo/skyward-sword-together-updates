@@ -138,6 +138,27 @@ Inputs were the CI `windows-runtime` and `linux-runtime` artifacts from run 4950
 
 Fixed: `build_bundle.py` now writes to a hidden folder beside `--out` and moves the assets in only on success. A failure leaves `--out` unchanged, and a name already taken in `--out` is refused.
 
+### Release dry run 2 (2f714dc)
+
+Dry run only, with the same limits as above. Inputs: CI run 49528247227 (`windows-runtime-` and `linux-runtime-2f714dc7…`). **Not releasable:** step 6 and later used a synthetic live summary.
+
+| Step | Result |
+|---|---|
+| 1 Freeze | `verify-source.py`: 912 files; inventory `3f96469f…1b` = the Windows receipt; engine tree `bd9e3c1` |
+| 2 CI artifact | All hashes match. `skyrecomp.exe` 16,575,488 B `86c0a424…5089`; `SST-Update-and-Play.exe` 69,632 B `e31f573f…d121` |
+| 3 Package | **Passed** (blocker 1 gone): 119,500,427 B `b4c1573d…63ed`, 0 blocking, 4 FFmpeg warnings. Needed the support cache, native llvm-mingw and a restored `engine/` (taken from the shared `.deps`, so the fetch scripts were not exercised); missing ones gave raw tracebacks |
+| 4 Live queue | Not run; no summary for exe `86c0a424…` exists |
+| 5 Linux | From the artifact only (blocker 3 gone): `skyrecomp` `b60da19a…cc60`, `sst-session-host` `bfe1a01c…`, `sst-network-check` `ee8ac50e…` |
+| 6 Verification | Real inputs: refused (no live summary). Synthetic summary: written |
+| 7 `release.py` | `fetch-publish-deps.py` fetched gh, Python and CA bundle (4.5 s; rerun fetches nothing). No manual staging (blocker 4 gone). 11 files including `SHA256SUMS.txt`; the launcher ZIP's exe is the CI one. Windows launcher 132,445,638 B `91f74c33…`, Linux launcher 7,298,586 B `f6749c5c…`, runtime Windows = package, Linux 7,115,172 B `2852cd7e…`, phase71 patch 11,180,430 B `d44af7ce…`, feed `2ef2f2d6…` (unsigned) |
+| `publish.py` | 6 assets; runtimes, patch and manifests byte-identical to `release.py`'s, only the feed differs |
+
+Guard over the release folder: 0 blocking, 8 warnings (FFmpeg). No private paths in the feed, manifests or sums. The pinned-`gh` refusal is only checked with `--publish`, so it was not exercised.
+
+Fixed: `--package-only --runtime-dir` copied `gamelib-src` from whatever `engine/` was present; it now refuses an `engine/` that is not the receipt's `engine_tree` or has edited copied files (test in `test_make_verification.py`). This changes inventoried files, so it needs a re-freeze and a new CI run.
+
+**Remaining before a real release:** re-freeze and rerun CI with this fix (or release 2f714dc as is), live-queue receipts for that exe (step 4), and the feed signing decision.
+
 ## 5. Known limits
 
 - All live testing is two clients on one PC; the connection has no encryption or accounts.

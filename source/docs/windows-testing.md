@@ -131,7 +131,10 @@ file is on the repository's default branch: merge it there first, then dispatch 
 3. Package it: `python3 scripts/build-windows.py --package-only --runtime-dir <artifact>
    --output build/dist/<new>.zip`. It checks every file against `ARTIFACT-SHA256.json`, the
    receipt's hashes and `source_inventory_sha256` against this tree's `SOURCE-SHA256.json`,
-   then packages those exact bytes. An older artifact without helpers needs
+   then packages those exact bytes. It needs the Windows support cache, both llvm-mingw
+   toolchains in `.deps/` and an `engine/` from `scripts/restore-engine.py`: the
+   package's `gamelib-src` headers come from `engine/`, so it refuses an `engine/` whose tree is
+   not the receipt's `engine_tree` or whose copied files are edited. An older artifact without helpers needs
    `--network-dir <folder>` and refuses otherwise; the local `build/windows-network` is never used.
 4. Stage that same `skyrecomp.exe` (the package's, or `make-playtest.py --ci-artifact`) for the
    live queue and run `live-queue.py` on Windows; keep its `live-queue-results/<run>/summary.json`.

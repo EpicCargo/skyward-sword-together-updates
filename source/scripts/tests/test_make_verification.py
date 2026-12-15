@@ -6,6 +6,8 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -37,7 +39,25 @@ def put(path, data):
     return path
 
 
-def make_artifact(folder, inventory_sha, helpers=True, launcher=True):
+ENGINE_FILES = ("runtime/cpu.h", "runtime/simd.h", "runtime/simd_fp.h", "runtime/gamelib.h",
+                "tools/gamelib_entry.c", "runtime/hle/hle_symbols.txt")
+
+
+def git(folder, *args):
+    return subprocess.run(["git", "-C", str(folder), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def make_engine(folder):
+    """A tiny engine checkout holding the ABI files the Windows package copies; returns its tree."""
+    for name in ENGINE_FILES:
+        put(folder / name, b"fake " + name.encode() + b"\n")
+    git(folder.parent, "init", "-q", str(folder))
+    git(folder, "add", ".")
+    git(folder, "-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "engine")
+    return git(folder, "rev-parse", "HEAD^{tree}")
+
+
+def make_artifact(folder, inventory_sha, helpers=True, launcher=True, engine_tree="e" * 40):
     """A CI windows-runtime artifact in the format scripts/build-windows-runtime-ci.py writes."""
     files = {"skyrecomp.exe": b"MZ fake runtime", "skyrecomp.dll.a": b"fake import library",
              "README-ci.txt": b"fake readme\n", "licenses/LLVM-LICENSE.txt": b"fake license\n"}
@@ -49,7 +69,7 @@ def make_artifact(folder, inventory_sha, helpers=True, launcher=True):
         put(folder / name, data)
     shipped = [n for n in ("skyrecomp.exe", "skyrecomp.dll.a", "sst-session-host.exe", "sst-network-check.exe",
                                  "SST-Update-and-Play.exe") if n in files]
-    receipt = dict(passed=True, source_commit="0" * 40, source_inventory_sha256=inventory_sha,
+    receipt = dict(passed=True, source_commit="0" * 40, source_inventory_sha256=inventory_sha, engine_tree=engine_tree,
                    artifacts={n: dict(sha256=sha(files[n]), bytes=len(files[n])) for n in shipped},
                    game_library_built=False, game_files_used=False, game_launched=False)
     put(folder / "BUILD-RECEIPT.json", (json.dumps(receipt, indent=2) + "\n").encode())
@@ -80,7 +100,8 @@ class Fixture(unittest.TestCase):
         self.inventory_sha = sha(manifest)
         put(self.root / "engine/build/skyrecomp", b"fake linux runtime")
         put(self.root / "client/build/sst-session-host", b"fake linux host")
-        self.artifact = make_artifact(self.base / "windows-runtime-0000", self.inventory_sha)
+        self.engine_tree = make_engine(self.root / "engine")
+        self.artifact = make_artifact(self.base / "windows-runtime-0000", self.inventory_sha, engine_tree=self.engine_tree)
 
     def tearDown(self):
         self._folder.cleanup()
@@ -144,13 +165,34 @@ class ArtifactTests(Fixture):
             self.assertEqual(calls, [(b"MZ fake runtime", b"MZ fake host")])
             with self.assertRaisesRegex(builder.ArtifactError, "drop --network-dir"):
                 builder.package_from_ci(Path("tc"), self.base / "out.zip", self.artifact, self.base)
-            old = make_artifact(self.base / "old-ci", self.inventory_sha, helpers=False)
+            old = make_artifact(self.base / "old-ci", self.inventory_sha, helpers=False, engine_tree=self.engine_tree)
             with self.assertRaisesRegex(builder.ArtifactError, "pass --network-dir"):
                 builder.package_from_ci(Path("tc"), self.base / "out.zip", old)
             helpers = self.base / "helpers"
             put(helpers / "sst-session-host.exe", b"MZ separate host")
             builder.package_from_ci(Path("tc"), self.base / "out.zip", old, helpers)
             self.assertEqual(calls[-1], (b"MZ fake runtime", b"MZ separate host"))
+
+    def test_package_from_ci_refuses_engine_files_other_than_the_artifacts_tree(self):
+        """gamelib-src is copied from engine/; it must be the tree the CI exe was built from."""
+        calls = []
+        def fake_package(*args, **kwargs):
+            calls.append(args)
+        with mock.patch.object(builder, "ROOT", self.root), mock.patch.object(builder, "package", fake_package):
+            other = make_artifact(self.base / "other-engine", self.inventory_sha, engine_tree="1" * 40)
+            with self.assertRaisesRegex(builder.ArtifactError, "restore-engine.py"):
+                builder.package_from_ci(Path("tc"), self.base / "out.zip", other)
+            put(self.root / "engine/runtime/gamelib.h", b"locally edited ABI header\n")
+            with self.assertRaisesRegex(builder.ArtifactError, "runtime/gamelib.h"):
+                builder.package_from_ci(Path("tc"), self.base / "out.zip", self.artifact)
+            git(self.root / "engine", "checkout", "-q", "--", "runtime/gamelib.h")
+            missing = make_artifact(self.base / "no-engine-tree", self.inventory_sha, engine_tree=None)
+            with self.assertRaisesRegex(builder.ArtifactError, "engine_tree"):
+                builder.package_from_ci(Path("tc"), self.base / "out.zip", missing)
+            shutil.rmtree(self.root / "engine")
+            with self.assertRaisesRegex(builder.ArtifactError, "restore-engine.py"):
+                builder.package_from_ci(Path("tc"), self.base / "out.zip", self.artifact)
+        self.assertEqual(calls, [])
 
     def test_launcher_exe_is_verified_but_kept_out_of_the_game_package(self):
         result = self.verify()

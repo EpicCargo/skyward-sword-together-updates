@@ -314,9 +314,33 @@ def stage_ci_artifact(verified, folder):
     return folder
 
 
+GAMELIB_ENGINE_FILES = ("runtime/cpu.h", "runtime/simd.h", "runtime/simd_fp.h", "runtime/gamelib.h",
+                        "tools/gamelib_entry.c", "runtime/hle/hle_symbols.txt")
+
+
+def check_engine_tree(engine, expected_tree):
+    """gamelib-src comes from engine/: it must be the receipt's engine tree, with those files unedited."""
+    if not isinstance(expected_tree, str) or not re.fullmatch(r"[0-9a-f]{40}", expected_tree):
+        raise ArtifactError("CI BUILD-RECEIPT.json records no engine_tree; use a newer CI artifact")
+    engine = Path(engine)
+    hint = "; restore it in a fresh checkout with python3 scripts/restore-engine.py"
+    if engine.is_symlink() or not (engine / ".git").exists():
+        raise ArtifactError(f"No engine git checkout at {engine}" + hint)
+    tree = subprocess.run(["git", "-C", str(engine), "rev-parse", "HEAD^{tree}"],
+                          capture_output=True, text=True).stdout.strip()
+    if tree != expected_tree:
+        raise ArtifactError(f"engine/ is tree {tree or 'unknown'}, but the CI artifact was built from {expected_tree}" + hint)
+    edited = subprocess.run(["git", "-C", str(engine), "status", "--porcelain", "--", *GAMELIB_ENGINE_FILES],
+                            capture_output=True, text=True, check=True).stdout
+    if edited.strip():
+        raise ArtifactError("engine/ has local changes in packaged files: " + " ".join(
+            line[3:] for line in edited.splitlines() if line.strip()) + hint)
+
+
 def package_from_ci(toolchain, output, runtime_dir, network_dir=None):
     """--package-only --runtime-dir: package a verified CI artifact, never the local build."""
     verified = verify_ci_artifact(runtime_dir)
+    check_engine_tree(ROOT / "engine", verified["receipt"].get("engine_tree"))
     if verified["helpers"] and network_dir is not None:
         raise ArtifactError("The CI artifact carries its own network helpers; drop --network-dir")
     if not verified["helpers"] and network_dir is None:
