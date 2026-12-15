@@ -292,6 +292,17 @@ simulates "this flag was shared" without changing the policy. Use copies of save
 | 399 | The one free dive Dodoh gives after his party wheel comes back. A per-player allowance worth 20 rupees. Nothing else reads it as far as the names show. | Keep local for good. No live check needed. | None. |
 | 581 | Mallara's 20-rupee step. The 575 pack pays the receiver 5 crystals and repairs 361 (`sst_chest_quest_aux`), but it does not set 581. Her 20 rupees stay with the collector (engine 0005). | Do not share it as a plain flag. If the check fails, add 581 as a second repair flag of pack 575. | Host cleans Pipit's house and collects. Joiner receives the pack, then talks to Mallara. Pass: no second cleaning offer. Fail: she asks again. Note whether she pays the joiner 20 rupees (the pack carries none). |
 
+What the event flows say (read 2026-12-14, see "Static data read" below; policy unchanged):
+
+- **292** is set only by the soup recipient's flow (`119-Captain`) when the soup is handed over.
+  That path has no rupee or item call. Pumm (`117-Pumpkin`) only checks it.
+- **294** is set by Kina's flow (`117-Pumpkin`) on the first full carry. That path pays nothing.
+  Later carries, when 294 is already set, pay 50 rupees (add-rupees 50) each time, per player.
+- **581** is set by Mallara (`123-Town5`) right after she gives item 4 (red rupee, 20). The sleep
+  chain (`102-Zelda`, the flow that sets 329/375/376) clears it again. With 581 clear, she offers
+  the dusty-house job again. So 581 is a cooldown that a night's sleep resets. A joiner without it
+  getting a repeat offer is vanilla behaviour, not a failure. Keep it local; no repair flag is needed.
+
 ### Main quest walk: risks
 
 Bosses stay personal (5, 7, 11, 13, 15; triggers 136, 288, 775). Required items travel: sword
@@ -300,7 +311,10 @@ gear by receipt, Triforces. The 120 and 22 gates hold. Open risks, most serious 
 
 1. **Gate of Time (c). Still open; see "Gate of Time: what is known" below.** No reviewed ID
    covers raising or opening the gate, and 136 is excluded. A live trial on 2026-12-13 found no
-   gate flag; 342 alone changes the Sealed Temple layer from 0 to 7 and is the only lead. 349, 350, 798 and 484 are shared.
+   gate flag. Static data (2026-12-14) shows why: F402 has a gate actor only from layer 2 (story
+   140, shared), and the trial never set 140. 342 is the late-game layer selector, not the gate.
+   The raise most likely comes from the layer-2 harp switch, as a scene flag. No story ID is
+   recommended yet; 149 is a fallback (recipe in that section). 349, 350, 798 and 484 are shared.
    Every player must walk through the gate to reach the ending.
 2. **Bokoblin Base (b). Gated in engine 0115, needs one live check.** A teammate's story flags
    are now held while the local inventory is temporary (`sst_world_apply_held`), the same test
@@ -412,8 +426,77 @@ is then a heart-container transaction, not a flag hold.
 
 ### Gate of Time: what is known
 
-Evidence quality: weak. The tree has names only for reviewed IDs, no engine symbols for the gate
-and no event-flow data. No ID was picked, because a wrong one could skip a required cutscene.
+#### Static data read 2026-12-14 (game files read only, nothing copied into the tree)
+
+Source: the local decrypted romfs image, read only. `Stage/F402/NX/F402_stg_l0.arc.LZ`
+(`stage.bzs` and the three `room.bzs`), the layer arcs l2, l3 and l7, and every US English event
+flow (`Object/en_US/*.arc`, `.msbf` plus `.msbt`). Field layouts follow the public ssrando parser
+(https://github.com/ssrando/ssrando/blob/main/sslib/bzs.py: `LYSE`, `EVNT`, `OBJ `). Event-flow
+opcodes were calibrated on Pumm's flow (`117-Pumpkin`: switch param3 3 = check story flag, type-3
+param3 0/1 = set/clear story flag, 8 = add rupees, 9 = give item). Evidence quality: good for
+what the files say; the gate's own runtime test is in code and was not read.
+
+- **F402 layer table (`stage.bzs` LYSE):** 342→7, 133→6, 175→6, 200→5, 132→4, 13→3, 140→2,
+  138→1, else 0. The table is listed in this order. That the first match wins is inferred: it fits
+  342 alone giving layer 7. The slot meaning is calibrated against the TSV in other stages: F401
+  has 141→2 ("Sealed Grounds layer 2"), and F400 has 87→2 and 16→7 ("Behind The Temple layer 2/7").
+  140 is shared. 13 is a boss flag (personal). 132, 133, 138, 175 and 200 are unreviewed. The
+  boss-rush flow (`460-RairyuMinigame`) sets and clears 13, 132, 133 and 136 together, so
+  13/132/133 are most likely the three Imprisoned results.
+- **Gate actors exist only on layers 2 and up.** Room 2 places `TDoorB` (decomp name
+  `OBJ_TIME_DOOR_BEFORE`, https://github.com/zeldaret/ss, not decompiled yet) on layers 2, 3, 4
+  and 18. The same `p1=078aa954` is used on every layer, so the layer alone does not encode
+  "raised". `TDoor` is on 4, 5, 6, 7, 14, 15 and 19. Both sit at (0, 7600, 10250). Layers 0 and 1
+  have no gate. The l2 and l3 arcs carry the `TimeDoorA` collision and the `TimeDoorChargeBeam`
+  event (the Skyward Strike); l7 carries `TimeDoorB`.
+- **Harp switches exist only on layer 2.** There are two `SwHrp` objects (p1 `ff1d0115` and
+  `ff1c031d`), one at (0, 7702, 11014), right in front of the gate. Each pairs with a `Cam2Tag`
+  (p1 `ff1d0001`, `ff1c0001`). The l2 arc adds `SwitchHarp`. So the harp is played on layer 2
+  (story 140), where the gate actor already exists.
+- **Why the 2026-12-13 trials saw no gate:** the prep set 141 but not 140, so F402 stayed on
+  layer 0, which has no gate actor. 342 then picked layer 7.
+- **342 is not a gate flag.** No event flow sets it. It sits in `EVNT` entry `demo01` #9 of room 2,
+  as story_flag2 beside 345. It is also the top selector in F400 (342→8, above 16→7), so it marks a
+  late-game state. Sharing it would push every teammate's temple to its last layer. Keep it unshared.
+- **EVNT story_flag1 is the flag a scene leaves behind.** Calibrated in F401: 137 ("Sealed Grounds
+  introductory cutscene") on `F401IntroByFay` and 484 ("Goddess Statue falling") are both in
+  story_flag1. The role of story_flag2 is not calibrated. F402 room 2 has: #3 340/796, #5 344,
+  #6 149/795 (scene flags 58, 57), #9 345/342, #13 488, `F402First` 148/793. The same 149/795
+  entry, with the same scene flags 58/57, is also in F401 room 1. Fi's line for 149 is "after
+  seeing you fight" (`006-5KenseiNormal`), so 149 marks the scene after the first Imprisoned fight
+  on the Sealed Grounds. It is not shown to be the gate.
+- **340 and 341 are dialogue checks only.** 340: Impa's first talk. 341: without it Groose says
+  "charge your sword"; with it, "Zelda's on the other side of that gate". Nothing outside the
+  debug flow `198-Test` sets either.
+- **The strike and opening are scene flags.** Impa's flow checks scene flags 80 (sacred force
+  explained, set by her flow) and 81 (set in the flow that starts the second Imprisoned fight).
+  Both travel as live scene switches.
+
+Reading: the gate actor is present for every player with 140 (shared). Its raised state is not in
+the layer data. The most likely place is a Sealed Temple scene flag written by the layer-2 harp
+switch (`SwHrp`). Its field layout is not decoded, so which scene flag is unknown. If that holds,
+no story ID is missing. Live scene switches are shared. A late joiner does not get old switches,
+but still has layer 2 and its harp switch, owns the Harp (item 16), and can replay the step.
+**Recommendation: share no story ID for the gate yet.** Run the check below. Use 149 only as the
+fallback candidate, because sharing it risks skipping the post-Imprisoned scene.
+
+Live check recipe (debug data on, copies of saves, `SST_TRACE=1`):
+
+1. One client, any save with the Harp: `storyflag 140 1`, warp with `SST_GATE_WARP=5945`. Pass:
+   the log shows `game selected story layer 2`. Turn the camera to the room centre
+   (0, 7600, 10250) and take a shot: is the gate up or down?
+2. If it is down, play the harp on the pedestal in front of it (the `SwHrp` spot). Note every
+   scene switch the trace logs, and whether the gate rises. Check that 141 already being set (a
+   shared arrival) does not remove the harp prompt.
+3. Two clients, both prepped with 140: the host plays the harp. Pass: the guest gets the scene
+   switch live and sees the gate. Late-joiner variant: the guest joins after the rise. Pass: the
+   guest can still play the harp and raise it.
+4. Only if steps 1 to 3 show the rise needs a story bit: start both with `SST_STORY_TRIAL=149`
+   (then 795). The host sets it. Pass: the guest logs `applied kind=0 id=149`, the gate stands,
+   and no cutscene the guest still needs is skipped. Only then add the row to the TSV.
+
+Earlier analysis, kept for history:
+
 Three ways the gate state can be stored, and what each means for a teammate:
 
 - **An unreviewed story flag.** It is never sent. If 141 (shared) makes Impa's harp scene
