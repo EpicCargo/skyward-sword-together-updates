@@ -87,12 +87,27 @@ unsigned sst_world_quest_held_count(void) {
     pthread_mutex_unlock(&mu);
     return n;
 }
+// Opt-in Gate of Time group (SST_SHARE_GATE=1): 340 raised, 132 second Imprisoned beaten, 341 opened.
+static uint8_t story_gate[(1202 + 7) / 8]; // set once at start-up, before the bridge runs; zero = off
+static bool gate_id(unsigned b) { return b == 132 || b == 340 || b == 341; }
+static bool world_known(const SstWorld *w, unsigned b) { return w->known[SST_WORLD_STORY][b / 8] & (1u << (b % 8)); }
+bool sst_world_share_gate(const char *value) {
+    bool on = value && !strcmp(value, "1");
+    memset(story_gate, 0, sizeof story_gate);
+    if (on) for (unsigned b = 0; b < 1202; b++) if (gate_id(b)) story_gate[b / 8] |= (uint8_t)(1u << (b % 8));
+    return on;
+}
+bool sst_world_gate_held(const SstWorld *w, unsigned k, unsigned b, bool own_132) {
+    if (k != SST_WORLD_STORY || b >= 1202 || !(story_gate[b / 8] & (1u << (b % 8)))) return false;
+    if (!world_known(w, 340)) return true;  // nothing lands before the raise is known
+    return b != 132 && !own_132;           // 340 and 341 follow 132 into this save
+}
 bool sst_world_apply_held(unsigned k, bool normal_inventory) {
     return k == SST_WORLD_STORY && !normal_inventory;
 }
 bool sst_world_flag_allowed(unsigned k, unsigned b) {
     // Pure terms: the bitmap first, so the reserved-ID switches run only for policy-shared IDs.
-    if (k == SST_WORLD_STORY) return b < 1202 && ((story_policy[b / 8] | story_trial[b / 8]) & (1u << (b % 8))) &&
+    if (k == SST_WORLD_STORY) return b < 1202 && ((story_policy[b / 8] | story_trial[b / 8] | story_gate[b / 8]) & (1u << (b % 8))) &&
         !sst_chest_quest_reserved(b) && !sst_chest_trial_reserved(b);
     if (k == SST_WORLD_ITEM) {
         if (b >= 510) return false;

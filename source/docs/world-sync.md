@@ -311,7 +311,8 @@ gear by receipt, Triforces. The 120 and 22 gates hold. Open risks, most serious 
 
 1. **Gate of Time (c). Flags found, not yet shared; see "Gate of Time: what is known" below.**
    Story 340 = gate raised, 341 = gate opened, 132 = second Imprisoned beaten ("can target the
-   gate"). All three are unreviewed, so none is sent. The 2026-12-13 trial saw nothing because it
+   gate"). All three are unreviewed, so none is sent by default; `SST_SHARE_GATE=1` (engine 0138)
+   is the prepared opt-in that shares them as one group. The 2026-12-13 trial saw nothing because it
    never set 140, so F402 stayed on layer 0, which has no gate actor. Sharing 340 alone could strand
    a teammate who skips the raise scene (see the recipe). 136 is excluded; 349, 350, 798 and 484
    are shared.
@@ -468,6 +469,20 @@ fights the second Imprisoned, never gets 132, and so stays on layer 2/3, where t
 targeted and no open gate exists. Options for the owner after the check: share 340 together with
 132 (and 341), accepting that the receiver skips that Imprisoned fight; or keep all local, so
 each player raises the gate with their own harp (a repeat, not a lock).
+
+**Prepared option (`SST_SHARE_GATE=1`, engine 0138, off by default).** Every player sets it. 340,
+132 and 341 are then shared. A receiver writes none of a teammate's three until 340 is known, and
+writes 340 and 341 only once 132 is set in its own save (a received 132 whose write fails does not
+count): 340 alone, 341 alone or 132 alone stays pending, never lost, and the three land in the same
+bridge pass (IDs are walked in ascending order). A late joiner gets the same rule, whatever order
+the catch-up burst arrives in. A receiver who already beat the second Imprisoned takes 340 at once.
+The cost is the first option above: a receiver who gets the group skips that Imprisoned fight. Off
+(unset or any value but `1`), the policy is byte for byte the old one. Pinned in
+`client/tests/world_test.c` (Gate of Time group). Live check, from save copies with `SST_TRACE=1`:
+both players set `SST_SHARE_GATE=1` and are prepped with 140; the host raises the gate. Pass: the
+guest logs no `applied kind=0 id=340` and keeps its closed gate; after the host beats the second
+Imprisoned, the guest logs `applied kind=0` for 132 and 340 together (and 341 once the host opens
+it), and can walk through the open gate. Then repeat with a guest who joins late.
 
 Live check (debug data on, copies of saves, `SST_TRACE=1`; replaces the recipe below):
 

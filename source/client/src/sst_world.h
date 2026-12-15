@@ -33,6 +33,10 @@ unsigned sst_world_quest_release(unsigned id, unsigned slot);
 // appended to sst_world_status when non-zero. Cleared by sst_world_reset; sst_world_quest_hold clears rows it no longer holds.
 bool sst_world_quest_held(unsigned id, bool held);
 unsigned sst_world_quest_held_count(void);
+// Opt-in, off by default (SST_SHARE_GATE=1, docs/world-sync.md "Gate of Time"): share the Gate of
+// Time group, story 340 (gate raised), 132 (second Imprisoned beaten) and 341 (gate opened). Any
+// value but "1" leaves the policy unchanged. Returns whether it is on. Call before flags are exchanged.
+bool sst_world_share_gate(const char *value);
 bool sst_world_song(unsigned item);
 bool sst_world_boolean_definition(uint8_t word, uint8_t shift_width, unsigned words);
 bool sst_world_boss_profile(uint16_t profile);
@@ -102,6 +106,12 @@ bool sst_world_learn(SstWorld *w, unsigned kind, unsigned bit);
 bool sst_world_pending(const SstWorld *w, unsigned kind, unsigned bit);
 void sst_world_applied(SstWorld *w, unsigned kind, unsigned bit);
 void sst_world_announce(const SstWorld *w);
+// With SST_SHARE_GATE on, a teammate's 340, 132 or 341 stays pending (not written) until 340 is
+// known here; 340 and 341 also wait until 132 is set in this save (`own_132`, read from the save,
+// not a received copy), so 340 never lands alone and strands the player before the second
+// Imprisoned. IDs are walked in ascending order, so 132, 340 and 341 land in one pass. Always
+// false when off, for other IDs and other kinds.
+bool sst_world_gate_held(const SstWorld *w, unsigned kind, unsigned bit, bool own_132);
 
 // Scene-switch rise filter shared by live and offline sampling: only rises against a primed
 // baseline count, and nothing rises during a boss/miniboss encounter or Silent Realm trial.

@@ -1,0 +1,44 @@
+From 6a1df55bfb05bf2fab22d2143b20a754bd472799 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Tue, 15 Dec 2026 03:05:49 -0500
+Subject: [PATCH] World bridge: opt-in SST_SHARE_GATE applies the Gate of Time
+ group together
+
+With SST_SHARE_GATE=1 story 340 (gate raised), 132 (second Imprisoned beaten) and 341
+(gate opened) are shared. A teammate's copy waits until 340 is known, and 340/341 also
+until 132 is set in this save, so 340 never lands alone and strands the receiver. Off by
+default; unchanged when off.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/hle/sst_world.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index 26dfb9f..2e81ff6 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -323,6 +323,9 @@ static void logical_flags(Cpu *c, Flags f, unsigned k, bool apply, uint64_t fm)
+         bool set = (r16(a) & mask) != 0;
+         if (set && sst_world_learn(&world, k, id)) sst_net_send_flag(k, id, 1);
+         if (!sst_world_pending(&world, k, id) || !apply) continue;
++        // Opt-in (SST_SHARE_GATE): a teammate's Gate of Time flags (340, 132, 341) wait until 340
++        // is known, and 340/341 until 132 is set in this save, so 340 never lands alone.
++        if (sst_world_gate_held(&world, k, id, k == SST_WORLD_STORY && (id == 340 || id == 341) && tool_owned(f, 132))) continue;
+         if (k == SST_WORLD_ITEM && sst_chest_sword_tier(id)) {
+             if (sword_ready(fm, id) || grant_sword(c, fm, SST_CHESTS, id)) {
+                 sst_world_applied(&world, k, id); applied++;
+@@ -2958,6 +2961,10 @@ void sst_world_game_tick(Cpu *c) {
+         // Opt-in, off by default: hold carried quest-item flags until completion (docs/world-sync.md).
+         const char *hold = ENV("SST_QUEST_HOLD");
+         if (hold) LOG("[sst-world] SST_QUEST_HOLD=%s: %u quest-item flags held until completion\n", hold, sst_world_quest_hold(hold));
++        // Opt-in, off by default: share the Gate of Time group 340/132/341, applied together (docs/world-sync.md).
++        const char *gate = ENV("SST_SHARE_GATE");
++        if (gate) LOG("[sst-world] SST_SHARE_GATE=%s: Gate of Time group %s\n", gate,
++                      sst_world_share_gate(gate) ? "shared (340, 132, 341 applied together)" : "off (set 1 to share)");
+     }
+     if (sst_net_status(NULL, 0) != SST_ONLINE) {
+         prop_tick((SstLocal){0}, 0, false, false);
+-- 
+2.43.0
+
