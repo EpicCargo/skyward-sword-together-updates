@@ -271,16 +271,18 @@ def generator_python(root:Path,environ=None)->str:
     return ''
 
 def linux_setup_problem(root:Path,folder:Path,env:dict)->str:
-    """One sentence if this Linux build cannot run first setup's game code builder; sets SST_GEN_PYTHON when it can."""
+    """One sentence if this Linux build cannot run the game code builder. Sets SST_GEN_PYTHON whenever a generator
+    Python is found: the runtime also rebuilds an outdated library from its own start screen."""
     if env.get('LARECOMP_GEN') or not (folder/'skygen/skygen').is_file():return ''  # (older builds: the runtime says so)
+    python=generator_python(root,env)
+    if python:env['SST_GEN_PYTHON']=python
     if not env.get('LARECOMP_CC') and not shutil.which('clang'):
         return 'First setup on Linux needs the clang compiler to build the game code. Install clang with your package manager (for example: sudo apt install clang), then press Update & Play again.'
-    python=generator_python(root,env)
     if not python:
         venv=root/'gen-python'
         return (f'First setup on Linux needs the Python modules {", ".join(GENERATOR_MODULES)} to build the game code. '
-                f'Install them once with: python3 -m venv "{venv}" && "{venv}/bin/pip" install {GENERATOR_PINS} ; then press Update & Play again.')
-    env['SST_GEN_PYTHON']=python
+                f'Install them once with: python3 -m venv "{venv}" && "{venv}/bin/pip" install {GENERATOR_PINS} '
+                '(on Debian or Ubuntu first: sudo apt install python3-venv); then press Update & Play again.')
     return ''
 
 def atomic_json(path: Path, data):
@@ -1266,9 +1268,9 @@ class Launcher:
             if not setup and (game_path/library).is_file():args.append('--play')
             args.append(str(game_path))
         if self.platform.startswith('linux') and shutil.which('clang'):env.setdefault('LARECOMP_CC',shutil.which('clang'))
-        if self.platform.startswith('linux') and '--play' not in args:
+        if self.platform.startswith('linux'):
             problem=linux_setup_problem(self.root,executable.parent,env)
-            if problem and game:raise UpdateError(problem)
+            if problem and game and '--play' not in args:raise UpdateError(problem)
         with self._online_lock:
             if self._closing:raise UpdateError('The launcher is closing.')
             try:

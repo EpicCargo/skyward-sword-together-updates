@@ -4,7 +4,7 @@ from pathlib import Path
 import argparse,json,os,re,shutil,subprocess,sys,tempfile,textwrap,zipfile,hashlib
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import sst_launcher as updater
-from publish import windows_release,linux_release,source_protocol,enforce_clean,zip_add
+from publish import windows_release,linux_release,linux_generator,source_protocol,enforce_clean,zip_add
 ROOT=Path(__file__).resolve().parents[1]
 RELEASE='2026.10.29-scenes48'
 SEQUENCE=202610290048
@@ -128,6 +128,8 @@ def missing_inputs(root:Path,windows:Path,linux:Path)->list:
 def main():
     p=argparse.ArgumentParser();p.add_argument('--out',type=Path,required=True);p.add_argument('--windows',type=Path,default=ROOT/f'build/dist/SST-Windows-coop-protocol{source_protocol(ROOT)}.zip');p.add_argument('--linux',type=Path,default=ROOT/'engine/build/skyrecomp');p.add_argument('--id',default=RELEASE);p.add_argument('--sequence',type=int,default=SEQUENCE);p.add_argument('--protocol',type=int,default=source_protocol(ROOT));p.add_argument('--previous',type=Path);a=p.parse_args();out=a.out.absolute()
     missing=missing_inputs(ROOT,a.windows,a.linux)
+    try:linux_generator(ROOT)  # (the pinned Linux game code generator sources, before any output is written)
+    except updater.UpdateError as error:missing.append(str(error))
     if missing:raise updater.UpdateError('Nothing was built; these inputs are missing: '+'; '.join(missing))
     windows=a.windows;runtime=ROOT/'.deps/sst-launcher/python-windows';out.mkdir(parents=True,exist_ok=True)
     # The embedded runtime is copied with links dereferenced; check it first.

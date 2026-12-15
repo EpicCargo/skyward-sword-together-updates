@@ -116,7 +116,7 @@ class LinuxGenerator(Fixture):
     def test_missing_python_modules_name_the_one_time_install(self):
         with self.assertRaises(m.UpdateError) as caught:self.play(python='')
         text=str(caught.exception);self.no_traceback(text)
-        for part in ('capstone','unicorn','lz4','gen-python','capstone==5.0.9 unicorn==2.1.4 lz4==4.4.5'):self.assertIn(part,text)
+        for part in ('capstone','unicorn','lz4','gen-python','capstone==5.0.9 unicorn==2.1.4 lz4==4.4.5','python3-venv'):self.assertIn(part,text)
     def test_launcher_venv_is_found_and_passed_to_the_generator(self):
         venv=self.app.root/'gen-python';(venv/'bin').mkdir(parents=True);(venv/'bin/python').symlink_to(sys.executable)
         for name in m.GENERATOR_MODULES:(venv/'lib/python3.12/site-packages'/name).mkdir(parents=True)
@@ -132,6 +132,10 @@ class LinuxGenerator(Fixture):
         (self.game/'skygame.so').write_bytes(b'lib')
         popen=self.play(which=None,python='')
         self.assertIn('--play',popen.call_args.args[0])
+    def test_built_game_code_still_gets_the_generator_python_for_a_rebuild(self):
+        (self.game/'skygame.so').write_bytes(b'lib')  # (an outdated library is rebuilt from the runtime's start screen)
+        popen=self.play(python='/venv/bin/python')
+        self.assertEqual(popen.call_args.kwargs['env']['SST_GEN_PYTHON'],'/venv/bin/python')
     def test_user_generator_override_skips_the_check(self):
         os.environ['LARECOMP_GEN']='/opt/skygen'
         popen=self.play(which=None,python='');popen.assert_called_once()

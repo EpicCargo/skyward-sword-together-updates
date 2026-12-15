@@ -1,4 +1,5 @@
 """Pure temporary-file release/provenance tests; no binaries execute or publish."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -17,16 +18,20 @@ import sst_launcher
 spec=importlib.util.spec_from_file_location('sst_release_provenance_tests',LAUNCHER/'release.py')
 release=importlib.util.module_from_spec(spec);spec.loader.exec_module(release)
 SOURCE=LAUNCHER.parent
+REAL_GENERATOR=dict(publish.LINUX_GENERATOR)
 
 
-def seed_generator(root):
- """Put the pinned base-tree generator blobs (from this checkout's restored engine) into root/engine's git objects."""
- try:files=publish.linux_generator(SOURCE)
- except sst_launcher.UpdateError:raise unittest.SkipTest('needs the restored engine (scripts/restore-engine.py)')
+def seed_generator(root,files=None):
+ """Write generator blobs into root/engine's git objects (fake ones unless given) and return the pins for them."""
  engine=root/'engine';engine.mkdir(parents=True,exist_ok=True)
  subprocess.run(['git','init','-q',str(engine)],check=True)
+ files=files or {name:('# fake generator file '+name+'\n').encode() for name in publish.LINUX_GENERATOR}
+ pins={}
  for name,data in files.items():
-  if name!='skygen/skygen':subprocess.run(['git','-C',str(engine),'hash-object','-w','--stdin'],input=data,check=True,capture_output=True)
+  if name=='skygen/skygen':continue
+  blob=subprocess.run(['git','-C',str(engine),'hash-object','-w','--stdin'],input=data,check=True,capture_output=True,text=False).stdout.decode().strip()
+  pins[name]=(blob,hashlib.sha256(data).hexdigest())
+ return pins
 
 
 class PublishTests(unittest.TestCase):
@@ -40,7 +45,7 @@ class PublishTests(unittest.TestCase):
   self.binaries={name:sst_launcher.digest(self.root/name) for name in ['engine/build/skyrecomp',*release.ONLINE_VERIFIED]}
   self.windows=self.root/'windows.zip'
   self.write_windows()
-  seed_generator(self.root)
+  patcher=mock.patch.dict(publish.LINUX_GENERATOR,seed_generator(self.root),clear=True);patcher.start();self.addCleanup(patcher.stop)
 
  def write_windows(self,online=True,missing=None,alter=None):
   mapping={'skyrecomp.exe':b'test PE fixture'}
@@ -88,9 +93,7 @@ class PublishTests(unittest.TestCase):
    modes={i.filename:(i.external_attr>>16)&0o777 for i in archive.infolist()}
    self.assertEqual(modes['skygen/skygen'],0o755);self.assertEqual(modes['skygen/gen.py'],0o644)
    self.assertEqual(archive.read('skygen/skygen'),publish.LINUX_GENERATOR_WRAPPER)
-   # The patched tree's test-only site patches call the Windows CRT; the base tree has none.
-   self.assertNotIn(b'SKY_PATCHES',archive.read('skygen/gen.py'))
-   self.assertNotIn(b'__acrt_iob_func',archive.read('skygen/patches.py'))
+   self.assertEqual(archive.read('skygen/nso.py'),b'# fake generator file skygen/nso.py\n')
   self.assertEqual(sst_launcher.runtime_file_mode('skygen/skygen','skyrecomp'),0o755)
   self.assertEqual(sst_launcher.runtime_file_mode('skygen/gen.py','skyrecomp'),0o644)
 
@@ -108,6 +111,20 @@ class PublishTests(unittest.TestCase):
   with self.assertRaisesRegex(sst_launcher.UpdateError,'generator'):
    publish.linux_release(self.root/'engine/build/skyrecomp',self.out,'nogen',self.root)
   self.assertFalse((self.out/'SST-runtime-linux-x86_64-nogen.zip').exists())
+
+ def test_pinned_generator_is_the_engine_base_tree(self):
+  # The real pins against this checkout's restored engine (CI restores it before these tests).
+  with mock.patch.dict(publish.LINUX_GENERATOR,REAL_GENERATOR,clear=True):
+   try:files=publish.linux_generator(SOURCE)
+   except sst_launcher.UpdateError:self.skipTest('needs the restored engine (scripts/restore-engine.py)')
+  self.assertEqual(set(files),{*REAL_GENERATOR,'skygen/skygen'})
+  # The patched tree's test-only site patches call the Windows CRT; the base tree has none.
+  self.assertNotIn(b'SKY_PATCHES',files['skygen/gen.py']);self.assertNotIn(b'__acrt_iob_func',files['skygen/patches.py'])
+  self.assertIn(b"'rando', 'patch_variants.json'",files['skygen/gen.py'])
+  # A changed byte is refused, not shipped.
+  bad=dict(REAL_GENERATOR);bad['skygen/nso.py']=(bad['skygen/nso.py'][0],'0'*64)
+  with mock.patch.dict(publish.LINUX_GENERATOR,bad,clear=True),self.assertRaisesRegex(sst_launcher.UpdateError,'nso.py'):
+   publish.linux_generator(SOURCE)
 
  def test_existing_published_zip_and_manifest_are_untouched(self):
   self.out.mkdir();archive=self.out/'SST-runtime-linux-x86_64-test.zip';archive.write_bytes(b'published archive')
