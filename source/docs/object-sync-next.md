@@ -282,9 +282,13 @@ is the original list; what is still open is named in each item and under "Live a
 6. **Room change (sender).** No native write is needed: the carrier's room
    unloads natively. Only the DROP from wiring step 2 is required. Whether a
    carried object goes through a loading zone (and is deleted or kept) has not
-   been observed in SSHD. If the game keeps it in Link's hands across the load,
-   the new room has no matching key, and the ledger's area reset already stops
-   the old stream.
+   been observed in SSHD. If the game keeps it in Link's hands across an area
+   change under the same player instance (a seamless room boundary, or scene
+   globals that switch before teardown), the old DROP is still sent and the
+   bridge (engine 0136) keeps that actor unbound in every other area, so it is
+   never streamed under a new area's key; back in hand in its lifting area it
+   binds as an ordinary carry (`tests/prop_bridge_loading_zone_test.c`; the
+   held actor's room byte across a boundary is not observed yet).
 
 ## Live acceptance still pending
 
