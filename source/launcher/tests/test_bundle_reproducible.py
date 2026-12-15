@@ -70,6 +70,7 @@ def write_verification(root, folder):
     folder.mkdir()
     windows = root / 'windows.zip'
     binaries = {name: sst_launcher.digest(root / name) for name in ('engine/build/skyrecomp', *release.ONLINE_VERIFIED)}
+    binaries['windows/SST-Update-and-Play.exe'] = sst_launcher.digest(root / 'build/SST-Update-and-Play.exe')
     (folder / 'finalized.json').write_text(json.dumps({'complete': True, 'protocol': 47}))
     (folder / 'package.json').write_text(json.dumps({'privacy_checked': True, 'path': str(windows),
                                                      'sha256': sst_launcher.digest(windows)}))
@@ -251,6 +252,14 @@ class PublisherErrors(unittest.TestCase):
         result = self.release()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.out / 'SST-Launcher-Windows.zip').is_file())
+
+    def test_launcher_exe_must_be_the_ci_artifacts(self):
+        path = self.root / 'build/SST-Update-and-Play.exe'
+        data = path.read_bytes()
+        path.write_bytes(b'MZ hand-built launcher')
+        self.assert_plain_failure(self.release(), 'differs from the CI artifact')
+        self.assertFalse(self.out.exists() and any(self.out.iterdir()))
+        path.write_bytes(data)
 
     def test_missing_verification_record_says_how_to_make_it(self):
         (self.root / 'verification/finalized.json').unlink()

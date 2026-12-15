@@ -230,8 +230,8 @@ class VerificationTests(Fixture):
     def test_release_takes_the_launcher_exe_from_the_ci_artifact(self):
         bins = {"windows/SST-Update-and-Play.exe": sha(b"MZ fake launcher")}
         staged = self.root / "build/SST-Update-and-Play.exe"
-        with self.assertRaisesRegex(release.UpdateError, "build/SST-Update-and-Play.exe"):
-            release.verify_launcher_exe(bins, self.root, publish=False)
+        # A missing copy is left to build_bundle.py, which names every missing input at once.
+        self.assertEqual(release.verify_launcher_exe(bins, self.root, publish=True), staged)
         put(staged, b"MZ hand-built launcher")
         with self.assertRaisesRegex(release.UpdateError, "differs from the CI artifact"):
             release.verify_launcher_exe(bins, self.root, publish=True)

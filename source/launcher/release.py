@@ -42,7 +42,7 @@ def verify_launcher_exe(binaries,project=None,publish=False):
  if expected is None:
   if publish:raise UpdateError('The verification folder has no CI-built launcher exe (windows/SST-Update-and-Play.exe); write it again from a CI windows-runtime artifact that ships SST-Update-and-Play.exe.')
   return path
- if path.is_symlink() or not path.is_file():raise UpdateError(f'{LAUNCHER_EXE} is missing; copy SST-Update-and-Play.exe from the CI windows-runtime artifact there.')
+ if path.is_symlink() or not path.is_file():return path  # build_bundle.py names every missing input together
  if not isinstance(expected,str) or digest(path)!=expected:raise UpdateError(f'{LAUNCHER_EXE} differs from the CI artifact\'s SST-Update-and-Play.exe; copy it from the artifact.')
  return path
 def read_record(folder,name):
