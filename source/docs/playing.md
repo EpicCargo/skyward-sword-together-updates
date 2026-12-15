@@ -399,7 +399,7 @@ twenty plus oldest, failed backup blocks and retries, unsaved-world.bin is a mem
 client/src/sst_backup.c (YYYYmmdd-HHMMSS[-NN] names, oldest backup kept as baseline, suffix after the
 highest used); client/src/sst_backup.h (retention, baseline never pruned);
 engine/runtime/hle/sst_world.c:190-209 (relative "sst-backups/save_0", keep 20, "Sync waiting: save
-backup failed"); engine/runtime/paths.c:88-118 (chdir to data root, honours LARECOMP_DATA_ROOT);
+backup failed"); engine/runtime/paths.c rt_paths_init (chdir to data root, honours LARECOMP_DATA_ROOT);
 launcher/sst_launcher.py:917 (sets LARECOMP_DATA_ROOT to the Save and settings folder);
 engine/runtime/services/fs.c:21 (save dir "save"); launcher/sst_launcher.py:1478 (rollback text);
 launcher/sst_launcher.py list_backups, restore_preview, restore_backup and _safety_backup (running
@@ -414,6 +414,11 @@ All live testing so far used two game clients on one PC, including through a rel
 lag. Not yet tested live:
 
 - A real session between two PCs over the internet.
+- Windows user names or save folders with characters outside the system's own language set
+  (for example a Cyrillic or Japanese name, or an emoji, on an English system). The game now asks
+  Windows for UTF-8 paths (Windows 10 version 1903 or later) and starts in its save folder
+  through Unicode calls, but this has only been compiled, not run. On Windows older than 1903 only
+  the start-up is covered: keep the SST folder and the game folder in plain-letter paths there.
 - A real 3 or 4 player session.
 - Cutscenes with a teammate; walking through a loading zone, pausing, a bomb blast or a void-out
   while carrying a pot. (Dying or warping while carrying was checked live.)
