@@ -505,8 +505,9 @@ int main(void) {
         // The collector has Scrapper pick it up (324) and leaves before the repair. The teammate
         // then does its own pickup and repair (325, 661); the collector rejoins later. Hold off:
         // the teammate has 324 without having done it (today's state, live recipe 2). Hold on:
-        // the teammate keeps its own pickup, and the rejoining collector ends repaired with no
-        // flag lost and nothing written twice.
+        // nothing is sent before the repair, and the rejoining collector ends repaired with no
+        // flag lost and nothing written twice. That the pickup is still there for the teammate
+        // is assumed here (the hold does not hold scene switches); recipe 2 checks it live.
         for (unsigned on = 0; on < 2; on++) {
             SstWorld holder = {0}, mate = {0}; bool own[1202] = {0}, theirs[1202] = {0}, wrote_mate[1202] = {0};
             assert(sst_world_quest_hold(on ? "324" : NULL) == on);

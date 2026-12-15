@@ -112,11 +112,13 @@ sst_world_flag_allowed (Harp 16, tablets 177-179). -->
   windmill is fixed, teammates have the "picked up" step without having done it. Whoever picks it
   up should fly it home and finish with Jakamar in the same sitting. Once anyone finishes the
   repair, 325 and 661 reach everyone, so the risk is only a collector who leaves for good first.
-- Checked: *code*. With the opt-in hold `SST_QUEST_HOLD=324` the hand-over is *code*
-  (`world_test`: the collector leaves, the teammate's own pickup and repair work, and the
-  returning collector ends repaired with nothing lost). With the default (hold off), whether
-  Jakamar accepts a teammate who has 324 but never did the pickup is *open*
-  ([recipe 2](world-sync.md#carried-quest-items-per-case)). Gate of Time is *open*.
+- Checked: *code*. With the opt-in hold `SST_QUEST_HOLD=324`, the flag order is *code*
+  (`world_test`: the collector sends nothing before the repair, and after a teammate's own
+  pickup and repair the returning collector ends repaired with nothing lost). Whether the pickup
+  is still there for that teammate is *open* (the hold does not hold scene switches), so the hold
+  is not recommended yet. With the default (hold off), whether Jakamar accepts a teammate who has
+  324 but never did the pickup is *open*. Both halves are
+  [recipe 2](world-sync.md#carried-quest-items-per-case). Gate of Time is *open*.
 
 <!-- Sources: TSV 49, 140, 141, 194, 321-325, 661, 662; docs/world-sync.md "Gate of Time: what is
 known", "Carried quest items: per case" (324) and live check 2. -->
@@ -164,7 +166,7 @@ grant_trial; validation/windows-live-20261212.json story_gate_22. -->
 - Risk (pedestal): playing the Ballad at the gate also raises a Sealed Temple scene switch
   (most likely Sealed Grounds bit 21), and live scene switches are shared. If a teammate's harp
   pedestal reads that switch as done, the teammate cannot start their own raise. Nobody has
-  checked this ([gate live check](world-sync.md#gate-of-time-what-is-known) step 4).
+  checked this ([gate live check](world-sync.md#gate-of-time-what-is-known), first live-check list, step 4).
 - What to do now: back up saves, and have each player play the Ballad at the gate in their own
   game, beat the Imprisoned and walk through. If a player cannot (for example the pedestal does
   nothing after a teammate raised their gate), stop, restore that player's backup and report it.
@@ -209,9 +211,9 @@ receipt 5378). -->
 - Checked: the Stone reaching a teammate, and Sky Keep not opening for a team without it:
   *live* (test command). The check on the receiving player's side is *code*. Six of seven
   room-entry steps reached a teammate *live*; one (696, the Fire Sanctuary room) did not arrive in
-  that run. The mod passes 696 exactly like the other six (`world_test`), so the gap is on the
-  game side (entering by dev warp did not set it, or 696 marks something else); it only marks a
-  visited room. The Triforce pieces and the room-moving puzzle with two players are *open*.
+  that run. The sharing policy treats 696 exactly like the other six (`world_test`); the cause
+  is unknown (the game did not set it on a dev-warp entry, 696 marks something else, or its game
+  definition is not a plain bit, which the bridge skips). It only marks a visited room. The Triforce pieces and the room-moving puzzle with two players are *open*.
 
 <!-- Sources: docs/world-sync.md gate 22 in "Late joiner story application", "Later-game story
 policy audit" (17/728-730, 694-701, 420 need live checks; live result 694-701 with 696 missing);
@@ -266,9 +268,9 @@ is played twice or a per-player reward may be lost.
 | 1 | Fresh save joining a far-ahead team | b | block? | [Late joiner](world-sync.md#late-joiner-story-application-audit-2026-12-11) check 1 |
 | 2, 3, 4, 6 | Skipped boss, later dungeon layer | b | heart container | [Skipped boss recipe](world-sync.md#carried-quest-items-per-case) (owner session E1) |
 | 4 | Lanayru light pillar (48 unconfirmed) | b | repeat | `storyflag 48 1` on a save without the pillar ([risk 6](world-sync.md#main-quest-walk-risks)) |
-| 5 | Propeller, hold off | b | block? | [Carried quest items](world-sync.md#carried-quest-items-per-case) recipe 2 (E4) |
-| 5, 7, 10 | Gate of Time: raise, fight, open for each player | b, then c | block? | [Gate live check](world-sync.md#gate-of-time-what-is-known) steps 1-4 (E3); then the owner picks: keep local or `SST_SHARE_GATE=1` |
-| 7 | Teammate's harp pedestal after a shared raise switch | b | block? | Gate live check step 4 |
+| 5 | Propeller: hold off (Jakamar with 324 only), then hold on (pickup still there) | b | block? | [Carried quest items](world-sync.md#carried-quest-items-per-case) recipe 2, both halves (E4) |
+| 5, 7, 10 | Gate of Time: raise, fight, open for each player | b, then c | block? | [Gate live check](world-sync.md#gate-of-time-what-is-known) first live-check list, steps 1-4 (E3); then the owner picks: keep local or `SST_SHARE_GATE=1` |
+| 7 | Teammate's harp pedestal after a shared raise switch | b | block? | Gate live check, first live-check list, step 4 |
 | 6 | Water basin escort | b | block? | Recipe 3 (E4) |
 | 6 | Sacred Water hand-over | b | block? | Recipe 4 (E4) |
 | 6 | Entering a trial a teammate already finished | b | repeat | Save copy; host finishes the Faron trial, joiner (gets `[sst-trial] granted`) plays Farore's Courage at the trial gate. Note whether the trial opens. The completion counts either way. |
@@ -278,9 +280,9 @@ is played twice or a per-player reward may be lost.
 | 8 | Bokoblin Base hold | b | block? | [Risk 2](world-sync.md#main-quest-walk-risks) |
 | 8 | Soup for the rainbow island after the song arrived | b | repeat | Save copy; joiner who received 369 but never delivered the soup flies to that island. Pass: nothing later in the sky needs the delivery. |
 | 8 | Hylian Shield via the Lightning Round | b | side | Host finishes it; joiner logs the shield receipt and keeps its own heart piece (511 local). |
-| 9 | 696 (Fire Sanctuary room marker) | b | none | Host with debug data: `storydump`, walk into that Sky Keep room, `storydump` again; note which room ID rises. |
+| 9 | 696 (Fire Sanctuary room marker) | b | none | Host with debug data: `storydump`, walk into that Sky Keep room, `storydump` again; note which room ID rises, and whether `storydump defs` lists 696 as a plain bit. |
 | 9 | Triforce pieces and moving rooms with two players | b | block? | Two players in Sky Keep: A moves rooms, B checks its own layout still works; each piece: B logs `applied kind=0` for 728/729/730, then 17, and can still reach the ending. |
 | 10 | Ending and credits for each player | b | block? | After the gate, each player plays the final fights and reaches the credits in their own game; note 484/798 on the receiver. |
 | Side | Beedle's cage; Pumm 292/294 | b | side | Recipe 1; [held flags](world-sync.md#the-held-flags) |
-| All | Two PCs, 3-4 players, cutscenes, prop events, reconnect, re-host, Linux | b | various | [COOP-REMAINING.md](../COOP-REMAINING.md) priorities 1, 2, 5, 6, 7, 7a, 7c, 7d, 7f, 7g, 8 |
+| All | Two PCs, 3-4 players, cutscenes, prop events, reconnect, re-host, Linux | b | various | [COOP-REMAINING.md](../COOP-REMAINING.md) priorities 1, 2, 3, 5, 6, 7, 7a, 7c, 7d, 7f, 7g, 8 |
 | All | Save binding default; signing the update feed | c | - | [COOP-REMAINING.md](../COOP-REMAINING.md) 7a, 7d |
