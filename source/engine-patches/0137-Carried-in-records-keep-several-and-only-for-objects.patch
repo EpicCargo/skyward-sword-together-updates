@@ -1,26 +1,29 @@
-From 0ec7f226231f1b80f78fee8782b0a1972597fe36 Mon Sep 17 00:00:00 2001
+From de26fee44de41f133de4190e8fe924a51bd38632 Mon Sep 17 00:00:00 2001
 From: SST continuation <sst-continuation@localhost>
 Date: Tue, 15 Dec 2026 00:32:18 -0500
-Subject: [PATCH] Keep every object carried into another area local, not only
- the latest
+Subject: [PATCH] Carried-in records: keep several, and only for objects of the
+ old area
 
 Patch 0136 kept one carried-in record. Carrying a second object out of
 an area (room 2's own pot into room 3) replaced it, so the first pot,
 left lying in room 2 with a room byte that matches there, was bound
 under room 2's key again on the way back and streamed CARRY for a key
-that names a different pot on peers.
+that names a different pot on peers. The bridge now keeps up to eight
+records (a free slot first, else round robin).
 
-The bridge now keeps up to eight records (a free slot first, else
-round robin); each clears as before when its object is back in hand
-in its lifting area, and all clear on a new player instance or reset.
+It also recorded any held object at an observed area change, using the
+last observed area. A change made while offline or not allowed is
+observed late: lifting the new room's own pot before that marked it as
+carried in from the old room, so it was never bound or streamed in its
+own room. Only an object bound in the area being left is recorded now.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- runtime/hle/sst_prop_bridge.h | 55 +++++++++++++++++++++++------------
- 1 file changed, 37 insertions(+), 18 deletions(-)
+ runtime/hle/sst_prop_bridge.h | 62 +++++++++++++++++++++++++----------
+ 1 file changed, 44 insertions(+), 18 deletions(-)
 
 diff --git a/runtime/hle/sst_prop_bridge.h b/runtime/hle/sst_prop_bridge.h
-index 421e8f9..d62af54 100644
+index 421e8f9..9ca264a 100644
 --- a/runtime/hle/sst_prop_bridge.h
 +++ b/runtime/hle/sst_prop_bridge.h
 @@ -42,6 +42,7 @@ typedef struct {
@@ -82,7 +85,7 @@ index 421e8f9..d62af54 100644
      bool walked=sst_prop_walk(node,prop_walk_step,&context,&nodes);
      sst_prop_discovery_stats.last_nodes=nodes;
      if(!walked)goto failed;
-@@ -441,17 +451,26 @@ static void prop_reload_release(void) {
+@@ -441,17 +451,33 @@ static void prop_reload_release(void) {
  }
  // Game thread, bridge mutex held, before props_bridge.scene/load adopt the new area.
  static void prop_note_carried_in(const SstLocal *l, uint32_t load) {
@@ -108,8 +111,15 @@ index 421e8f9..d62af54 100644
 +        if (sst_world_same_area(&props_bridge.carried_in[i].scene, &l->scene)) props_bridge.carried_in[i].actor = 0;
 +        return;
 +    }
-+    // A newly held object was lifted in the area being left. Older records stay (a ring).
++    // A newly held object, bound in the area being left (its key names a pot there). One not bound
++    // there (bindings wiped while offline or not allowed, so props_bridge.scene can be stale) may
++    // be the new area's own pot, lifted before the change was observed: an ordinary carry.
 +    if (!props_bridge.scene.stage[0]) return;
++    bool bound = false;
++    for (unsigned i = 0; i < SST_PROPS && !bound; i++)
++        bound = props_bridge.bindings[i].actor == held && props_bridge.bindings[i].instance == instance;
++    if (!bound) return;
++    // Older records stay (a ring).
 +    unsigned slot = SST_PROP_CARRIED_IN; // a free slot first, else round robin
 +    for (unsigned i = 0; i < SST_PROP_CARRIED_IN && slot == SST_PROP_CARRIED_IN; i++)
 +        if (!props_bridge.carried_in[i].actor) slot = i;
@@ -119,7 +129,7 @@ index 421e8f9..d62af54 100644
      if (ENV("SST_TRACE")) LOG("[sst-prop] carried into another area: held object stays local\n");
  }
  static void prop_tick(SstLocal l, uint32_t load, bool allowed, bool pause) {
-@@ -936,7 +955,7 @@ RT_ON_RESET(sst_prop_bridge_reset) {
+@@ -936,7 +962,7 @@ RT_ON_RESET(sst_prop_bridge_reset) {
      props_bridge.player = 0; props_bridge.load = props_bridge.generation = 0;
      sst_prop_local_reset(&props_bridge.local); props_bridge.local_generation = 0;
      props_bridge.defeat = (SstPropDefeat){0};

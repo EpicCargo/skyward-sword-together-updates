@@ -173,26 +173,51 @@ static void second_carry_keeps_first(const SstPropNativeDescriptor *d) {
     local.scene = room2; put8(actor+0x17c, 2); prop_scene_leaving(&room2);
     now_ms = 1100; tick(); execute();
     putdown_at(300,1.5f,300); now_ms = 1200; tick(); execute(); now_ms = 1300; tick(); execute();
-    // A second object (not in the walked tree: room 2's own pot, already announced there) in hand.
+    // Room 2's own pot (a second walked actor, bound there) lifted and carried into room 3.
     uint64_t other = arena_lo + 0xa000, link = arena_lo + 0x7100;
-    memcpy((void *)(uintptr_t)other, (void *)(uintptr_t)actor, 0x1400); w32(other+8, 77);
-    put64(other+0x18+8, 0); put64(other+0x18, 0); put64(other+0x18+0x20, other);
+    memcpy((void *)(uintptr_t)other, (void *)(uintptr_t)actor, 0x1400); w32(other+8, 77); put16(other+0x136, 10);
+    put8(other+0x17c, 2); put64(other+0x18+8, 0); put64(other+0x18+0x18, 0); put64(other+0x18, player+0x18);
+    put64(other+0x18+0x20, other); put64(actor+0x18+0x18, other+0x18);
+    now_ms = 1340; tick(); assert(prop_binding(other));
     put64(player+0x1b90,other); w32(other+0x358,1); w32(other+0x2e4,1);
     put64(other+0x2d0,player); put64(other+0x2d8,link); put64(link+0x10,other);
     assert(sst_prop_native_carried(player) == other);
+    now_ms = 1350; tick();
     local.scene = room3; prop_scene_leaving(&room3); now_ms = 1400; tick(); execute();
     put64(player+0x1b90,0); w32(other+0x358,0); w32(other+0x2e4,0); put64(other+0x2d0,0);
     local.scene = room2; prop_scene_leaving(&room2); now_ms = 1500; tick(); execute();
+    unsigned before = sends;
     hold(); now_ms = 1600; tick(); execute(); now_ms = 1700; tick(); execute();
-    assert(sends == 1 && event_sends == 1 && !sst_prop_lifecycle_stats.breaks_sent);
+    assert(sends == before && !sst_prop_lifecycle_stats.breaks_sent); // no CARRY for the first pot
     printf("profile%u: a later carried-in object does not re-expose the first PASS\n", d->profile);
 }
+
+// 11/12: Link walks into room 2 while the bridge is offline (11) or not allowed (12), so it still
+// remembers room 1, then lifts room 2's own pot and the bridge resumes with it in hand. That pot
+// was never carried across an area change: it is an ordinary carry in its own room.
+static void lift_after_unobserved_change(const SstPropNativeDescriptor *d, bool offline) {
+    setup(d);
+    SstScene room2 = area; room2.room = 2;
+    if (offline) { network_online = false; now_ms = 1010; tick(); }
+    else { now_ms = 1010; prop_tick(local, 1, false, false); }
+    put8(actor+0x17c, 2); local.scene = room2; prop_scene_leaving(&room2);
+    now_ms = 1050; if (offline) tick(); else prop_tick(local, 1, false, false);
+    hold(); network_online = true; remote_scene = room2;
+    for (unsigned i = 0; i < 4; i++) { now_ms = 1100 + 40*i; tick(); execute(); }
+    assert(prop_binding(actor) && sends >= 1 && captured.phase == SST_PROP_CARRY);
+    assert(sst_world_same_area(&captured.scene, &room2) && !event_sends);
+    printf("profile%u: pot lifted after an unobserved area change (%s) carries in its own room PASS\n",
+        d->profile, offline ? "offline" : "not allowed");
+}
+static void lift_after_offline_change(const SstPropNativeDescriptor *d) { lift_after_unobserved_change(d, true); }
+static void lift_after_disallowed_change(const SstPropNativeDescriptor *d) { lift_after_unobserved_change(d, false); }
 
 int main(int argc, char **argv) {
     unsigned mode = argc > 1 ? (unsigned)atoi(argv[1]) : 0;
     void (*cases[])(const SstPropNativeDescriptor *) = {zone_load_gap, zone_globals_first,
         zone_game_thread_first, room_boundary_keeps_hold, observer_drop_then_scene, room_boundary_follows,
-        room_boundary_any_room, observer_park_then_late_drop, room_boundary_putdown_return, second_carry_keeps_first};
+        room_boundary_any_room, observer_park_then_late_drop, room_boundary_putdown_return, second_carry_keeps_first,
+        lift_after_offline_change, lift_after_disallowed_change};
     const unsigned count = sizeof cases / sizeof cases[0];
     for (unsigned c = 1; c <= count; c++) {
         if (mode && mode != c) continue;
