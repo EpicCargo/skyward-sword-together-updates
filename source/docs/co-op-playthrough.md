@@ -107,9 +107,7 @@ sst_world_flag_allowed (Harp 16, tablets 177-179). -->
 - Shared: the Ballad of the Goddess, Groose's arrival, Scrapper's repair, the propeller pickup,
   the windmill repair, the Light Tower and the Thunderhead opening.
 - Yours: the Imprisoned fight.
-- Risk (Gate of Time): the mod does not know which flag raises the gate, so it may not be shared.
-  See segment 7. No safe way is known. Untested precaution: all players are in the Sealed
-  Temple together for the harp scene, with save backups.
+- Risk (Gate of Time): the gate flags are known but not shared; see segment 7.
 - Risk (propeller): if the player who had Scrapper pick up the propeller quits before the
   windmill is fixed, teammates have the "picked up" step without having done it. Whoever picks it
   up should fly it home and finish with Jakamar in the same sitting.
@@ -151,17 +149,18 @@ grant_trial; validation/windows-live-20261212.json story_gate_22. -->
 
 - Shared: the True Master Sword (sword tier and its story step) and the steps around Zelda in
   the past.
-- Yours: the Imprisoned fight. Every player must walk through the gate themselves.
-- Risk: this is the least certain point of the whole quest. If the gate's open state is stored
-  in a flag the mod does not share, a teammate who received the later steps without opening the
-  gate could be stuck. No safe way is known and there is no workaround. Untested precaution:
-  back up saves first, be in the Sealed Temple together, and have each player try to open and
-  enter the gate in their own game before anyone continues. If a player cannot, stop and report
-  it.
-- Checked: *open*.
+- Yours: raising the gate, the Imprisoned fight and walking through the gate.
+- What is known: story 340 marks the gate raised, 341 opened. Playing the Ballad at the gate sets
+  340 and 796, which starts the second Imprisoned fight; beating it sets 132 and the gate opens.
+  None of these is shared yet. Sharing 340 alone could leave a teammate with a raised gate but no
+  fight, so it must not be shared alone. Whether to share them together is undecided until the
+  live check (queue item 25).
+- What to do now: back up saves, and have each player play the Ballad at the gate in their own
+  game, beat the Imprisoned and walk through. If a player cannot, stop and report it.
+- Checked: *code*. Gate flags decoded from game data; the live check is *open*.
 
-<!-- Sources: docs/world-sync.md "Main quest walk" risk 1 and "Gate of Time: what is known"; TSV
-349, 350; COOP-REMAINING.md priority 7 ("the Gate of Time flag is still unknown"). -->
+<!-- Sources: docs/world-sync.md "Main quest walk" risk 1 and "Gate of Time: what is known";
+validation/windows-live-20261212.json build_317605a (pending item 25); TSV 349, 350. -->
 
 ## 8. Song of the Hero
 
@@ -211,8 +210,7 @@ story_gate_22; client/src/sst_chest.c sst_chest_key_table (table 20). -->
 - Shared: the Goddess Statue falling and the step with Groose after Zelda is taken.
 - Yours: everything from the gate onwards. The final fights are boss areas, so nothing is shared
   there and each player finishes them and sees the credits alone.
-- Risk: the Gate of Time question from segment 7 applies again; each player must be able to walk
-  through it.
+- Risk: as in segment 7, each player opens and walks through the gate in their own game.
 - Checked: *open*. Nothing in this segment has been seen in a live run.
 
 <!-- Sources: TSV 484, 798; client/src/sst_world.c sst_world_boss_stage (B* stages, F403, F406);

@@ -1,6 +1,6 @@
 # Release readiness
 
-Status on 2026-12-14 (engine patches 0001-0135, protocol 47). Plain summary for the owner; the
+Status on 2026-12-15 (engine patches 0001-0137, protocol 47). Plain summary for the owner; the
 detail is in [COOP-REMAINING.md](COOP-REMAINING.md), [CHANGES-2026-12-12.md](CHANGES-2026-12-12.md)
 and the live receipts [windows-live-20261211.json](validation/windows-live-20261211.json) and
 [windows-live-20261212.json](validation/windows-live-20261212.json).
@@ -11,13 +11,16 @@ run with a current build. Everything "live" below is two full game clients on on
 ## 1. What works and how it was verified
 
 **Live, one PC, two clients** (`run-windows-pair.py` / `live-queue.py`). Newest live build:
-`b7aa4e2` (engine 0001-0134, 2026-12-14): checks 1-17 all passed except `udp-blocked`, which lost
-1 of 36 burst screenshots (a harness flake; its game checks passed and the guest logged the
-TCP fallback). Items 18-24 are pending: the run stopped for low Windows memory
-([windows-live-20261212.json](validation/windows-live-20261212.json), `build_b7aa4e2`).
+`317605a` (engine 0001-0137, 2026-12-15): the `udp-blocked` rerun passed, `story_trial_348`
+(348 alone) was recorded, and the `story_trial_layers` check was stopped by the memory guard after
+layers 0-2. Items 19-25 wait for Windows memory
+([windows-live-20261212.json](validation/windows-live-20261212.json), `build_317605a`).
+Before it, `b7aa4e2` (engine 0001-0134, 2026-12-14) passed checks 1-17 except `udp-blocked`, which
+lost 1 of 36 burst screenshots (a harness flake; its game checks passed and the guest logged the
+TCP fallback); the run then stopped for low Windows memory (`build_b7aa4e2`).
 Checks 14-15 (`story_trial`, the Gate of Time flag sweep up to 347, and `event_trace`) are research
 recordings; 16-17 (`defaults`, `enemy_defaults`) check the new defaults. The last build with every check passed is `811c9c6` (engine 0001-0127, 13 checks).
-**Engine 0135 has no live coverage yet.**
+**Engines 0135-0137 have only the `317605a` coverage above.**
 
 | Check | Result | Builds |
 | --- | --- | --- |
@@ -25,7 +28,7 @@ recordings; 16-17 (`defaults`, `enemy_defaults`) check the new defaults. The las
 | Carrying a small pot | pass | same |
 | Death while carrying releases the pot (under ~0.8 s) | pass | same |
 | Warping while carrying sends DROP first | pass | same |
-| Blocked UDP announced; movement falls back to TCP | pass (b7aa4e2: game checks pass, one burst screenshot missing) | same |
+| Blocked UDP announced; movement falls back to TCP | pass (b7aa4e2: game checks pass, one burst screenshot missing; 317605a rerun: pass) | same, 317605a |
 | Copied vertices: 3951 to 1069 MiB per client at the same ~59 fps | pass | same |
 | Shared story IDs reach the teammate within ~5 s; per-player and reward IDs never do | pass | bd32904, 4bc078f, c39f739, 3b62c2d, 811c9c6, b7aa4e2 |
 | Sky Keep gate (22) waits for the Stone of Trials | pass | same |
@@ -55,7 +58,7 @@ table below says where each step comes from.
 | Two PCs over the internet | [First internet session checklist](docs/hosting.md#first-internet-session-checklist), with the room-code Plan B ready |
 | 3 or 4 players | Same checklist with more guests; watch movement, props, enemies and reconnect |
 | Big pots and barrels | [Big pot and barrel live checklist](docs/object-sync-next.md#big-pot-and-barrel-live-checklist) (10 steps) |
-| Gate of Time after the Harp | Recipe in [Gate of Time: what is known](docs/world-sync.md#gate-of-time-what-is-known); needs a copy of an after-Harp save and the debug switch. 342 changes the Sealed Temple layer (Groose appears) but no gate was seen |
+| Gate of Time after the Harp | Recipe in [Gate of Time: what is known](docs/world-sync.md#gate-of-time-what-is-known); needs a copy of an after-Harp save and the debug switch. The gate flags are known (340 raised, 341 opened); this check (live queue item 25) decides whether sharing them is safe |
 | Cutscene vs dialogue | [Event words](docs/streamed-skeletons.md#event-words-cutscene-or-dialogue-trace-2026-12-13): with `SST_TRACE=1`, trace talking to an ordinary NPC, a story NPC, and one scene outside the opening |
 | Real Windows antivirus lock and missing VC++ runtime | Reproduce on a real PC and confirm the one-sentence messages in [If the first start fails](docs/playing.md#if-the-first-start-fails) |
 
@@ -105,8 +108,13 @@ then publish with `--publish` after review.
 
 - All live testing is two clients on one PC; the connection has no encryption or accounts.
 - Bosses, minibosses and Silent Realm runs are per player. Resettable puzzles are not shared.
-- The Gate of Time flag is unknown; see [co-op playthrough](docs/co-op-playthrough.md) segment 7.
-- Story flags 292, 293, 294 and 581 stay unshared until checked live; 296 and 399 stay per player.
+- Gate of Time: the flags are known (340 raised, 341 opened, 796 starts the second Imprisoned,
+  132 marks it beaten), but none is shared yet. Sharing is undecided until the live check (queue
+  item 25). For now each player plays the Ballad at the gate in their own game; see
+  [co-op playthrough](docs/co-op-playthrough.md) segment 7.
+- Story flags 292, 293, 294 and 581 stay unshared. The event flows show what sets them (292: soup
+  recipient; 294: Kina, first carry; 581: Mallara, a cooldown that sleep resets), and that static
+  evidence says keep them local. 296 and 399 stay per player.
 - Windows Smart App Control can block unsigned builds. Fresh Windows builds need the rebuilt
   support cache ([support cache](docs/windows-support-cache.md)).
 - Linux/WSL renders the opening and Knight Academy; Metal bindless forms are unsupported.
