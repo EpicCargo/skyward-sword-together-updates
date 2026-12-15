@@ -5,6 +5,7 @@ The active patchset may select a separate cache and upstream release. Completed
 legacy caches remain reusable without probing a changed remote release archive.
 """
 import email.utils
+import http.client
 import hashlib
 import io
 import json
@@ -521,7 +522,7 @@ def source_file(entry):
         try:
             with urllib.request.urlopen(url, timeout=90) as response:
                 data = response.read(entry["size"] + 1)
-        except (urllib.error.URLError, OSError) as error:
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as error:
             print(f"Mirror unavailable for {entry['name']}: {error}", flush=True)
             continue
         if (len(data) == entry["size"] and zlib.crc32(data) == entry["crc"] and

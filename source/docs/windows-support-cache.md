@@ -56,7 +56,8 @@ python3 scripts/fetch-windows-support.py --public-sources --extra /path/to/separ
 ```
 
 Every source archive is downloaded over HTTPS from an allowlisted host
-(repo.msys2.org, www.python.org, files.pythonhosted.org, api.nuget.org). Its
+(repo.msys2.org, www.python.org, files.pythonhosted.org, api.nuget.org; the
+four FFmpeg DLLs below come as single files from raw.githubusercontent.com). Its
 pinned SHA256 is checked before it is opened. Only the named members are read in
 memory. Nothing is unpacked to disk or executed, and the MSYS2 `.pkg.tar.zst`
 packages need the `zstd` command. Each file is then checked against its own pin
@@ -92,7 +93,8 @@ matches too.
 
 These 3 files have no public binary origin. They are PyInstaller 6.12.0 output of
 `tools/skygen.spec` under Python 3.13.7 that existed only in the deleted release
-(not in any commit or branch of the surviving forks, nor in the Wayback Machine):
+(not in any commit or branch of the surviving forks; the Wayback Machine has no
+capture of them under the upstream repo or release URLs):
 
 - `skygen/skygen.exe`, `skygen/lasgen.exe` (identical copies)
 - `skygen/_internal/base_library.zip`
