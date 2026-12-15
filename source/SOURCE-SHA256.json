@@ -406,7 +406,7 @@
   "launcher/tests/test_bundle_reproducible.py": "b7b921558ef87572bc141b576aba3dff9fddc4e2191af4cbc45951c2d79326c8",
   "launcher/tests/test_bundle_seed.py": "922defcca55356c82322aee8d82fa09baf1226de33d4c2dcb3993c3a37fcbb8e",
   "launcher/tests/test_diagnostics.py": "5c67d0bba30b1f4f3381a58dab1fae337300d1b9535db48b55dda454f291d9f8",
-  "launcher/tests/test_launcher.py": "d2f88edcd7d4f991924f92036fa656a65d014304de110dac68bcef43819c8f1b",
+  "launcher/tests/test_launcher.py": "df7f8d4d7f7efe76cd78e7a525f5793a8cc15726c1e45f5ea1f95858042d14e4",
   "launcher/tests/test_launcher_config_defaults.py": "6b56d0394186d7e534b30bf79f75bb4084bb2ecb5e57adda517f0dcb7f5065d8",
   "launcher/tests/test_launcher_firstrun.py": "d8ee5f0858754c09a7ad0a5bd75e337d0a454dfb01a8b40f7d70aae7e00ad43d",
   "launcher/tests/test_launcher_fuzz.py": "70e65678ce5a624d14fd00401bfb8702be9c3cb31c99efeaa73799ab05691413",
