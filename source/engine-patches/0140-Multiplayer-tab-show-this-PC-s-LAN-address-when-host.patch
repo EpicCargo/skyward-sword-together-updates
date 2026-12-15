@@ -1,0 +1,58 @@
+From 4c4a56cf82d57376dadb3980e036e11ae5c361dd Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Tue, 15 Dec 2026 03:28:15 -0500
+Subject: [PATCH] Multiplayer tab: show this PC's LAN address when hosting
+
+The host line now names the actual private IPv4 address(es), such as
+"Same network: 192.168.1.20:7623", from sst_netaddr (up, non-loopback
+RFC 1918 adapters first, Tailscale 100.64/10 labelled, at most two,
+read at most every 10 s). It falls back to the ipconfig hint when none
+is found. Shown only locally. Windows links iphlpapi for
+GetAdaptersAddresses.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ Makefile                      | 2 +-
+ runtime/ui/multiplayer_tab.mm | 6 +++++-
+ 2 files changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/Makefile b/Makefile
+index 678fb8e..ebdd1e4 100644
+--- a/Makefile
++++ b/Makefile
+@@ -98,7 +98,7 @@ OSFLAGS  := -D_FILE_OFFSET_BITS=64 -D_POSIX_THREAD_SAFE_FUNCTIONS -D_CRT_RAND_S
+ GENARCH  ?= -march=x86-64-v3  # AVX2 + FMA for the lifted FP/SIMD code (simd.h); override for older CPUs
+ GENFLAGS += -D_FILE_OFFSET_BITS=64 $(GENARCH) -fno-sanitize=all
+ LDFLAGS  := -fuse-ld=lld -Wl,--stack,16777216 $(if $(DEPS),-L$(DEPS)/lib) -lavformat -lavcodec -lavutil -lswscale -lSDL3 \
+-            -lvulkan-1 -lwinmm -lole32 -lshell32 -lcomdlg32 -luuid -lshaderc_shared -lws2_32 -lwinpthread \
++            -lvulkan-1 -lwinmm -lole32 -lshell32 -lcomdlg32 -luuid -lshaderc_shared -lws2_32 -liphlpapi -lwinpthread \
+             $(if $(RELEASE),-Wl$(comma)--subsystem$(comma)windows)  # release: no console window (log -> skyrecomp.log)
+ BACKEND_SRC := $(wildcard runtime/nvn/vulkan/*.c) $(wildcard runtime/nvn/vulkan/*.cpp)
+ BACKEND_OBJ := $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(patsubst runtime/%.c,$(B)/rt/%.o,$(BACKEND_SRC)))
+diff --git a/runtime/ui/multiplayer_tab.mm b/runtime/ui/multiplayer_tab.mm
+index 7a80ce7..1adc5fc 100644
+--- a/runtime/ui/multiplayer_tab.mm
++++ b/runtime/ui/multiplayer_tab.mm
+@@ -16,6 +16,7 @@ extern "C" {
+ #include "../sst/sst_destinations.h"
+ #include "../sst/sst_teammate.h"
+ #include "../sst/sst_notice.h"
++#include "../sst/sst_netaddr.h"
+ #include "menu.h"
+ 
+ 
+@@ -94,7 +95,10 @@ void tab_multiplayer(float scale) {
+     }
+     if (host_error[0]) ImGui::TextWrapped("%s", host_error);
+     if (sst_host_port()) {
+-        ImGui::TextWrapped("Hosting on port %u. Friends use the same room and team. Same network: this PC's LAN address (see ipconfig).", sst_host_port());
++        // This PC's private IPv4 addresses (read at most every 10 s); shown here only, never sent or logged.
++        const char *lan = sst_netaddr_lan_text(sst_host_port());
++        ImGui::TextWrapped("Hosting on port %u. Friends use the same room and team. Same network: %s.", sst_host_port(),
++                           lan[0] ? lan : "this PC's LAN address (see ipconfig)");
+         ImGui::TextWrapped("Internet: your public IP (router WAN address) with TCP and UDP port %u forwarded, or a launcher room code.", sst_host_port());
+     } else ImGui::TextWrapped("Host a four-player game, or enter your friend's address and join.");
+     if (sst_host_port()) {
+-- 
+2.43.0
+

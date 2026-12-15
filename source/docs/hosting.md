@@ -17,8 +17,10 @@ have not been tested live yet. Quest barrels stay local on purpose.
 2. Enter your **Name**. In the built-in host, a blank Room and `public` select the same default room.
    Other room names remain case-sensitive and must match exactly. Team values must also match.
 3. The host presses **Host game**. The default port is **7623** (TCP, with optional UDP movement).
-   The tab then says which address to send: the LAN address for the same network, the public IP
-   (router WAN address) with TCP and UDP of that port forwarded for the internet, or a room code.
+   The tab then says which address to send: this PC's LAN address for the same network (shown,
+   such as `192.168.1.20:7623`; Tailscale addresses are marked; only on this PC, never sent or
+   logged), the public IP (router WAN address) with TCP and UDP of that port forwarded for the
+   internet, or a room code.
 4. Friends enter the host's reachable IPv4 address, such as `192.168.1.50:7623`, in **Host address**
    and press **Join game**.
 5. Load your own saves and enter the same stage, room and scene layer to see each other.

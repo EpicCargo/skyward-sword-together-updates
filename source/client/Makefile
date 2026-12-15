@@ -224,6 +224,10 @@ $(B)/netdiag_test: tests/netdiag_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/netdiag_test.c $(LIB) $(LDLIBS)
 test: $(B)/netdiag_test
 
+# This PC's LAN addresses for the Multiplayer tab: filtering, format, 10 s cache (not in LIB: the engine links iphlpapi).
+$(B)/netaddr_test: tests/netaddr_test.c src/sst_netaddr.c src/sst_netaddr.h | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/netaddr_test.c src/sst_netaddr.c
+
 $(B)/rejoin_test: tests/rejoin_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/rejoin_test.c $(LIB) $(LDLIBS)
 
@@ -404,6 +408,7 @@ test: run/chest_rewards_test
 test: run/bridge_audit_test
 test: run/diagnostics_test
 test: run/netdiag_test
+test: run/netaddr_test
 test: run/rejoin_test
 test: run/host_id_wrap_test
 test: run/host_controls_test
