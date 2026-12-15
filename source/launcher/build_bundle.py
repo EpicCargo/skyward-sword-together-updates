@@ -112,9 +112,24 @@ def zip_stage(stage,target,linux=False):
     except FileExistsError:
         raise updater.UpdateError('Portable ZIP already exists; choose a new output path.') from None
 
+def missing_inputs(root:Path,windows:Path,linux:Path)->list:
+    """Every input a bundle needs that is absent, with how to get it; checked before any output is written."""
+    needed=[(windows,'the verified Windows package ZIP (scripts/build-windows.py --package-only)'),
+            (linux,'the Linux runtime (engine/build/skyrecomp)'),
+            (root/'.deps/sst-launcher/python-windows/pythonw.exe','the embedded Windows Python (.deps/sst-launcher/python-windows)'),
+            (root/'.deps/sst-launcher/ca-bundle.pem','a current public PEM CA bundle'),
+            (root/'build/SST-Update-and-Play.exe','the launcher exe (build it from launcher/bootstrap_windows.c, see launcher/README.txt)'),
+            (root/'client/build/sst-session-host','the Linux online helper (make -C client build/sst-session-host)'),
+            (root/'scripts/package_guard.py','the package guard'),
+            *((root/'engine'/name,'the restored engine (scripts/restore-engine.py)') for name in
+              ('runtime/cpu.h','runtime/simd.h','runtime/simd_fp.h','runtime/gamelib.h','tools/gamelib_entry.c','runtime/hle/hle_symbols.txt'))]
+    return [f'{path} ({why})' for path,why in needed if Path(path).is_symlink() or not Path(path).is_file()]
+
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--out',type=Path,required=True);p.add_argument('--windows',type=Path,default=ROOT/f'build/dist/SST-Windows-coop-protocol{source_protocol(ROOT)}.zip');p.add_argument('--linux',type=Path,default=ROOT/'engine/build/skyrecomp');p.add_argument('--id',default=RELEASE);p.add_argument('--sequence',type=int,default=SEQUENCE);p.add_argument('--protocol',type=int,default=source_protocol(ROOT));p.add_argument('--previous',type=Path);a=p.parse_args();out=a.out.absolute();out.mkdir(parents=True,exist_ok=True)
-    windows=a.windows;runtime=ROOT/'.deps/sst-launcher/python-windows';assert (runtime/'pythonw.exe').is_file()
+    p=argparse.ArgumentParser();p.add_argument('--out',type=Path,required=True);p.add_argument('--windows',type=Path,default=ROOT/f'build/dist/SST-Windows-coop-protocol{source_protocol(ROOT)}.zip');p.add_argument('--linux',type=Path,default=ROOT/'engine/build/skyrecomp');p.add_argument('--id',default=RELEASE);p.add_argument('--sequence',type=int,default=SEQUENCE);p.add_argument('--protocol',type=int,default=source_protocol(ROOT));p.add_argument('--previous',type=Path);a=p.parse_args();out=a.out.absolute()
+    missing=missing_inputs(ROOT,a.windows,a.linux)
+    if missing:raise updater.UpdateError('Nothing was built; these inputs are missing: '+'; '.join(missing))
+    windows=a.windows;runtime=ROOT/'.deps/sst-launcher/python-windows';out.mkdir(parents=True,exist_ok=True)
     # The embedded runtime is copied with links dereferenced; check it first.
     enforce_clean(runtime,'Embedded launcher Python')
     # Preserve source release ZIPs; publish update-friendly names with a separate manifest.
@@ -147,4 +162,6 @@ def main():
     (out/'SHA256SUMS.txt').write_text(''.join(updater.digest(p)+'  '+p.name+'\n' for p in sorted(out.iterdir()) if p.is_file()))
     print(json.dumps({'output':str(out),'windows_launcher_bytes':(out/'SST-Launcher-Windows.zip').stat().st_size,'linux_launcher_bytes':(out/'SST-Launcher-Linux.zip').stat().st_size,'runtime':a.id,'protocol':a.protocol},indent=2))
 
-if __name__=='__main__':main()
+if __name__=='__main__':
+    try:main()
+    except updater.UpdateError as error:sys.exit('build_bundle.py: '+str(error))

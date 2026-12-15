@@ -200,6 +200,51 @@ class BundleDryRun(unittest.TestCase):
         self.assertEqual([f for f in guard if f.blocking], [])
 
 
+class PublisherErrors(unittest.TestCase):
+    """A publisher on a fresh checkout: a missing input is one sentence naming it, nothing is written,
+    and the same --out works once the input is there."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix='sst-publisher ü ')
+        self.root = Path(self.temporary.name) / 'project'
+        make_root(self.root)
+        self.previous = write_verification(self.root, self.root / 'verification')
+        self.out = Path(self.temporary.name) / 'out'
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def release(self):
+        return subprocess.run([sys.executable, '-I', str(self.root / 'launcher/release.py'), '--verification-dir',
+                               str(self.root / 'verification'), '--id', 'dry-1', '--sequence', '1', '--out', str(self.out),
+                               '--previous', str(self.previous)], cwd=self.root, capture_output=True, text=True, timeout=60)
+
+    def assert_plain_failure(self, result, *needles):
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertNotIn('Traceback', result.stderr)
+        for needle in needles:
+            self.assertIn(needle, result.stderr)
+
+    def test_missing_prerequisite_is_named_and_out_stays_reusable(self):
+        for name, hint in [('build/SST-Update-and-Play.exe', 'bootstrap_windows.c'),
+                           ('.deps/sst-launcher/python-windows/pythonw.exe', 'embedded Windows Python'),
+                           ('.deps/sst-launcher/ca-bundle.pem', 'CA bundle')]:
+            with self.subTest(name=name):
+                path = self.root / name
+                data = path.read_bytes()
+                path.unlink()
+                self.assert_plain_failure(self.release(), name, hint, 'Nothing was built')
+                self.assertFalse(self.out.exists() and any(self.out.iterdir()))
+                path.write_bytes(data)
+        result = self.release()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.out / 'SST-Launcher-Windows.zip').is_file())
+
+    def test_missing_verification_record_says_how_to_make_it(self):
+        (self.root / 'verification/finalized.json').unlink()
+        self.assert_plain_failure(self.release(), 'finalized.json', 'make-verification.py')
+
+
 class ZipAddTests(unittest.TestCase):
     def test_source_date_epoch_sets_the_member_time(self):
         with tempfile.TemporaryDirectory() as folder:

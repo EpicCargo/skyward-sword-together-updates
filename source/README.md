@@ -4,7 +4,7 @@ New to the mod? Start with [playing together](docs/playing.md): install, joining
 
 Last reviewed 2026-12-11.
 
-**Current branch (2026-12-11):** protocol 47, engine patches 0001–0103; see [COOP-REMAINING.md](COOP-REMAINING.md) for status and [docs/playing.md](docs/playing.md) for players. All live evidence so far is two full clients on one Windows PC; a two-PC internet session has not been run with current builds. The "What's new on wip/skel59" section below is current; the other paragraphs describe earlier snapshots.
+**Current branch (2026-12-14):** protocol 47, engine patches 0001–0135; see [COOP-REMAINING.md](COOP-REMAINING.md) for status and [docs/playing.md](docs/playing.md) for players. All live evidence so far is two full clients on one Windows PC; a two-PC internet session has not been run with current builds. The "What's new on wip/skel59" section below is current; the other paragraphs describe earlier snapshots.
 
 Patch48 adds Vulkan sampling for the observed fragment-stage 2D texture handles. Synthetic GPU readback and compiler regressions pass; native co-op gameplay acceptance remains pending. Metal bindless sampling remains unsupported. See [the test scope and reproduction](docs/bindless-texture-test.md).
 

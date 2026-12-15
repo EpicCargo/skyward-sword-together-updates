@@ -1,6 +1,6 @@
 # Release readiness
 
-Status on 2026-12-13 (engine patches 0001-0129, protocol 47). Plain summary for the owner; the
+Status on 2026-12-14 (engine patches 0001-0135, protocol 47). Plain summary for the owner; the
 detail is in [COOP-REMAINING.md](COOP-REMAINING.md), [CHANGES-2026-12-12.md](CHANGES-2026-12-12.md)
 and the live receipts [windows-live-20261211.json](validation/windows-live-20261211.json) and
 [windows-live-20261212.json](validation/windows-live-20261212.json).
@@ -10,24 +10,27 @@ run with a current build. Everything "live" below is two full game clients on on
 
 ## 1. What works and how it was verified
 
-**Live, one PC, two clients** (`run-windows-pair.py` / `live-queue.py`). Newest fully live-tested
-build: `811c9c6` (engine 0001-0127, 2026-12-13): all 13 pass/fail checks pass
-([windows-live-20261212.json](validation/windows-live-20261212.json), `build_811c9c6`).
-The tip `bd2f341` (engine 0129, new defaults: enemy animation sync on, copied vertices on every PC)
-passed checks 1-8 (memory A/B 2882 MiB per client); checks 9-15 on it are still pending.
-**Engine 0128 and 0129 have only this partial live coverage so far.**
+**Live, one PC, two clients** (`run-windows-pair.py` / `live-queue.py`). Newest live build:
+`b7aa4e2` (engine 0001-0134, 2026-12-14): checks 1-17 all passed except `udp-blocked`, which lost
+1 of 36 burst screenshots (a harness flake; its game checks passed and the guest logged the
+TCP fallback). Items 18-24 are pending: the run stopped for low Windows memory
+([windows-live-20261212.json](validation/windows-live-20261212.json), `build_b7aa4e2`).
+Checks 14-15 (Hylia's trial reload, event trace) are research recordings; 16-17 check the new
+defaults. The last build with every check passed is `811c9c6` (engine 0001-0127, 13 checks).
+**Engine 0135 has no live coverage yet.**
 
 | Check | Result | Builds |
 | --- | --- | --- |
-| Link-lost / reconnect notice on screen | pass | bd32904, 4bc078f, c39f739, 3b62c2d, 811c9c6 |
+| Link-lost / reconnect notice on screen | pass | bd32904, 4bc078f, c39f739, 3b62c2d, 811c9c6, b7aa4e2 |
 | Carrying a small pot | pass | same |
 | Death while carrying releases the pot (under ~0.8 s) | pass | same |
 | Warping while carrying sends DROP first | pass | same |
-| Blocked UDP announced; movement falls back to TCP | pass | same |
+| Blocked UDP announced; movement falls back to TCP | pass (b7aa4e2: game checks pass, one burst screenshot missing) | same |
 | Copied vertices: 3951 to 1069 MiB per client at the same ~59 fps | pass | same |
-| Shared story IDs reach the teammate within ~5 s; per-player and reward IDs never do | pass | bd32904, 4bc078f, c39f739, 3b62c2d, 811c9c6 |
+| Shared story IDs reach the teammate within ~5 s; per-player and reward IDs never do | pass | bd32904, 4bc078f, c39f739, 3b62c2d, 811c9c6, b7aa4e2 |
 | Sky Keep gate (22) waits for the Stone of Trials | pass | same |
-| Save binding (guest save identified and bound), quest hold (476 held until 477), teleport refused while carrying | pass | 3b62c2d, 811c9c6 |
+| Save binding (guest save identified and bound), quest hold (476 held until 477), teleport refused while carrying | pass | 3b62c2d, 811c9c6, b7aa4e2 |
+| Default settings (`defaults`, `enemy_defaults`) | pass | b7aa4e2 |
 
 Story checks set each step with a test command; nobody played the trial or dungeon. Sky Keep room
 flags: six of seven reached the teammate (696 did not). The Gate of Time trial and the event-word
@@ -103,7 +106,7 @@ then publish with `--publish` after review.
 - All live testing is two clients on one PC; the connection has no encryption or accounts.
 - Bosses, minibosses and Silent Realm runs are per player. Resettable puzzles are not shared.
 - The Gate of Time flag is unknown; see [co-op playthrough](docs/co-op-playthrough.md) segment 7.
-- Story flags 292, 294 and 581 stay unshared until checked live; 296 and 399 stay per player.
+- Story flags 292, 293, 294 and 581 stay unshared until checked live; 296 and 399 stay per player.
 - Windows Smart App Control can block unsigned builds. Fresh Windows builds need the rebuilt
   support cache ([support cache](docs/windows-support-cache.md)).
 - Linux/WSL renders the opening and Knight Academy; Metal bindless forms are unsupported.

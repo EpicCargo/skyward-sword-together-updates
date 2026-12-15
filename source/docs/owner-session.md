@@ -1,6 +1,6 @@
 # Owner session checklist
 
-One ordered list for your own play sessions (2026-12-13, engine 0001-0129, protocol 47). Every
+One ordered list for your own play sessions (2026-12-14, engine 0001-0135, protocol 47). Every
 step is something the one-PC harness cannot do. Work top to bottom; stop a part when a step fails
 and report it. Source docs are linked per part for the detail.
 
@@ -10,8 +10,10 @@ and report it. Source docs are linked per part for the detail.
   `Update the mod: protocol mismatch`.
 - Use copies of saves from the same campaign point. The launcher backs saves up, but keep your own
   copy too. Never test on your only save.
-- Set `SST_TRACE=1` before launching on every PC. All log lines below are in `skyrecomp.log`
-  (it restarts on each launch: click **Save diagnostics** before relaunching). Search with
+- Set `SST_TRACE=1` before opening the launcher on every PC: **Close launcher** first, then
+  follow [Starting with a switch](playing.md#starting-with-a-switch). All log lines below are in
+  `skyrecomp.log` in the Save and settings folder (it restarts on each launch: click
+  **Save diagnostics** before relaunching). Search with
   `grep -a "<text>" skyrecomp.log` (or Find in a text editor).
 - When something fails: note the step number, who did what, what each screen showed, then
   **Save diagnostics** on every PC plus a screenshot of ESC -> Multiplayer.
