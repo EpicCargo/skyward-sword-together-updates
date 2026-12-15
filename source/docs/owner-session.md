@@ -39,8 +39,9 @@ and no `SST_TRACE` needed. Detail and every message: [hosting](hosting.md#first-
 **During the call**
 
 5. Host: start the game, **ESC -> Multiplayer**, enter a Name (leave Room and Team blank), press
-   **Host game**. Expect `Hosting on port 7623...`. Windows asks about `skyrecomp.exe`: click
-   **Allow** (Alt+Tab if the prompt hides behind the game).
+   **Host game**. Expect `Hosting on port 7623...`; the line under it says internet friends use your
+   public IP (router WAN address) with TCP and UDP 7623 forwarded, which is step 6. Windows asks
+   about `skyrecomp.exe`: click **Allow** (Alt+Tab if the prompt hides behind the game).
 6. Host sends the friend exactly: `PUBLIC-IP:7623` (the "what is my IP" address, never
    `192.168.x`), plus the Room and Team if not blank. For Plan B send only the room code.
 7. Friend: launcher, **Connect by address**, enter `PUBLIC-IP:7623`, click **Test connection**.
