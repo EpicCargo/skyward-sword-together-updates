@@ -114,21 +114,22 @@ Inputs were the CI `windows-runtime` and `linux-runtime` artifacts from run 4950
 | Step | Result |
 |---|---|
 | 1 Freeze | `verify-source.py`: 909 files match; inventory sha256 `030957b7…a5` |
-| 2 CI artifact | Receipt passed, same inventory, engine tree `bd9e3c1`. `skyrecomp.exe` 16,575,488 B, `b8bdcbde…7ff867` |
+| 2 CI artifact | Receipt passed, same inventory, engine tree `bd9e3c1`. `skyrecomp.exe` 16,575,488 B, `b8bdcbde…bff867` |
 | 3 Package | **Refused.** The guard read `client/tests/path_test.c` (a C hex escape after `C:\\Users\\`, a Cyrillic name) as user "xd0" inside `co-op-source.zip`. It was the only blocking finding |
-| 4 Live queue | Not run (not allowed here). No `summary.json` exists for exe `b8bdcbde…` |
-| 5 Linux runtime | CI `skyrecomp` 12,507,296 B, `b60da19a…63a4`. `client/build/sst-session-host` is in no CI artifact; it was built locally (6 s) |
+| 4 Live queue | Not run (not allowed here). No `live-queue-results` summary newer than the commit was found. `live-queue.py` is a lab tool outside this tree |
+| 5 Linux runtime | CI `skyrecomp` 12,507,296 B, `b60da19a…cc60`. `client/build/sst-session-host` is in no CI artifact; it was built locally (6 s) |
 | 6 Verification | With the real inputs: refused, no live summary. With a synthetic summary: refused by the same guard finding |
-| 7 `release.py` | Without `--publish`, it fetched the public feed (latest `2026.11.02-phase71`). `build_bundle.py` then refused on the same finding |
+| 7 `release.py` | Run without `--publish` on the synthetic folder. It fetched the public feed (latest `2026.11.02-phase71`). `build_bundle.py` first refused on missing inputs: embedded Python, `ca-bundle.pem` and `build/SST-Update-and-Play.exe`. After those were staged, it refused on the same guard finding |
 
 **Exercise with the guard fix applied (synthetic; not releasable).** The fixed guard was preloaded for steps 3 and 6, with a synthetic live summary. The embedded `package_guard.py` and the source inventory no longer match.
 - Step 3: the package was 119,482,379 B, `e116489b…e439`.
 - Step 6: wrote the folder.
-- Step 7: wrote 10 assets. These were the Windows launcher (132,460,005 B, `e68352b3…`), the Linux launcher (6,528,157 B), a phase71 patch (11,162,382 B) and the Linux runtime (6,355,882 B), plus the feed and manifests.
+- Step 7: wrote 10 assets. The launcher ZIP hashes depend on the system CA bundle and a locally cross-built bootstrap exe. These were the Windows launcher (132,460,005 B, `e68352b3…`), the Linux launcher (6,528,157 B), a phase71 patch (11,162,382 B) and the Linux runtime (6,355,882 B), plus the feed and manifests.
+- `publish.py` without `--publish`: 6 assets. The runtimes, patch and manifests are byte-identical to `release.py`'s; only the feed differs, with no launcher entry.
 - Guard over the folder: 0 blocking findings and 8 warnings (known upstream FFmpeg builder path). No private paths in the feed or manifests.
 
 **Blockers, in order:**
-1. The guard false positive is fixed on this branch, with tests. A release still needs a re-freeze (`SOURCE-SHA256.json`), then a new CI run, then steps 3 to 7 again.
+1. The guard false positive is fixed on this branch, with tests. Until the re-freeze, `verify-source.py` on this branch fails with a checksum mismatch, as expected. A release still needs a re-freeze (`SOURCE-SHA256.json`), then a new CI run, then steps 3 to 7 again.
 2. Live-queue receipts for the new exe (step 4).
 3. Step 5's Linux `sst-session-host` must be built from the frozen tree; CI does not ship it.
 4. The `--publish` prerequisites are missing from the shared cache: the pinned `gh` under `.deps/sst-launcher/` (or pass `--gh`) and `ca-bundle.pem`. `build/SST-Update-and-Play.exe` must be cross-built.

@@ -331,7 +331,7 @@ class PersonalInfoTests(Fixture):
 
     def test_names_resembling_hex_escapes_are_still_blocked(self):
         for text in (home('xd0', 'win') + b'\\Desktop', home('xd0', 'win2') + b'\\\\Desktop',
-                     home('xavier', 'win2'), home('xd0'), home('\u0418\u0432', 'win') + b'\\x'):
+                     home('xavier', 'win2'), home('', 'win2') + b'\\quinn', home('xd0'), home('\u0418\u0432', 'win') + b'\\x'):
             with self.subTest(text=text):
                 self.assertBlocked(self.put('pii/hexlike.c', b'"' + text + b'"'), 'personal home folder')
 
