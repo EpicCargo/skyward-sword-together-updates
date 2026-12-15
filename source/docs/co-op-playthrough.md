@@ -213,7 +213,10 @@ receipt 5378). -->
   room-entry steps reached a teammate *live*; one (696, the Fire Sanctuary room) did not arrive in
   that run. The sharing policy treats 696 exactly like the other six (`world_test`); the cause
   is unknown (the game did not set it on a dev-warp entry, 696 marks something else, or its game
-  definition is not a plain bit, which the bridge skips). It only marks a visited room. The Triforce pieces and the room-moving puzzle with two players are *open*.
+  definition is not a plain bit, which the bridge skips). Live queue 27 (2026-12-15): `storydump
+  defs` shows 696 is a plain bit (word 37, bit 2), and a dev-warp into D003_2 plus a short walk
+  does not set it (set list `28 842` before and after), so the game sets 696 elsewhere, not on
+  entering that room. It only marks a visited room. The Triforce pieces and the room-moving puzzle with two players are *open*.
 
 <!-- Sources: docs/world-sync.md gate 22 in "Late joiner story application", "Later-game story
 policy audit" (17/728-730, 694-701, 420 need live checks; live result 694-701 with 696 missing);

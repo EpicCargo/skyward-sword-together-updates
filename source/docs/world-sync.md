@@ -488,6 +488,9 @@ Live check (debug data on, copies of saves, `SST_TRACE=1`; replaces the recipe b
 
 1. One client, save after the Harp: `storyflag 140 1`, `SST_GATE_WARP=5945`. Expect layer 2 and the
    closed gate lowered. `storyflag 340 1`, reload: pass if the gate stands raised.
+   Live queue 25 (2026-12-15, two clients, `SST_STORY_TRIAL=140,340`): 140 gives layer 2 and the
+   room-2 arrival dialogue (Groose and the Old One) starts on entry; 340 does not skip it, and the
+   harness never left it, so the gate was not in view. Not yet answered: clear the dialogue first.
 2. Same client, saved copy, no 340: play the Ballad at the gate pedestal. Note the scene switch the
    trace logs (expected Sealed Grounds bit 21), the cutscene, and that 340 and 796 rise.
 3. Two clients, both with `SST_STORY_TRIAL=340`, both prepped with 140; the host raises the gate.
