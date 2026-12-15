@@ -37,15 +37,18 @@ def put(path, data):
     return path
 
 
-def make_artifact(folder, inventory_sha, helpers=True):
+def make_artifact(folder, inventory_sha, helpers=True, launcher=True):
     """A CI windows-runtime artifact in the format scripts/build-windows-runtime-ci.py writes."""
     files = {"skyrecomp.exe": b"MZ fake runtime", "skyrecomp.dll.a": b"fake import library",
              "README-ci.txt": b"fake readme\n", "licenses/LLVM-LICENSE.txt": b"fake license\n"}
     if helpers:
         files.update({"sst-session-host.exe": b"MZ fake host", "sst-network-check.exe": b"MZ fake check"})
+    if launcher:
+        files["SST-Update-and-Play.exe"] = b"MZ fake launcher"
     for name, data in files.items():
         put(folder / name, data)
-    shipped = [n for n in ("skyrecomp.exe", "skyrecomp.dll.a", "sst-session-host.exe", "sst-network-check.exe") if n in files]
+    shipped = [n for n in ("skyrecomp.exe", "skyrecomp.dll.a", "sst-session-host.exe", "sst-network-check.exe",
+                                 "SST-Update-and-Play.exe") if n in files]
     receipt = dict(passed=True, source_commit="0" * 40, source_inventory_sha256=inventory_sha,
                    artifacts={n: dict(sha256=sha(files[n]), bytes=len(files[n])) for n in shipped},
                    game_library_built=False, game_files_used=False, game_launched=False)
@@ -149,6 +152,21 @@ class ArtifactTests(Fixture):
             builder.package_from_ci(Path("tc"), self.base / "out.zip", old, helpers)
             self.assertEqual(calls[-1], (b"MZ fake runtime", b"MZ separate host"))
 
+    def test_launcher_exe_is_verified_but_kept_out_of_the_game_package(self):
+        result = self.verify()
+        self.assertEqual(result["launcher"], b"MZ fake launcher")
+        self.assertNotIn("SST-Update-and-Play.exe", result["files"])
+        staged = builder.stage_ci_artifact(result, self.base / "staged-runtime")
+        self.assertFalse((staged / "SST-Update-and-Play.exe").exists())
+        old = make_artifact(self.base / "old-launcher", self.inventory_sha, launcher=False)
+        self.assertIsNone(builder.verify_ci_artifact(old, self.root / "SOURCE-SHA256.json")["launcher"])
+        receipt = json.loads((self.artifact / "BUILD-RECEIPT.json").read_text())
+        receipt["artifacts"]["SST-Update-and-Play.exe"]["sha256"] = "1" * 64
+        (self.artifact / "BUILD-RECEIPT.json").write_text(json.dumps(receipt))
+        write_inventory(self.artifact)
+        with self.assertRaisesRegex(builder.ArtifactError, "disagrees.*SST-Update-and-Play.exe"):
+            self.verify()
+
     def test_runtime_dir_requires_package_only(self):
         with mock.patch("sys.argv", ["build-windows.py", "--runtime-dir", str(self.artifact),
                                      "--output", str(self.base / "x.zip")]), \
@@ -195,6 +213,34 @@ class VerificationTests(Fixture):
         self.assertEqual(bins["engine/build/skyrecomp"], sha(b"fake linux runtime"))
         # The same checks launcher/release.py runs before building a bundle.
         self.assertTrue(release.verify_online_inputs(Path(package["path"]), bins, self.root))
+
+    def test_verification_records_the_ci_launcher_exe(self):
+        self.make()
+        out = self.base / "verification"
+        bins = json.loads((out / "tested-binaries.json").read_text())
+        done = json.loads((out / "finalized.json").read_text())
+        self.assertEqual(bins["windows/SST-Update-and-Play.exe"], sha(b"MZ fake launcher"))
+        self.assertEqual(done["launcher_exe"], "ci-artifact")
+        self.artifact = make_artifact(self.base / "old-launcher", self.inventory_sha, launcher=False)
+        self.make(out=self.base / "verification-old")
+        bins = json.loads((self.base / "verification-old/tested-binaries.json").read_text())
+        self.assertNotIn("windows/SST-Update-and-Play.exe", bins)
+        self.assertEqual(json.loads((self.base / "verification-old/finalized.json").read_text())["launcher_exe"], "none")
+
+    def test_release_takes_the_launcher_exe_from_the_ci_artifact(self):
+        bins = {"windows/SST-Update-and-Play.exe": sha(b"MZ fake launcher")}
+        staged = self.root / "build/SST-Update-and-Play.exe"
+        with self.assertRaisesRegex(release.UpdateError, "build/SST-Update-and-Play.exe"):
+            release.verify_launcher_exe(bins, self.root, publish=False)
+        put(staged, b"MZ hand-built launcher")
+        with self.assertRaisesRegex(release.UpdateError, "differs from the CI artifact"):
+            release.verify_launcher_exe(bins, self.root, publish=True)
+        put(staged, b"MZ fake launcher")
+        self.assertEqual(release.verify_launcher_exe(bins, self.root, publish=True), staged)
+        # Older verification folders (artifact without the exe): a dry run only, never --publish.
+        self.assertEqual(release.verify_launcher_exe({}, self.root, publish=False), staged)
+        with self.assertRaisesRegex(release.UpdateError, "no CI-built launcher exe"):
+            release.verify_launcher_exe({}, self.root, publish=True)
 
     def test_existing_output_is_never_overwritten(self):
         (self.base / "verification").mkdir()

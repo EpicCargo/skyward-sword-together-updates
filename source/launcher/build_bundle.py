@@ -118,7 +118,7 @@ def missing_inputs(root:Path,windows:Path,linux:Path)->list:
             (linux,'the Linux runtime (engine/build/skyrecomp)'),
             (root/'.deps/sst-launcher/python-windows/pythonw.exe','the embedded Windows Python (.deps/sst-launcher/python-windows)'),
             (root/'.deps/sst-launcher/ca-bundle.pem','a current public PEM CA bundle'),
-            (root/'build/SST-Update-and-Play.exe','the launcher exe (build it from launcher/bootstrap_windows.c, see launcher/README.txt)'),
+            (root/'build/SST-Update-and-Play.exe','the launcher exe: copy SST-Update-and-Play.exe from the CI windows-runtime artifact (built from launcher/bootstrap_windows.c, see launcher/README.txt)'),
             (root/'client/build/sst-session-host','the Linux online helper (from the CI linux-runtime artifact, or make -C client build/sst-session-host)'),
             (root/'scripts/package_guard.py','the package guard'),
             *((root/'engine'/name,'the restored engine (scripts/restore-engine.py)') for name in

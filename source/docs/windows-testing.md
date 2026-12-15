@@ -126,7 +126,8 @@ file is on the repository's default branch: merge it there first, then dispatch 
 2. Run the CI Windows runtime job on that commit and download its artifact folder
    (`windows-runtime-<commit>`). It holds `skyrecomp.exe`, `skyrecomp.dll.a`, the network
    helpers `sst-session-host.exe`/`sst-network-check.exe` (CI jobs before 2026-12-13 lack them),
-   licenses, `BUILD-RECEIPT.json` and `ARTIFACT-SHA256.json`.
+   the launcher shortcut `SST-Update-and-Play.exe` (built twice, byte-identical; CI jobs before
+   2026-12-15 lack it; it is not part of the game package), licenses, `BUILD-RECEIPT.json` and `ARTIFACT-SHA256.json`.
 3. Package it: `python3 scripts/build-windows.py --package-only --runtime-dir <artifact>
    --output build/dist/<new>.zip`. It checks every file against `ARTIFACT-SHA256.json`, the
    receipt's hashes and `source_inventory_sha256` against this tree's `SOURCE-SHA256.json`,
@@ -137,18 +138,21 @@ file is on the repository's default branch: merge it there first, then dispatch 
 5. Take the Linux runtime and helpers from the same commit's CI `linux-runtime-<commit>` artifact
    (`skyrecomp`, `sst-session-host`, `sst-network-check`; jobs before 2026-12-15 lack the helpers),
    check them against its `ARTIFACT-SHA256.json`, and copy them to `engine/build/skyrecomp` and
-   `client/build/` (where `release.py` and `build_bundle.py` read them).
+   `client/build/` (where `release.py` and `build_bundle.py` read them). Copy the Windows
+   artifact's `SST-Update-and-Play.exe` to `build/SST-Update-and-Play.exe`.
 6. Write the verification folder: `python3 scripts/make-verification.py --artifact <artifact>
    --live-summary <summary.json> --package build/dist/<new>.zip --out build/verification/<batch>`.
    It refuses if the artifact or tree differs from `SOURCE-SHA256.json`, if any required live item
    (default `notices,carry,death_carry,memory-ab,udp-blocked`; change with `--require`) is not
    `pass`, if the tested exe is not the artifact's (`--tested-exe` when the summary's path is not
    readable here), or if the ZIP lacks the artifact's binaries or fails the package guard. It
-   writes `finalized.json`, `package.json` and `tested-binaries.json`.
+   writes `finalized.json`, `package.json` and `tested-binaries.json` (with the artifact's
+   `SST-Update-and-Play.exe` hash; `release.py` refuses a different `build/` copy, and refuses
+   `--publish` for a verification without one).
 7. Dry run: `python3 launcher/release.py --verification-dir build/verification/<batch> --id <id>
    --sequence <n> --out build/updates/<new>` (no `--publish`). Check the output feed and assets.
 8. Publish only after review, with the same command plus `--publish` (see `launcher/README.txt`
-   for the bootstrap exe, CA bundle and embedded Python it also needs).
+   for the CA bundle and embedded Python it also needs).
 
 ## Developer checks
 

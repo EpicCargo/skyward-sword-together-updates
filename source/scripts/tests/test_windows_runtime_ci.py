@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import struct
 import tarfile
@@ -156,6 +157,50 @@ class CloudRuntimeInputTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError,message):builder.require_utf8_code_page(path)
             path.write_bytes(pe(good)[:0x230])
             with self.assertRaises(ValueError):builder.pe_manifest(path)
+
+
+def fake_pe(tag=b''):
+    data=bytearray(0x200);data[:2]=b'MZ';struct.pack_into('<I',data,60,64);data[64:68]=b'PE\0\0'
+    struct.pack_into('<H',data,68,0x8664);struct.pack_into('<H',data,88,0x20b)
+    return bytes(data)+tag
+
+
+class LauncherExeTests(unittest.TestCase):
+    """SST-Update-and-Play.exe is cross-built in the CI job from launcher/bootstrap_windows.c."""
+
+    def test_launcher_command_is_the_pinned_deterministic_recipe(self):
+        command=builder.launcher_command('/tc/bin/x86_64-w64-mingw32-clang','/out/SST-Update-and-Play.exe')
+        self.assertEqual(command[0],'/tc/bin/x86_64-w64-mingw32-clang')
+        for flag in ('-O2','-municode','-mwindows','-Wl,--no-insert-timestamp'):self.assertIn(flag,command)
+        self.assertNotIn('-g',command)
+        self.assertEqual(command[command.index('-o')+1],'/out/SST-Update-and-Play.exe')
+        sources=[c for c in command if c.endswith('.c')]
+        self.assertEqual(sources,[str(builder.ROOT/'launcher/bootstrap_windows.c')])
+        self.assertEqual(builder.LAUNCHER_EXE,'SST-Update-and-Play.exe')
+
+    def run_fake(self,outputs):
+        with tempfile.TemporaryDirectory() as folder:
+            folder=Path(folder);calls=[]
+            def fake_run(command,**kwargs):
+                calls.append(command);out=Path(command[command.index('-o')+1])
+                out.write_bytes(outputs[len(calls)-1])
+            with mock.patch.object(builder.subprocess,'run',fake_run):
+                result=builder.build_launcher('cc',folder/'launcher')
+                return calls,result.read_bytes(),sorted(p.relative_to(folder).as_posix() for p in folder.rglob('*') if p.is_file())
+
+    def test_launcher_is_built_twice_and_must_be_byte_identical(self):
+        calls,data,files=self.run_fake([fake_pe(),fake_pe()])
+        self.assertEqual(len(calls),2);self.assertEqual(data,fake_pe())
+        self.assertNotEqual(calls[0][calls[0].index('-o')+1],calls[1][calls[1].index('-o')+1])
+        self.assertIn('launcher/SST-Update-and-Play.exe',files)
+        with self.assertRaisesRegex(RuntimeError,'not reproducible'):self.run_fake([fake_pe(b'1'),fake_pe(b'2')])
+        with self.assertRaises(ValueError):self.run_fake([b'not a PE',b'not a PE'])
+
+    @unittest.skipUnless(os.environ.get('SST_TEST_MINGW_CC'),'set SST_TEST_MINGW_CC to the pinned llvm-mingw clang')
+    def test_real_cross_build_is_reproducible(self):
+        with tempfile.TemporaryDirectory() as folder:
+            exe=builder.build_launcher(os.environ['SST_TEST_MINGW_CC'],Path(folder)/'launcher')
+            builder.inspect_pe(exe)
 
 
 if __name__=='__main__':unittest.main()

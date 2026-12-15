@@ -23,6 +23,7 @@ TOOLCHAIN_URL=f'https://github.com/mstorsjo/llvm-mingw/releases/download/2026102
 TOOLCHAIN_SHA256='55064b60b991a1e1e8090b8c2f84e82b22cfe5903d12c159d65064cf5e8ae335'
 TOOLCHAIN_BYTES=84017268
 HELPERS=('sst-session-host.exe','sst-network-check.exe')
+LAUNCHER_EXE='SST-Update-and-Play.exe'
 LIBRARIES=('SDL3','avcodec','avformat','avutil','swscale','shaderc_shared','vulkan-1')
 
 
@@ -171,6 +172,26 @@ def require_utf8_code_page(path):
         if other in text:raise RuntimeError('The runtime manifest changes more than the code page: '+other)
 
 
+def launcher_command(cc,output):
+    """The launcher shortcut exe recipe. No -g, and no PE link timestamp, so the bytes depend only on
+    the compiler and launcher/bootstrap_windows.c (not the time or the build folder)."""
+    return [str(cc),'-O2','-municode','-mwindows','-Wl,--no-insert-timestamp','-o',str(output),
+            str(ROOT/'launcher/bootstrap_windows.c')]
+
+
+def build_launcher(cc,folder):
+    """Cross-build SST-Update-and-Play.exe twice in separate folders; refuse unless byte-identical."""
+    folder=Path(folder);folder.mkdir()
+    outputs=[]
+    for attempt in ('first','second'):
+        (folder/attempt).mkdir();output=folder/attempt/LAUNCHER_EXE
+        subprocess.run(launcher_command(cc,output),check=True,cwd=folder/attempt,timeout=300)
+        inspect_pe(output);outputs.append(output)
+    if outputs[0].read_bytes()!=outputs[1].read_bytes():raise RuntimeError(LAUNCHER_EXE+' is not reproducible')
+    final=folder/LAUNCHER_EXE;shutil.copyfile(outputs[0],final)
+    return final
+
+
 def build():
     if os.environ.get('GITHUB_ACTIONS')!='true' or not os.environ.get('SST_RESOURCE_RUNNER_PID'):
         raise RuntimeError('CI worker only; use the normal guarded local Windows build on your PC')
@@ -208,6 +229,7 @@ def build():
                     'CFLAGS=-O2 -g -std=c11 -D_GNU_SOURCE -D_CRT_RAND_S -Wall -Wextra -static',
                     'LDLIBS=-lwinpthread -lws2_32 -lm',*(str(helpers/n) for n in HELPERS)],check=True,env=env,timeout=600)
     for name in HELPERS:inspect_pe(helpers/name)
+    launcher=build_launcher(compiler/'bin/x86_64-w64-mingw32-clang',work/'launcher')
     pe=inspect_pe(binary)
     require_utf8_code_page(binary)
     symbols=subprocess.check_output([str(compiler/'bin/llvm-nm'),'--defined-only',str(binary)],text=True)
@@ -222,6 +244,7 @@ def build():
     artifacts=work/'artifacts';artifacts.mkdir()
     for name in ('skyrecomp.exe','skyrecomp.dll.a'):shutil.copyfile(output/name,artifacts/name)
     for name in HELPERS:shutil.copyfile(helpers/name,artifacts/name)
+    shutil.copyfile(launcher,artifacts/LAUNCHER_EXE)
     shutil.copytree(SDK/'licenses',artifacts/'licenses')
     shutil.copyfile(compiler/'LICENSE.TXT',artifacts/'licenses/LLVM-LICENSE.txt')
     shutil.copyfile(ROOT/'ENGINE-LICENSE',artifacts/'licenses/SkyRecomp-LICENSE.txt')
@@ -239,7 +262,7 @@ def build():
         compiler_archive_sha256=TOOLCHAIN_SHA256,public_sdk_files=len(files),compiler_jobs=1,
         machine=pe['machine'],gamelib_id=re.search(r'^GAMELIB_ID \?= (\w+)',(engine/'Makefile').read_text(),re.M)[1],
         developer_counter=dict(symbol='sst_dev_native_stats',rva=rva,bytes=64,derivation='llvm-nm and PE ImageBase; independently verify before memory observation'),
-        artifacts={n:dict(sha256=digest(artifacts/n),bytes=(artifacts/n).stat().st_size) for n in ('skyrecomp.exe','skyrecomp.dll.a',*HELPERS)},
+        artifacts={n:dict(sha256=digest(artifacts/n),bytes=(artifacts/n).stat().st_size) for n in ('skyrecomp.exe','skyrecomp.dll.a',*HELPERS,LAUNCHER_EXE)},
         game_library_built=False,game_files_used=False,game_launched=False,installed=False,release_feed_updated=False)
     (artifacts/'BUILD-RECEIPT.json').write_text(json.dumps(report,indent=2)+'\n')
     (artifacts/'README-ci.txt').write_text('SST Windows runtime validation artifact only.\nNot a standalone portable package; runtime DLLs, compiler, game files and saves are absent.\nSource commit: '+head+'\nReview BUILD-RECEIPT.json. Native gameplay remains unverified. Derive exact observer metadata before isolated testing. No installation or release-feed update performed.\n')

@@ -69,8 +69,10 @@ then publishes a draft release and makes it live after every asset is uploaded:
 
 python3 launcher/release.py --verification-dir build/verification/YOUR-VERIFIED-BATCH --id YYYY.MM.DD-YOUR-BUILD --sequence YOUR-MONOTONIC-NUMBER --out build/updates/YOUR-NEW-OUTPUT --publish
 
-Prerequisites no script creates: build/SST-Update-and-Play.exe (x86_64-w64-mingw32-clang -O2
--municode -mwindows -o build/SST-Update-and-Play.exe launcher/bootstrap_windows.c), a current
+Prerequisites: build/SST-Update-and-Play.exe, copied from the CI windows-runtime artifact (CI
+builds it twice from launcher/bootstrap_windows.c and requires identical bytes: pinned
+llvm-mingw 20261020, x86_64-w64-mingw32-clang -O2 -municode -mwindows -Wl,--no-insert-timestamp;
+release.py refuses --publish unless it matches the verification's tested-binaries.json), a current
 public PEM CA bundle at .deps/sst-launcher/ca-bundle.pem, the embedded Python in
 .deps/sst-launcher/python-windows and the Linux runtime engine/build/skyrecomp.
 The verification folder comes from scripts/make-verification.py (CI artifact, live-queue

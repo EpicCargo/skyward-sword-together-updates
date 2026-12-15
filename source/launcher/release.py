@@ -34,6 +34,17 @@ def verify_online_inputs(windows,binaries,project=None):
  except (OSError,zipfile.BadZipFile,KeyError):
   raise UpdateError('Online release provenance could not be verified.') from None
  return True
+LAUNCHER_EXE='build/SST-Update-and-Play.exe'
+def verify_launcher_exe(binaries,project=None,publish=False):
+ """The launcher shortcut exe must be the CI artifact's (copied to build/); only a dry run may use an older verification without it."""
+ path=(Path(project) if project is not None else ROOT)/LAUNCHER_EXE
+ expected=binaries.get('windows/SST-Update-and-Play.exe')
+ if expected is None:
+  if publish:raise UpdateError('The verification folder has no CI-built launcher exe (windows/SST-Update-and-Play.exe); write it again from a CI windows-runtime artifact that ships SST-Update-and-Play.exe.')
+  return path
+ if path.is_symlink() or not path.is_file():raise UpdateError(f'{LAUNCHER_EXE} is missing; copy SST-Update-and-Play.exe from the CI windows-runtime artifact there.')
+ if not isinstance(expected,str) or digest(path)!=expected:raise UpdateError(f'{LAUNCHER_EXE} differs from the CI artifact\'s SST-Update-and-Play.exe; copy it from the artifact.')
+ return path
 def read_record(folder,name):
  """One JSON record of the verification folder, or a sentence saying how to get it."""
  try:return json.loads((Path(folder)/name).read_text(encoding='utf-8'))
@@ -49,6 +60,7 @@ def main():
   raise UpdateError(f'The verified inputs are missing: {windows} and {linux} must both exist. Nothing was built.')
  if digest(windows)!=expected[0] or digest(linux)!=expected[1]:raise UpdateError('Release inputs differ from the verified build; do not publish.')
  verify_online_inputs(windows,bins)
+ verify_launcher_exe(bins,publish=a.publish)
  previous=a.previous
  if previous is None:
   feed_url=f'https://github.com/{a.repo}/releases/latest/download/sst-updates.json'

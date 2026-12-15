@@ -202,6 +202,8 @@ def write_coop_source(target):
 
 CI_RUNTIME = ("skyrecomp.exe", "skyrecomp.dll.a")
 CI_HELPERS = ("sst-session-host.exe", "sst-network-check.exe")
+# The launcher shortcut exe; CI jobs before 2026-12-15 lack it. Never part of the game package.
+CI_LAUNCHER = "SST-Update-and-Play.exe"
 
 
 class ArtifactError(ValueError):
@@ -263,12 +265,15 @@ def verify_ci_artifact(folder, source_manifest=None):
     if extra:
         raise ArtifactError("CI artifact has unlisted files: " + ", ".join(extra))
     contents = {}
+    launcher = None
     for name, path in sorted(present.items()):
         data = path.read_bytes()
         if hashlib.sha256(data).hexdigest() != inventory[name]:
             raise ArtifactError("CI artifact checksum mismatch: " + name)
         if name in CI_RUNTIME + CI_HELPERS + ("BUILD-RECEIPT.json",):
             contents[name] = data
+        elif name == CI_LAUNCHER:
+            launcher = data
     for name in CI_RUNTIME + ("BUILD-RECEIPT.json",):
         if name not in contents:
             raise ArtifactError("CI artifact lacks " + name)
@@ -284,9 +289,12 @@ def verify_ci_artifact(folder, source_manifest=None):
     recorded = receipt.get("artifacts")
     if not isinstance(recorded, dict):
         raise ArtifactError("CI BUILD-RECEIPT.json has no artifacts table")
-    for name in CI_RUNTIME + tuple(helpers):
+    checked = {name: contents[name] for name in CI_RUNTIME + tuple(helpers)}
+    if launcher is not None:
+        checked[CI_LAUNCHER] = launcher
+    for name, data in checked.items():
         entry = recorded.get(name)
-        if not isinstance(entry, dict) or entry.get("sha256") != inventory[name] or entry.get("bytes") != len(contents[name]):
+        if not isinstance(entry, dict) or entry.get("sha256") != inventory[name] or entry.get("bytes") != len(data):
             raise ArtifactError("BUILD-RECEIPT.json disagrees with ARTIFACT-SHA256.json for " + name)
     if source_manifest.is_symlink() or not source_manifest.is_file():
         raise ArtifactError("This tree has no regular SOURCE-SHA256.json to compare with the CI receipt")
@@ -294,7 +302,7 @@ def verify_ci_artifact(folder, source_manifest=None):
     if receipt.get("source_inventory_sha256") != tree:
         raise ArtifactError("CI artifact was built from a different source inventory "
                             f"({receipt.get('source_inventory_sha256')}) than this tree's SOURCE-SHA256.json ({tree})")
-    return dict(files=contents, receipt=receipt, inventory=inventory, helpers=bool(helpers))
+    return dict(files=contents, receipt=receipt, inventory=inventory, helpers=bool(helpers), launcher=launcher)
 
 
 def stage_ci_artifact(verified, folder):

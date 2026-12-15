@@ -150,10 +150,13 @@ def make(args, root=None):
     package = Path(args.package).absolute()
     binaries = tested_binaries(root, package, release)
     binaries["windows/skyrecomp.exe"] = runtime
+    if verified["launcher"] is not None:
+        binaries["windows/SST-Update-and-Play.exe"] = verified["inventory"][builder.CI_LAUNCHER]
     finalized = dict(complete=True, protocol=protocol(root), source_commit=receipt.get("source_commit"),
                      source_inventory_sha256=receipt["source_inventory_sha256"],
                      ci_artifact=Path(args.artifact).name, live=live,
-                     network_helpers="ci-artifact" if verified["helpers"] else "separate")
+                     network_helpers="ci-artifact" if verified["helpers"] else "separate",
+                     launcher_exe="ci-artifact" if verified["launcher"] is not None else "none")
     records = {"finalized.json": finalized,
                "package.json": dict(privacy_checked=True, path=str(package), sha256=digest(package)),
                "tested-binaries.json": dict(sorted(binaries.items()))}

@@ -424,7 +424,8 @@ jobs:
           python3 scripts/verify-source.py
           python3 scripts/build-windows-runtime-ci.py --validate-inputs
           python3 scripts/restore-engine.py
-      - name: Cross-build only the Windows runtime with one compiler
+      # Also builds the network helpers and SST-Update-and-Play.exe (twice; must be byte-identical).
+      - name: Cross-build only the Windows runtime and launcher exe with one compiler
         run: |
           python3 scripts/resource_runner.py --rss-mib 4096 --available-mib 6144 \
             --nice 10 --lock build/developer-build.lock -- \
