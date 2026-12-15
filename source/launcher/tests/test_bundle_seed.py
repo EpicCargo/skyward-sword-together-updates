@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import warnings
 import zipfile
 
@@ -179,6 +180,33 @@ class PortableOutputTests(unittest.TestCase):
             self.assertIsNone(archive.testzip())
             self.assertEqual(archive.namelist(), ['SST/README.txt'])
             self.assertEqual(archive.read('SST/README.txt'), b'public portable fixture')
+
+
+class DeliveryTests(unittest.TestCase):
+    """build_bundle stages beside --out and renames into it; a rename cannot cross filesystems."""
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='sst-deliver-test-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.out = self.root / 'release'
+
+    def test_out_on_another_filesystem_is_staged_inside_it(self):
+        # --out is an existing mount point (a USB drive, /mnt/d): its parent is another device.
+        self.out.mkdir()
+        (self.out / 'notes.txt').write_bytes(b'kept')
+        devices = {self.out: 2, self.root: 1}
+        with mock.patch.object(build_bundle, 'device', side_effect=lambda path: devices[Path(path)]):
+            parent = build_bundle.staging_parent(self.out)
+        self.assertEqual(parent, self.out)
+        staging = Path(tempfile.mkdtemp(prefix='.release.partial-', dir=parent))
+        (staging / 'sst-updates.json').write_bytes(b'{}')
+        build_bundle.deliver(staging, self.out)
+        self.assertEqual(sorted(p.name for p in self.out.iterdir() if p != staging), ['notes.txt', 'sst-updates.json'])
+
+    def test_out_on_the_same_filesystem_or_missing_is_staged_beside_it(self):
+        self.assertEqual(build_bundle.staging_parent(self.out), self.root)
+        self.out.mkdir()
+        self.assertEqual(build_bundle.staging_parent(self.out), self.root)
 
 
 class SourceArchiveTests(unittest.TestCase):

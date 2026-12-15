@@ -335,6 +335,14 @@ class PersonalInfoTests(Fixture):
             with self.subTest(text=text):
                 self.assertBlocked(self.put('pii/hexlike.c', b'"' + text + b'"'), 'personal home folder')
 
+    def test_names_written_as_hex_escapes_are_still_blocked(self):
+        # Python's bytes repr (a log of os.fsencode(path)) and C sources write a non-ASCII name as
+        # hex escapes after an escaped separator; the escapes decode to the real name.
+        cyrillic = ''.join('\\x%02x' % b for b in '\u0418\u0432\u0430\u043d'.encode())
+        for text in (home('', 'win2') + cyrillic.encode() + b'\\\\AppData', home('', 'win2') + rb'\x51uinn\\Desktop'):
+            with self.subTest(text=text):
+                self.assertBlocked(self.put('pii/repr.log', b"b'" + text + b"'\n"), 'personal home folder')
+
     def test_ci_and_placeholder_users_pass(self):
         self.assertClean(self.put('pii/ci.exe', b'MZ ' + home('runner') + b'/work/x ' + home('runneradmin', 'win') + b' ' + home('Public', 'win') + b'\\x'
                                        + b' https://www.example.net' + home('lock-free') + b' ' + home('bob', 'mac')))

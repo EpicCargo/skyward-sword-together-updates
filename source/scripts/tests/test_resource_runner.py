@@ -165,8 +165,13 @@ class ResourcePolicyTests(unittest.TestCase):
             self.assertEqual(resources.call_args.kwargs["available_mib"], 6144)
             self.assertEqual(resources.call_args.kwargs["lock"], windows.ROOT / "build/developer-build.lock")
             package.assert_called_once()
-            with mock.patch.object(windows, "prepare"), mock.patch.object(windows.subprocess, "run") as run:
+            # A fresh checkout has no build/ folder; the helper folder is created with its parents
+            # (in a temporary ROOT, so the test never writes into the checkout).
+            fresh = toolchain / "fresh-checkout"; fresh.mkdir()
+            with mock.patch.object(windows, "prepare"), mock.patch.object(windows.subprocess, "run") as run, \
+                    mock.patch.object(windows, "ROOT", fresh):
                 windows.build_runtime(toolchain)
+            self.assertTrue((fresh / "build/windows-network").is_dir())
             self.assertIn("-j1", run.call_args.args[0])
             self.assertEqual(run.call_args.kwargs["env"]["MAKEFLAGS"], "")
             self.assertEqual(run.call_args.kwargs["env"]["MFLAGS"], "")

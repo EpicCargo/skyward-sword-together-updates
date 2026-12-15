@@ -147,10 +147,18 @@ def main():
     out.parent.mkdir(parents=True,exist_ok=True)
     # Every asset is written to a private folder beside --out and moved in only after all of them
     # passed; a failure leaves --out exactly as it was (pre-existing files are never touched).
-    staging=Path(tempfile.mkdtemp(prefix='.'+out.name+'.partial-',dir=out.parent))
+    staging=Path(tempfile.mkdtemp(prefix='.'+out.name+'.partial-',dir=staging_parent(out)))
     umask=os.umask(0);os.umask(umask);staging.chmod(0o777&~umask)  # a fresh --out gets mkdir's usual mode
     try:build(a,staging,out)
     finally:shutil.rmtree(staging,ignore_errors=True)
+
+def device(path)->int:return os.stat(path).st_dev
+
+def staging_parent(out:Path)->Path:
+    """Where the private staging folder goes: beside --out, or inside an existing --out that is on
+    another filesystem than its parent (a mount point), since a rename cannot cross filesystems."""
+    if out.is_dir() and device(out)!=device(out.parent):return out
+    return out.parent
 
 def deliver(staging:Path,out:Path):
     """Move the finished assets into --out; refuse (nothing moved) if a name is already taken there."""

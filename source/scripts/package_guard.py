@@ -146,21 +146,30 @@ def placeholder_user(user, allowed=GENERIC_USERS):
 
 
 _HEX_ESCAPE = re.compile(rb'x[0-9A-Fa-f]{2}')
+_ESCAPED_NAME = re.compile(rb'(?:\\x[0-9A-Fa-f]{2}|[A-Za-z0-9._-])+')
 
 
-def escaped_hex_name(data, match):
-    """True when the matched name is a C/Python hex escape in source text, not a name.
+def user_name(data, match):
+    """The user name of a HOME_PATH match; a name written as C/Python hex escapes is decoded.
 
-    An odd separator run of three or more backslashes before it is escaped backslashes and then
-    the one that starts the escape (x and two hex digits). A single backslash (raw text) or an even
-    run (escaped separators only) still makes a name of the text after it.
+    An odd separator run of three or more backslashes before x and two hex digits is escaped
+    backslashes and then the one that starts the escape: the name is the decoded escapes and the
+    plain name characters after them (a bytes repr of C:\\Users\\<non-ASCII name>, or \\x51uinn).
+    A single backslash (raw text) or an even run (escaped separators only) leaves the text as is.
+    Returns None for a lone escaped character (client/tests/path_test.c writes one Cyrillic letter);
+    like the one-letter placeholder names it is no user name.
     """
     start = match.start(1)
     run = start
     while run > 0 and data[run - 1:run] == b'\\':
         run -= 1
     backslashes = start - run
-    return backslashes >= 3 and backslashes % 2 == 1 and _HEX_ESCAPE.match(data, start) is not None
+    if not (backslashes >= 3 and backslashes % 2 == 1 and _HEX_ESCAPE.match(data, start)):
+        return match.group(1).decode('utf-8', 'replace').strip()
+    raw = _ESCAPED_NAME.match(data, start - 1).group(0)
+    name = re.sub(rb'\\x([0-9A-Fa-f]{2})', lambda m: bytes([int(m.group(1), 16)]), raw)
+    user = name.decode('utf-8', 'replace').strip()
+    return None if len(user) <= 1 else user
 
 
 # "/home/" inside a URL (https://host/home/page) is a web page, not a home folder.
@@ -455,10 +464,10 @@ class Scanner:
                 views += wide_runs(window, check_email)
             for view in (views if self.pii != 'off' else ()):
                 for match in HOME_PATH.finditer(view):
-                    if URL_BEFORE.search(view, max(0, match.start() - 256), match.start()) or escaped_hex_name(view, match):
+                    if URL_BEFORE.search(view, max(0, match.start() - 256), match.start()):
                         continue
-                    user = match.group(1).decode('utf-8', 'replace').strip()
-                    if user.casefold() not in self.allowed and not placeholder_user(user, self.allowed):
+                    user = user_name(view, match)
+                    if user is not None and user.casefold() not in self.allowed and not placeholder_user(user, self.allowed):
                         users.add(user)
                 if check_email:
                     for match in EMAIL.finditer(view):
@@ -495,9 +504,9 @@ class Scanner:
         for match in HOME_PATH.finditer(data):
             if folders_only and b'/' not in data[match.end():]:
                 continue
-            if not URL_BEFORE.search(data, max(0, match.start() - 256), match.start()) and not escaped_hex_name(data, match):
-                user = match.group(1).decode('utf-8', 'replace').strip()
-                if user.casefold() not in self.allowed and user.casefold() not in UPSTREAM_USERS and not placeholder_user(user, self.allowed):
+            if not URL_BEFORE.search(data, max(0, match.start() - 256), match.start()):
+                user = user_name(data, match)
+                if user is not None and user.casefold() not in self.allowed and user.casefold() not in UPSTREAM_USERS and not placeholder_user(user, self.allowed):
                     users.add(user)
         for user in sorted(users):
             self.personal(location, 'personal home folder path for user "' + user + '"')

@@ -510,7 +510,7 @@ def build_runtime(tc):
                "WINDRES=" + str(tc / "bin/x86_64-w64-mingw32-windres"), "build/windows/skyrecomp.exe"]
     subprocess.run(command, env=env, check=True)
     helper_dir = ROOT / "build/windows-network"
-    helper_dir.mkdir(exist_ok=True)
+    helper_dir.mkdir(parents=True, exist_ok=True)
     subprocess.run(["make", "-C", str(ROOT / "client"), "-j1", "B=" + str(helper_dir), "EXEEXT=.exe",
                     "CC=" + str(tc / "bin/x86_64-w64-mingw32-clang") + remap,
                     "CFLAGS=-O2 -g -std=c11 -D_GNU_SOURCE -D_CRT_RAND_S -Wall -Wextra -static",
