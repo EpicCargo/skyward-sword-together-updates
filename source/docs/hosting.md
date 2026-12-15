@@ -88,7 +88,7 @@ Host, before inviting anyone:
      nothing about the game's firewall rule.
 7. **Test from outside.** While you host, your friend enters `PUBLIC-IP:7623`, Room and Team under
    **Connect by address** in the launcher and clicks **Test connection** (or runs
-   `sst-network-check.exe PUBLIC-IP:7623 "Room" "Team" --udp`, omitting blank Room/Team). It gives up after 25 s.
+   `sst-network-check.exe PUBLIC-IP:7623 "Room" "Team" --udp`, omitting blank Room/Team). The checker stops after about 5 s on a closed port and 12 s at most; the launcher waits up to 25 s.
    - `PASS` plus `UDP PASS` is ideal; `PASS` with `UDP unavailable` can still play.
    - `timed out` with a public WAN address in step 2: the forward or the firewall (step 6) is wrong.
    - A **Note** under the result flags addresses that cannot work over the internet: home network,
@@ -120,7 +120,8 @@ Collecting logs to send back (both players, right after the problem):
 1. In the launcher, click **Save diagnostics** (under **Report a problem**) and send the ZIP it
    names. It goes to your Desktop, or Downloads, unless you choose a folder. The launcher shows
    its path and size. It holds the latest game logs (`game-launch.log`, `skyrecomp.log`), the launcher
-   log and status, the installed manifest, version and protocol, and the OS, RAM and GPU name.
+   log and status, `sst-netdiag.log` (transition-only network log), the installed manifest, version and
+   protocol, and the OS, RAM and GPU name.
    Home folders become `~`. Emails, room codes and session tokens are removed, and IP addresses keep
    only their last octet. Saves, `sst-backups`, game files (romfs/exefs) and `skygame*` are never
    included. The launcher checks the ZIP with the package guard and refuses to write it if anything
@@ -130,12 +131,15 @@ Collecting logs to send back (both players, right after the problem):
 2. A screenshot of **ESC -> Multiplayer** showing the status line, its message and the hint.
 3. **ESC -> Developer**: a screenshot of the connection section and recent events (for example
    `movement transport: UDP blocked (6 probes unanswered); using TCP`), then **Copy diagnostics**
-   pasted into a text file. Network diagnostics are not stored on disk, so they are not in the ZIP.
+   pasted into a text file. That report is not stored on disk, so it is not in the ZIP.
    That copy holds the phase and failure IDs, attempt counts and UDP counters, but omits addresses,
    error text and event text, so the screenshots matter too.
    Setting `SST_TRACE=1` before launch adds transport changes to the game log, such as
    `[sst] UDP blocked: no reply to 6 probes; movement uses TCP`, plus other trace lines.
 4. The full output of `sst-network-check` and, if used, `relay.js --selftest` or the relay console.
+   These are not redacted: replace the public IP (and, for the self-check, this PC's addresses and
+   adapter names) before sharing them outside the two players. Send the ZIP, not raw log files: raw
+   logs can hold home folder paths.
 
 The Multiplayer tab now shows whether this PC is hosting or joining and how many other
 players are present. **Online** with zero other players does not prove your friend joined

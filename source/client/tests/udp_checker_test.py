@@ -133,6 +133,9 @@ def refused(checker):
         result = subprocess.run(checker+[f"127.0.0.1:{port}"], capture_output=True,text=True,timeout=15)
     assert result.returncode == 1, result
     assert "Connection refused" in result.stderr and "Hint: The TCP connection was refused" in result.stderr, result
+    # A closed port on an internet host: name the port to forward and the room-code fallback.
+    hint = next(line for line in result.stderr.splitlines() if line.startswith("Hint:"))
+    assert "TCP 7623" in hint and "forward" in hint and "room code" in hint and len(hint) < 300, hint
 
 
 def silent_host(checker):
@@ -184,6 +187,9 @@ def connect_timeout(checker):
     assert result.returncode == 1, result
     assert f"connect 127.0.0.1:{port}: timed out" in result.stderr, result
     assert "Hint: No TCP reply arrived before any co-op handshake" in result.stderr, result
+    hint = next(line for line in result.stderr.splitlines() if line.startswith("Hint:"))
+    assert "TCP 7623" in hint and "Windows Firewall" in hint and "carrier-grade NAT" in hint, hint
+    assert "room code" in hint and "save files cannot cause this" in hint and len(hint) < 300, hint
 
 
 if __name__ == "__main__":

@@ -18,9 +18,57 @@ and report it. Source docs are linked per part for the detail.
 - When something fails: note the step number, who did what, what each screen showed, then
   **Save diagnostics** on every PC plus a screenshot of ESC -> Multiplayer.
 
+## First internet session
+
+Host on PC A behind a home router, friend joins from PC B over the internet. No Node, no source
+and no `SST_TRACE` needed. Detail and every message: [hosting](hosting.md#first-internet-session-checklist).
+
+**The day before (host, alone)**
+
+1. Both players install the same SST build with **Update & Play** and set 60 FPS.
+2. Try Plan B alone: click **Host & Play** in the launcher. Expect a six-character room code
+   (such as `K7QM3X`). `The SST room server could not be reached...` means Plan B is not
+   available today: install Tailscale on both PCs instead and join the host's `100.x.y.z`.
+   Close the game afterwards.
+3. Router status page: note the **WAN / Internet IPv4**. Open a "what is my IP" site: note its
+   IPv4. Same address: go on. `100.64-127.x`, `10.x`, `172.16-31.x`, `192.168.x`, different or
+   none: skip to Plan B, forwarding cannot work.
+4. On the router, forward **TCP 7623** and **UDP 7623** to PC A's home address (`192.168.x.x`,
+   shown by `ipconfig`). Add a DHCP reservation so that address stays.
+
+**During the call**
+
+5. Host: start the game, **ESC -> Multiplayer**, enter a Name (leave Room and Team blank), press
+   **Host game**. Expect `Hosting on port 7623...`. Windows asks about `skyrecomp.exe`: click
+   **Allow** (Alt+Tab if the prompt hides behind the game).
+6. Host sends the friend exactly: `PUBLIC-IP:7623` (the "what is my IP" address, never
+   `192.168.x`), plus the Room and Team if not blank. For Plan B send only the room code.
+7. Friend: launcher, **Connect by address**, enter `PUBLIC-IP:7623`, click **Test connection**.
+   - `Connection OK` with `UDP PASS`: best. `UDP unavailable`: still fine, movement over TCP.
+   - `timed out`: router forward or Windows Firewall on PC A (steps 4-5). Wrong IP is common too.
+   - `Connection refused`: the host is not hosting, or the port is wrong.
+   - Still failing after one fix: Plan B. Host closes the game, clicks **Host & Play**, sends the
+     code; friend types it into **Room code from a friend** and clicks **Join & Play**.
+8. Friend: start the game, **ESC -> Multiplayer**, same address in **Host address**, **Join game**.
+   Expect `NAME joined the session.` on both screens, then do A4-A6 below.
+
+**What to send back after the session (both players)**
+
+- The **Save diagnostics** ZIP (launcher, **Report a problem**), saved before relaunching the game.
+  Safe to share: home folders become `~`, room codes and session keys are removed, IP addresses keep
+  only their last number, no saves or game files. This is the only file to send.
+- Screenshots of **ESC -> Multiplayer** (status line and hint) and **ESC -> Developer** (connection
+  section). Crop or blur the **Host address** field: it shows the host's public IP.
+- The **Test connection** details text, with the IP replaced by `PUBLIC-IP`.
+- Do not send raw `skyrecomp.log`, `game-launch.log` or launcher logs from the Save and settings
+  folder: they are not redacted and can hold your Windows user name in file paths. Do not send
+  `relay.js --selftest` output unredacted either: it lists this PC's addresses and adapter names.
+- A short note: step number that failed, Plan A or B used, and what each screen said.
+
 ## A. Two PCs over the internet
 
-Detail: [First internet session checklist](hosting.md#first-internet-session-checklist).
+Detail: [First internet session](#first-internet-session) above, and the
+[hosting checklist](hosting.md#first-internet-session-checklist).
 Plan B agreed in advance: **Host & Play** in the launcher and share the room code.
 
 | # | Do | Look for | Log |
