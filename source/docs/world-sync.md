@@ -494,6 +494,11 @@ Live check (debug data on, copies of saves, `SST_TRACE=1`; replaces the recipe b
    Pass only if the guest logs `applied kind=0 id=340`, sees the raised gate, **and** still gets the
    second Imprisoned fight (796, then 132) or can otherwise target the gate. If not, repeat with
    `SST_STORY_TRIAL=340,132,341` and note what the guest skips. Then the owner picks the option.
+4. Default policy (no trial IDs), two clients prepped with 140, guest elsewhere: the host plays
+   the Ballad at the pedestal. Note the scene switch the guest logs as applied. Then the guest
+   goes to the pedestal. Pass: the Ballad still starts the guest's own raise (340, 796, the second
+   Imprisoned). Fail: the pedestal does nothing; then that switch must stop travelling (exclude
+   its scene ID, after confirming the table number), since everyone has to raise their own gate.
 
 #### Static data read 2026-12-14 (game files read only, nothing copied into the tree)
 

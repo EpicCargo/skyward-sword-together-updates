@@ -18,6 +18,12 @@ static void check_story_policy_truthful(void) {
         }
     }
     assert(shared > 0);
+    // Sky Keep room-entry flags (694-699, 701) travel alike: 696 (Fire Sanctuary room), which did
+    // not arrive in the 2026-12-11 live run, has no mod-side gate its neighbours lack.
+    for (unsigned flag = 694; flag <= 701; flag++) {
+        if (flag == 700) continue; // no TSV row
+        assert(sst_world_flag_allowed(SST_WORLD_STORY, flag) && !sst_world_quest_release(flag, 0));
+    }
 }
 
 static SstEnemyEvent sent[64];
@@ -494,6 +500,43 @@ int main(void) {
         assert(sst_world_pending(&late, SST_WORLD_STORY, 476));
         // Either windmill completion flag releases the propeller.
         assert(sst_world_quest_hold("324") == 1 && sst_world_quest_release(324, 0) == 325 && sst_world_quest_release(324, 1) == 661);
+    }
+    {   // Propeller hand-over (docs/co-op-playthrough.md segment 5), same bridge order as the cage.
+        // The collector has Scrapper pick it up (324) and leaves before the repair. The teammate
+        // then does its own pickup and repair (325, 661); the collector rejoins later. Hold off:
+        // the teammate has 324 without having done it (today's state, live recipe 2). Hold on:
+        // the teammate keeps its own pickup, and the rejoining collector ends repaired with no
+        // flag lost and nothing written twice.
+        for (unsigned on = 0; on < 2; on++) {
+            SstWorld holder = {0}, mate = {0}; bool own[1202] = {0}, theirs[1202] = {0}, wrote_mate[1202] = {0};
+            assert(sst_world_quest_hold(on ? "324" : NULL) == on);
+            own[324] = true;
+            for (unsigned tick = 0; tick < 7; tick++) {
+                if (tick == 2) assert(theirs[324] == !on); // the collector left after tick 1
+                if (tick == 2 && on) theirs[324] = true;   // the teammate's own pickup
+                if (tick == 3) theirs[325] = theirs[661] = true; // the teammate's repair
+                for (unsigned side = 0; side < 2; side++) {
+                    if (!side && tick >= 2 && tick < 5) continue; // collector offline; its inbox waits (host cache)
+                    SstWorld *me = side ? &mate : &holder, *peer = side ? &holder : &mate; bool *flag = side ? theirs : own;
+                    for (unsigned id = 0; id < 1202; id++) {
+                        if (!sst_world_flag_allowed(SST_WORLD_STORY, id)) continue;
+                        unsigned done = sst_world_quest_release(id, 0), other = sst_world_quest_release(id, 1);
+                        if (done && !flag[done] && !(other && flag[other])) continue;
+                        if (flag[id] && sst_world_learn(me, SST_WORLD_STORY, id)) {
+                            if (on && id == 324) assert(side && tick >= 3); // only after a repair, never the collector's
+                            assert(sst_world_receive(peer, SST_WORLD_STORY, id, 1));
+                        }
+                        if (!sst_world_pending(me, SST_WORLD_STORY, id)) continue;
+                        if (side) { assert(!wrote_mate[id]); wrote_mate[id] = true; }
+                        flag[id] = true; sst_world_applied(me, SST_WORLD_STORY, id);
+                    }
+                }
+            }
+            assert(own[324] && own[325] && own[661] && theirs[324] && theirs[325] && theirs[661]);
+            assert(!sst_world_pending(&holder, SST_WORLD_STORY, 324) && !sst_world_pending(&mate, SST_WORLD_STORY, 324));
+            assert(wrote_mate[324] == !on); // hold on: the teammate's 324 is its own, never a received one
+        }
+        assert(sst_world_quest_hold(NULL) == 0);
     }
     {   // A held flag whose completion never comes is surfaced: counted in the world status line
         // (Multiplayer tab) and logged once when it starts waiting, not once per bridge pass.
