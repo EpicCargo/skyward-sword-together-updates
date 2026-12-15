@@ -504,7 +504,9 @@ Live check (debug data on, copies of saves, `SST_TRACE=1`; replaces the recipe b
    is not 10, and so confirms it). The host logs `[sst-dev] sceneflag table=T bit=21 id=I 0 -> 1`;
    the guest (`SST_TRACE=1`) logs `[sst-world] applied kind=2 id=I table=T bit=21 wrote=1` once it
    is in that table. The guest then plays the Ballad at the pedestal; pass and fail as above. The
-   command only sets the switch, so the host gets no cutscene from it.
+   command only sets the switch, so the host gets no cutscene from it. Use a fresh save copy and
+   session: a switch the session already knows (or once set, then cleared and set again) is not
+   sent a second time, so a missing guest line then proves nothing.
 
 #### Static data read 2026-12-14 (game files read only, nothing copied into the tree)
 
