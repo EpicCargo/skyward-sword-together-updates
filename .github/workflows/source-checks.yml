@@ -214,7 +214,7 @@ jobs:
             -Wl,--gc-sections -I engine/runtime tests/prop_bridge_loading_zone_test.c \
             client/src/sst_props.c client/src/sst_world.c -lpthread -lm \
             -o build/source-checks/prop-loading-zone
-          for mode in {1..9}; do build/source-checks/prop-loading-zone "$mode"; done
+          for mode in {1..10}; do build/source-checks/prop-loading-zone "$mode"; done
           clang "${flags[@]}" -Wno-unused-function -ffunction-sections -fdata-sections \
             -Wl,--gc-sections -I engine/runtime tests/prop_bridge_bigobject_test.c \
             client/src/sst_props.c client/src/sst_world.c -lpthread -lm \

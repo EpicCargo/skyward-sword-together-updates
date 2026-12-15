@@ -285,7 +285,8 @@ is the original list; what is still open is named in each item and under "Live a
    been observed in SSHD. If the game keeps it in Link's hands across an area
    change under the same player instance (a seamless room boundary, or scene
    globals that switch before teardown), the old DROP is still sent and the
-   bridge (engine 0136) keeps that actor unbound in every other area, so it is
+   bridge (engine 0136; 0137 keeps up to eight such records, so a later carry
+   does not re-expose an earlier pot) keeps that actor unbound in every other area, so it is
    never streamed under a new area's key; back in hand in its lifting area it
    binds as an ordinary carry (`tests/prop_bridge_loading_zone_test.c`; the
    held actor's room byte across a boundary is not observed yet).

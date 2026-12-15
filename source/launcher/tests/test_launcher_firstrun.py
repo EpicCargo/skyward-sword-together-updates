@@ -117,6 +117,18 @@ class LinuxGenerator(Fixture):
         with self.assertRaises(m.UpdateError) as caught:self.play(python='')
         text=str(caught.exception);self.no_traceback(text)
         for part in ('capstone','unicorn','lz4','gen-python','capstone==5.0.9 unicorn==2.1.4 lz4==4.4.5','python3-venv'):self.assertIn(part,text)
+    def test_install_command_survives_shell_quoting_of_the_launcher_folder(self):
+        # A folder name may hold spaces, non-ASCII, $, backquotes or double quotes; the copied command must
+        # still name exactly <launcher>/gen-python, never expand or break on them.
+        root=self.base/'Jürgen "SST" $HOME `x` it\'s'/'Launcher';folder=self.base/'rt';(folder/'skygen').mkdir(parents=True)
+        (folder/'skygen/skygen').write_bytes(b'')
+        with mock.patch.object(m,'generator_python',return_value=''),mock.patch.object(m.shutil,'which',return_value='/usr/bin/clang'):
+            text=m.linux_setup_problem(root,folder,{})
+        command=text.split('Install them once with: ',1)[1].split(' (on Debian',1)[0]
+        venv,pip=command.split(' && ',1);self.assertTrue(venv.startswith('python3 -m venv '))
+        shown=subprocess.run(['sh','-c',"printf '%s\\n' "+venv[len('python3 -m venv '):]+' '+pip.split(' install ',1)[0]],
+            capture_output=True,text=True,timeout=30).stdout
+        self.assertEqual(shown,f'{root/"gen-python"}\n{root/"gen-python/bin/pip"}\n')
     def test_launcher_venv_is_found_and_passed_to_the_generator(self):
         venv=self.app.root/'gen-python';(venv/'bin').mkdir(parents=True);(venv/'bin/python').symlink_to(sys.executable)
         for name in m.GENERATOR_MODULES:(venv/'lib/python3.12/site-packages'/name).mkdir(parents=True)

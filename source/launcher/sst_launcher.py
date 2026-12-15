@@ -279,9 +279,10 @@ def linux_setup_problem(root:Path,folder:Path,env:dict)->str:
     if not env.get('LARECOMP_CC') and not shutil.which('clang'):
         return 'First setup on Linux needs the clang compiler to build the game code. Install clang with your package manager (for example: sudo apt install clang), then press Update & Play again.'
     if not python:
-        venv=root/'gen-python'
+        import shlex  # (quoted for a POSIX shell: the folder may hold spaces, quotes, $ or backquotes)
+        venv=root/'gen-python';q=shlex.quote
         return (f'First setup on Linux needs the Python modules {", ".join(GENERATOR_MODULES)} to build the game code. '
-                f'Install them once with: python3 -m venv "{venv}" && "{venv}/bin/pip" install {GENERATOR_PINS} '
+                f'Install them once with: python3 -m venv {q(str(venv))} && {q(str(venv/"bin/pip"))} install {GENERATOR_PINS} '
                 '(on Debian or Ubuntu first: sudo apt install python3-venv); then press Update & Play again.')
     return ''
 
