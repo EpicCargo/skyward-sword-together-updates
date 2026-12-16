@@ -534,13 +534,13 @@ int main(void) {
     // Opt-in quest-item hold (SST_QUEST_HOLD): off by default, strict list, and every release flag
     // reaches the receiver (shared, or the personal 477 crystal-pack transaction).
     for (unsigned id = 0; id < 1202; id++) assert(!sst_world_quest_release(id, 0));
-    assert(sst_world_quest_hold("all") == 3);
+    assert(sst_world_quest_hold("all") == 5);
     for (unsigned id = 0, held = 0; id < 1202; id++) {
         unsigned first = sst_world_quest_release(id, 0);
-        assert((first != 0) == (id == 324 || id == 476 || id == 677));
+        assert((first != 0) == (id == 324 || id == 476 || id == 677 || id == 750 || id == 794));
         assert(!sst_world_quest_release(id, SST_QUEST_HOLD_DONE));
         if (!first) { assert(!sst_world_quest_release(id, 1)); continue; }
-        held++; assert(sst_world_flag_allowed(SST_WORLD_STORY, id) && held <= 3);
+        held++; assert(sst_world_flag_allowed(SST_WORLD_STORY, id) && held <= 5);
         for (unsigned slot = 0, done; slot < SST_QUEST_HOLD_DONE && (done = sst_world_quest_release(id, slot)); slot++)
             assert(done != id && !sst_world_quest_release(done, 0) && (sst_world_flag_allowed(SST_WORLD_STORY, done) ||
                 sst_chest_quest_flag(SST_CONTAINER_CHESTS + done) == done));
@@ -548,13 +548,21 @@ int main(void) {
     assert(sst_world_quest_release(324, 0) == 325 && sst_world_quest_release(324, 1) == 661);
     assert(sst_world_quest_release(476, 0) == 477 && !sst_world_quest_release(476, 1));
     assert(sst_world_quest_release(677, 0) == 187 && !sst_world_quest_release(677, 1));
+    // Life Tree: the seedling (750) and the grown tree (794) both wait for the Thunder Dragon step.
+    assert(sst_world_quest_release(750, 0) == 21 && sst_world_quest_release(750, 1) == 462);
+    assert(sst_world_quest_release(794, 0) == 21 && sst_world_quest_release(794, 1) == 462);
+    assert(sst_world_quest_hold("750,794") == 2 && !sst_world_quest_release(476, 0) && sst_world_quest_release(794, 1) == 462);
     assert(sst_world_quest_hold("476") == 1 && sst_world_quest_release(476, 0) == 477 && !sst_world_quest_release(324, 0));
     assert(sst_world_quest_hold("677,324") == 2 && !sst_world_quest_release(476, 0) && sst_world_quest_release(677, 0));
-    for (unsigned i = 0; i < 9; i++) {
-        const char *bad = (const char *[]){"64", "476,", ",476", "476,476", "476;324", "47x", "ALL", "477", "99999999999"}[i];
-        assert(sst_world_quest_hold("all") == 3 && sst_world_quest_hold(bad) == 0);
+    // The Life Tree pair is all or nothing: 750 alone would send 794 (the later step) while 750 waits.
+    for (unsigned i = 0; i < 13; i++) {
+        const char *bad = (const char *[]){"64", "476,", ",476", "476,476", "476;324", "47x", "ALL", "477", "99999999999",
+                                           "750", "794", "476,750", "794,677"}[i];
+        assert(sst_world_quest_hold("all") == 5 && sst_world_quest_hold(bad) == 0);
         assert(!sst_world_quest_release(476, 0) && !sst_world_quest_release(324, 0) && !sst_world_quest_release(677, 0));
+        assert(!sst_world_quest_release(750, 0) && !sst_world_quest_release(794, 0));
     }
+    assert(sst_world_quest_hold("794,476,750") == 3 && sst_world_quest_release(750, 0) && sst_world_quest_release(794, 0));
     {   // The bridge loop's order (gate before learn and apply), two players. The collector picks
         // up the cage (476) and leaves before 477: nothing was sent, the teammate stays uncollected.
         // With the hold off the same step sends 476 at once (today's behaviour).
@@ -623,6 +631,77 @@ int main(void) {
             assert(own[324] && own[325] && own[661] && theirs[324] && theirs[325] && theirs[661]);
             assert(!sst_world_pending(&holder, SST_WORLD_STORY, 324) && !sst_world_pending(&mate, SST_WORLD_STORY, 324));
             assert(wrote_mate[324] == !on); // hold on: the teammate's 324 is its own, never a received one
+        }
+        assert(sst_world_quest_hold(NULL) == 0);
+    }
+    {   // Life Tree (docs/co-op-playthrough.md segment 8, world-sync.md recipe 5), same bridge order.
+        // The collector digs the seedling (750), plants it and sees the tree grown (794, by its TSV
+        // name; the fruit is then to pick) and leaves before taking the fruit to the Thunder Dragon (21/462). Hold
+        // off: the teammate has 750 and 794 with no seedling and no fruit (today's state). Hold on:
+        // nothing of the chain reaches the teammate before 21/462, so it is left on the undug state
+        // and walks the chain itself. The returning collector then gets 21/462 first and only
+        // after them its own 794, in ascending order; nothing is written twice. The dig spot's
+        // scene switch is not held; recipe 5 checks it live.
+        for (unsigned on = 0; on < 2; on++) {
+            SstWorld holder = {0}, mate = {0}; bool own[1202] = {0}, theirs[1202] = {0}, wrote_mate[1202] = {0};
+            unsigned order[8], n = 0;
+            assert(sst_world_quest_hold(on ? "750,794" : NULL) == 2 * on);
+            own[750] = true;
+            for (unsigned tick = 0; tick < 8; tick++) {
+                if (tick == 1) own[794] = true;                    // the collector plants
+                if (tick == 2) assert(theirs[750] == !on && theirs[794] == !on); // left after tick 1
+                if (tick == 2 && on) theirs[750] = true;           // the teammate's own dig
+                if (tick == 3 && on) theirs[794] = true;           // its own planting
+                if (tick == 4) theirs[21] = theirs[462] = true;    // its fruit healed the dragon
+                for (unsigned side = 0; side < 2; side++) {
+                    if (!side && tick >= 2 && tick < 6) continue; // collector offline; its inbox waits (host cache)
+                    SstWorld *me = side ? &mate : &holder, *peer = side ? &holder : &mate; bool *flag = side ? theirs : own;
+                    for (unsigned id = 0; id < 1202; id++) {
+                        if (!sst_world_flag_allowed(SST_WORLD_STORY, id)) continue;
+                        unsigned done = sst_world_quest_release(id, 0), other = sst_world_quest_release(id, 1);
+                        if (done && !flag[done] && !(other && flag[other])) continue;
+                        if (flag[id] && sst_world_learn(me, SST_WORLD_STORY, id)) {
+                            if (on && (id == 750 || id == 794)) assert(tick >= 4 && (side || tick >= 6)); // only after 21/462
+                            assert(sst_world_receive(peer, SST_WORLD_STORY, id, 1));
+                        }
+                        if (!sst_world_pending(me, SST_WORLD_STORY, id)) continue;
+                        if (side) { assert(!wrote_mate[id]); wrote_mate[id] = true; }
+                        else { assert(n < 8); order[n++] = id; }
+                        flag[id] = true; sst_world_applied(me, SST_WORLD_STORY, id);
+                    }
+                }
+            }
+            for (unsigned id = 0; id < 1202; id++) if (id == 21 || id == 462 || id == 750 || id == 794)
+                assert(own[id] && theirs[id] && !sst_world_pending(&holder, SST_WORLD_STORY, id) && !sst_world_pending(&mate, SST_WORLD_STORY, id));
+            assert(wrote_mate[750] == !on && wrote_mate[794] == !on); // hold on: the teammate's own steps
+            // The collector's writes on the pass it rejoins: 21 and 462 first. With the hold on, the
+            // teammate's 750/794 arrived as well and land after them (its own flags, written again,
+            // a no-op); with it off they were known from the start and nothing else is pending.
+            assert(n == (on ? 4u : 2u) && order[0] == 21 && order[1] == 462);
+            if (on) assert(order[2] == 750 && order[3] == 794);
+        }
+        {   // A receiver that holds 750/794 gets them only after 21, in ascending order on one pass:
+            // 21 and 462 first, then 750 and 794 (released because 21 is now set here).
+            SstWorld late = {0}; bool flag[1202] = {0}; unsigned order[8], n = 0;
+            assert(sst_world_quest_hold("750,794") == 2);
+            for (unsigned i = 0; i < 4; i++) assert(sst_world_receive(&late, SST_WORLD_STORY, (unsigned[]){794, 750, 462, 21}[i], 1));
+            for (unsigned pass = 0; pass < 2; pass++) for (unsigned id = 0; id < 1202; id++) {
+                if (!sst_world_flag_allowed(SST_WORLD_STORY, id)) continue;
+                unsigned done = sst_world_quest_release(id, 0), other = sst_world_quest_release(id, 1);
+                if (done && !flag[done] && !(other && flag[other])) continue;
+                if (!sst_world_pending(&late, SST_WORLD_STORY, id)) continue;
+                assert(pass == 0 && n < 8); order[n++] = id; flag[id] = true; sst_world_applied(&late, SST_WORLD_STORY, id);
+            }
+            assert(n == 4 && order[0] == 21 && order[1] == 462 && order[2] == 750 && order[3] == 794);
+            // Without 21/462 nothing of the chain lands: 750 and 794 stay pending.
+            SstWorld early = {0}; bool none[1202] = {0};
+            assert(sst_world_receive(&early, SST_WORLD_STORY, 750, 1) && sst_world_receive(&early, SST_WORLD_STORY, 794, 1));
+            for (unsigned id = 0; id < 1202; id++) {
+                unsigned done = sst_world_quest_release(id, 0), other = sst_world_quest_release(id, 1);
+                if (done && !none[done] && !(other && none[other])) continue;
+                assert(!sst_world_pending(&early, SST_WORLD_STORY, id));
+            }
+            assert(sst_world_pending(&early, SST_WORLD_STORY, 750) && sst_world_pending(&early, SST_WORLD_STORY, 794));
         }
         assert(sst_world_quest_hold(NULL) == 0);
     }

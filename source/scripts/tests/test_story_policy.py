@@ -31,7 +31,7 @@ FOLLOWS = {293: 292, 368: 292, 688: 296}
 # Held until the live checks in docs/world-sync.md pass.
 HELD = (292, 293, 294, 296, 399, 581)
 # Opt-in SST_QUEST_HOLD (client/src/sst_world.c quest_holds): collected flag -> completion flags.
-QUEST_HOLD = {324: (325, 661), 476: (477,), 677: (187,)}
+QUEST_HOLD = {324: (325, 661), 476: (477,), 677: (187,), 750: (21, 462), 794: (21, 462)}
 
 
 def rows():
