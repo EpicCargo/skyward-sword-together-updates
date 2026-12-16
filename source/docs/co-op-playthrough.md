@@ -204,8 +204,11 @@ receipt 5378). -->
 ## 9. Hylia's trial, Sky Keep and the Triforce
 
 - Shared: the Hylia trial completion with the Stone of Trials, Sky Keep appearing, Sky Keep's
-  small keys, map and room progress, the three Triforce pieces and the finished Triforce.
-- Yours: the trial run, the minibosses, and moving the rooms in your own game.
+  small keys and map (through chests), the room-visit markers, the three Triforce pieces and the
+  finished Triforce.
+- Yours: the trial run, the minibosses, moving the rooms, and Sky Keep's doors and switches
+  (its scene table is not shared, since 2026-12-16, so a teammate's room layout cannot open
+  doors in yours). Open your own locked doors with the keys you receive.
 - Note: after one player finishes the trial, everyone receives the Stone of Trials, and Sky Keep
   opens for each player once they hold it. That is by design (owner decision, 2026-12-13).
 - Checked: the Stone reaching a teammate, and Sky Keep not opening for a team without it:
@@ -284,7 +287,7 @@ is played twice or a per-player reward may be lost.
 | 8 | Soup for the rainbow island after the song arrived | b | repeat | Save copy; joiner who received 369 but never delivered the soup flies to that island. Pass: nothing later in the sky needs the delivery. |
 | 8 | Hylian Shield via the Lightning Round | b | side | Host finishes it; joiner logs the shield receipt and keeps its own heart piece (511 local). |
 | 9 | 696 (Fire Sanctuary room marker) | b | none | Partly done (live queue 27, 2026-12-15): `storydump defs` lists 696 as a plain bit (word 37 bit 2); a dev-warp into D003_2 plus a walk does not set it. Left: find what sets it in normal play (walking in from the Sky Keep map, not a warp). |
-| 9 | Triforce pieces and moving rooms with two players | b | block? | Two players in Sky Keep: A moves rooms, B checks its own layout still works; each piece: B logs `applied kind=0` for 728/729/730, then 17, and can still reach the ending. |
+| 9 | Triforce pieces and moving rooms with two players | b | block? | Code audit 2026-12-16: the layout is save array `skykeep_puzzle[9]`, never copied; the panel's door scene flags (table 20) are no longer shared (`check_sky_keep_scene_local`). Recipe, `SST_TRACE=1`, save copies, both in Sky Keep with the map: (1) A slides two rooms. Pass: A logs no `sent kind=2 ... table=20` line and B no `received` or `applied` line with `table=20`; B opens the panel, its layout is unchanged, and every door B walks through matches B's layout. (2) B stands in a room other than the piece's; A takes a piece. Pass: B logs `applied kind=0` for 728, 729 or 730 and item 95/96/97 with no hang, B's panel shows the piece's colour, B can still slide rooms and leave the room it stands in. (3) B then enters the room of that piece. Note whether the piece is still there (a second pickup cutscene) or gone; either is safe if B can leave. (4) After A's third piece B logs 17; B leaves Sky Keep and reaches the ending sequence. Fail: any door into void, a stuck panel, or a room B cannot exit. |
 | 10 | Ending and credits for each player | b | block? | After the gate, each player plays the final fights and reaches the credits in their own game; note 484/798 on the receiver. |
 | Side | Beedle's cage; Pumm 292/294 | b | side | Recipe 1; [held flags](world-sync.md#the-held-flags) |
 | All | Two PCs, 3-4 players, cutscenes, prop events, reconnect, re-host, Linux | b | various | [COOP-REMAINING.md](../COOP-REMAINING.md) priorities 1, 2, 3, 5, 6, 7, 7a, 7c, 7d, 7f, 7g, 8 |

@@ -422,7 +422,28 @@ static void check_scene_trace(void) {
     assert(!sst_scene_held_note(&log, SST_WORLD_BITS, SST_SCENE_HOLD_EVENT));
     assert(!sst_scene_held_note(NULL, 1301, SST_SCENE_HOLD_EVENT));
 }
+// Sky Keep (scene table 20, D003_0..7): the sliding-room panel (dAcOCtrlPnl_c::
+// updateDoorSceneflags, zeldaret/ss) sets and clears door-connection scene flags in this table from
+// the player's own layout (save skykeep_puzzle[9], which the mod never copies). Only rises travel,
+// so a teammate's layout would open doors the receiver's layout leaves closed until the receiver
+// next slides a room. The whole table stays per player; chest receipts use their own path.
+static void check_sky_keep_scene_local(void) {
+    SstWorld w; memset(&w, 0, sizeof w);
+    for (unsigned b = 20 * 128; b < 21 * 128; b++) {
+        assert(!sst_world_flag_allowed(SST_WORLD_SCENE, b));
+        assert(!sst_world_learn(&w, SST_WORLD_SCENE, b) && !sst_world_receive(&w, SST_WORLD_SCENE, b, 1));
+    }
+    // Neighbouring tables (Sandship 19 and Sky 21) are unchanged.
+    unsigned near = 0;
+    for (unsigned b = 19 * 128; b < 22 * 128; b++) near += (b / 128 != 20) && sst_world_flag_allowed(SST_WORLD_SCENE, b);
+    assert(near > 200);
+    // Triforce pieces still travel: items 95-97 and story 728/729/730, then 17.
+    for (unsigned i = 95; i <= 97; i++) assert(sst_world_flag_allowed(SST_WORLD_ITEM, i));
+    assert(sst_world_flag_allowed(SST_WORLD_STORY, 728) && sst_world_flag_allowed(SST_WORLD_STORY, 729) &&
+           sst_world_flag_allowed(SST_WORLD_STORY, 730) && sst_world_flag_allowed(SST_WORLD_STORY, 17));
+}
 int main(void) {
+    check_sky_keep_scene_local();
     check_scene_applied_line();
     check_scene_trace();
     check_pumm_293_without_292();
@@ -732,7 +753,8 @@ int main(void) {
         bool piece = i == 520 || i == 521 || i == 522 || i == 524 || i == 576 ||
             i == 161 || i == 196 || i == 614 || i == 744 || i == 1511 ||
             (i >= 70 && i <= 75) || i == 102 || i == 103 || i == 104 || i == 106 || (i >= 108 && i <= 115) ||
-            i == 2788 || i == 2804 || i == 2807 || i == 32 || i == 718 || i == 1238 || i == 2325;
+            i == 2788 || i == 2804 || i == 2807 || i == 32 || i == 718 || i == 1238 || i == 2325 ||
+            i / 128 == 20; // Sky Keep table stays per player
         assert(sst_world_flag_allowed(SST_WORLD_SCENE, i) == !piece);
         if (piece) assert(!sst_world_receive(&w, SST_WORLD_SCENE, i, 1));
     }

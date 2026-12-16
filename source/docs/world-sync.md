@@ -42,7 +42,7 @@ implementation.
 | --- | --- |
 | Story progress | Reviewed logical boolean IDs marked `shared` in [story-sync-policy.tsv](story-sync-policy.tsv); `reserved-reward` and `local` rows are reviewed but never sent. The actual HD definition must also be one bit. Native setters mark the game's manager dirty. Unknown flags, counters, temporary event states and identified boss flags are excluded. |
 | Permanent equipment | Selected sword, traversal, tool, tablet and other equipment ownership bits. Runtime rejects counter definitions. Pouch objects, bottles, consumables, currency, ammo, materials and health rewards require transactions rather than ownership-bit sharing. |
-| Scene switches | Permanent scene-table bits that **rise outside boss encounters while connected, or while disconnected after this save file was online** (see Offline scene catch-up). Loaded and saved copies are merged after entering the target scene table. Container receipt switches are excluded and delivered through reward transactions. Pre-existing scene tables are not bulk-announced because they can include boss flags. Temporary and zone tables stay local. |
+| Scene switches | Permanent scene-table bits that **rise outside boss encounters while connected, or while disconnected after this save file was online** (see Offline scene catch-up). Loaded and saved copies are merged after entering the target scene table. Container receipt switches are excluded and delivered through reward transactions. Sky Keep's table 20 stays per player (see Sky Keep rooms). Pre-existing scene tables are not bulk-announced because they can include boss flags. Temporary and zone tables stay local. |
 | Supported chests/wardrobes | Rupees and materials (2/3/4/32/33, 161–176) are collector-only: the opener keeps them and teammates only get the opened-chest receipt (`sst_chest_collector_only_resource`). Shared grants: small keys, heart pieces (94), dungeon maps (50) and boss keys. A completed native TBox or permanent scene receipt plus container metadata identifies the reward. Receivers call native counters or dungeon ownership setters, set applicable first-collection ownership and record their own receipt in the same guest-thread operation. Opened chests never grant twice. |
 | Beedle Life Medal and heart piece | Exact story receipt/item pairs 814/114 and 813/94. Native inventory delivery preserves personal currency. Incoming purchases wait inside F002r; returning rebuilds sold-out stock. Completed saved/live receipt repair never grants again. |
 | Pouch expansion containers | Item 113 increases native capacity once per personal receipt, including with a full pouch. Personal upgrades are preserved; the larger intact saved/live capacity and completed receipts repair missing capacity/ownership. Receipt replay cannot add slots repeatedly; the practical limit is eight total slots. The original Goddess expansion chest (672) recovers from saves. Shop pouch purchases share ordered receipts (since protocol 32). |
@@ -263,6 +263,20 @@ flag 2x20 (c), Pumm chain starts 290/291/367 (b; 293 is local), Beedle cage 476 
 372/397/673/687 (a), Orielle bird 1082 (a), item-seller stock 127/809 (a), Owlan's wooden shield
 289 (a), and the Lanayru light pillar, which has no reviewed ID while Faron 46 and Eldin 47 are
 shared (c).
+
+### Sky Keep rooms (2026-12-16)
+
+Sky Keep's scene table (20, D003_0..7) is no longer shared (`sst_world_flag_allowed`,
+`world_test` `check_sky_keep_scene_local`). The room layout is not a flag: it is the save array
+`skykeep_puzzle[9]` (zeldaret/ss `save_file.h`), which the mod never copies, so each player's
+rooms stay where they put them. But the panel (`dAcOCtrlPnl_c::updateDoorSceneflags`) sets *and
+clears* door-connection scene flags in table 20 from that layout after every slide or reset, and
+the mod only sends rises. Before this change a teammate's slide opened doors in the receiver's
+Sky Keep that the receiver's layout keeps closed, and they stayed open until the receiver slid a
+room. Nothing else is lost: Sky Keep chests and keys travel by receipt, not as scene flags, and
+each player opens their own doors with their own keys. Story flags (room markers 694-701,
+1098, 1120, Triforces 728/729/730 and 17) and Triforce items 95-97 still travel. Zone and temp
+flags were never shared.
 
 Live 2026-12-11/12 (`validation/windows-live-20261211.json`, `windows-live-20261212.json`): Sky
 Keep room flags 694, 695, 697, 698, 699 and 701 reached a joiner when the host entered those
