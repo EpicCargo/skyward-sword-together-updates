@@ -512,7 +512,9 @@ a TSV row (186, 200, 169, 365, 366, 781 below) are never sent (`sst_world_flag_a
   borrowing again: a repeat, no hold. Do not share 186: when a new pickup flag appears, the manager
   clears every other undelivered one (`setPickupIndex`), so it would empty a teammate's Scrapper.
   For the same reason a shared side-quest pickup (372 crystal ball, 397 party wheel) that arrives
-  during a player's escort drops that player's basin (borrow again).
+  during a player's escort drops that player's basin (borrow again). Sync is set-only, so a
+  receiver keeps 743 after the collector's flow clears it (303_29, node 291); only Fi's escort
+  hint reads it (006-1KenseiNormal node 180).
 - **Sacred Water (recipe 4).** The dragon (203_91) branches on 64 (node 51), then on Sacred Water in
   the pouch (node 70, branch type 19 case 7): with it she is healed (85, node 351), without it she
   repeats the request (69). The item-get flow (003-ItemGet 003_074, nodes 676 and 514) only picks
@@ -522,20 +524,31 @@ a TSV row (186, 200, 169, 365, 366, 781 below) are never sent (`sst_world_flag_a
 - **Levias' soup (segment 8).** 368 is set only by 120-Nushi node 23, with 288 (Bilocyte fight
   trigger, node 24), when Scrapper leaves the soup (120_21). The decompilation names 368
   `LEVIAS_FIGHT_STARTED` and 200 `LEVIAS_FIGHT_DEFEATED`; the island is in its fight state while
-  368 is set and 200 clear (`isInLeviasFight`). 200 is set only by Levias' first talk (node 22, then
-  169 and 781), reached from 120_01 only when 17, 22, 369 and 19 are all clear (nodes 32, 31, 15,
-  10, 21). Readers of 368: Pumm (117_11 node 211: while it is clear he offers only Levias' soup,
-  which ssrando's comment on that node says locks the normal Lumpy Pumpkin quest; 117_20 nodes 489
-  and 491), Fi's hints (006-2KenseiNormal 56, 006-9KenseiNormal 39) and Scrapper's soup cargo. The
-  song and trial path does not read it: with 369 Levias points to the trial (node 16). A receiver
-  with 369 is not blocked. Missing 200 only keeps some layers early: Thunderhead F023 on 1 (2 with
-  200), Lanayru Gorge F302 on 0 (1 with 200, where the Thunder Dragon can appear), Bokoblin Base
-  F202/F202_1 on 0; elsewhere 16, 19, 21 or 80 come first (F102_2, F103, F103_1, F303, F400). The
-  risk is a late delivery: a player who delivers the soup after 19 or 369 arrived gets 368 and the
-  fight, but Levias' talk can no longer reach node 22, so 200 stays clear and the island stays in
-  its fight state. Rule: one player delivers Levias' soup; nobody else does once the team has the
-  Eldin part. 368 stays local; sharing it needs 200 with it (and a look at 169), never alone
-  (`test_story_policy.py` pins this).
+  368 is set and 200 clear (`isInLeviasFight`). No other flow sets 200 than Levias' first talk
+  (node 22, then 169 and 781), which 120_01 reaches only when 17, 22, 369 and 19 are all clear
+  (nodes 32, 31, 15, 10, 21); the boss and event code is not decompiled, so a code setter is not
+  excluded. Readers of 368: Pumm's soup entry (117_11 node 211: set, it hands over to his normal
+  talk 117_12 through node 216; clear, he offers only Levias' soup, which ssrando's comment on that
+  node says locks the normal Lumpy Pumpkin quest; what selects 117_11 is NPC code, not read), 117_20
+  nodes 489 and 491, Fi's hints (006-2KenseiNormal 56, 006-9KenseiNormal 39) and Scrapper's soup
+  cargo. The song and trial path does not read it: with 369 Levias points to the trial (node 16).
+  So a receiver with 369 is not blocked on the main path, but without its own delivery it may lose
+  Pumm's chain (292-296, his heart piece). 200 (never sent) keeps some layers early: Thunderhead
+  F023 on 1 (2 with 200), Lanayru Gorge F302 on 0 (1 with 200, where the Thunder Dragon can
+  appear), Bokoblin Base F202/F202_1 on 0; in Sealed Grounds F401 and Sealed Temple F402/F407 only
+  personal or unreviewed flags rank above 200 (part of the open Gate of Time item). Its flow readers
+  are dialogue branches (Impa 501_09 node 216 and 501_24 node 385, 502_01 node 27, Skyloft and
+  Lanayru NPCs). Predicted, not seen: a player who delivers the soup after 19 or 369 arrived gets
+  368 and the fight, but Levias' talk can no longer reach node 22, so 200 stays clear and the
+  island stays in its fight state. Rule: each player who wants Pumm's chain delivers the soup and
+  hears Levias out before the Fire Dragon's part (19) arrives; nobody delivers after. 368 stays
+  local; sharing it needs 200 with it (and a look at 169), never alone (`test_story_policy.py`
+  pins this). If the live check confirms the stuck fight, the candidate fix is a local marking:
+  write 368 and 200 on a player who lacks them when 19 or 369 is applied (not implemented).
+  Live check (save copy, debug data): `storyflag 19 1` on a save with neither 368 nor 200,
+  collect the soup at Lumpy Pumpkin, deliver it, win the fight, talk to Levias, `storydump`
+  (is 200 set?), leave and re-enter the Thunderhead, then talk to Pumm. Pass: 200 set, or no
+  fight on re-entry and Pumm back to his normal talk.
 - **Trial gates.** The overworld gate is a `WarpObj` (F100 room 0 layers 3 and 4, F000 room 0
   layers 4 and 5, F200 room 2 layer 2, F300 room 0 layer 0). F100 layer 4 is 206 (16->5, 206->4,
   71->3), so a receiver granted 206 still loads it. Its code is not decompiled; ssrando makes trials
