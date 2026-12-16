@@ -1,7 +1,7 @@
 {
   "base_commit": "506a9bc5aead5fc9598bb8f4a521f3b26f8897e8",
-  "engine_tree": "5accab96fee0322f7603227da6daf5ddee9d58a9",
-  "engine_patches": 146,
+  "engine_tree": "ccb9ac97ddd35c76bface407a450d0de9fad429f",
+  "engine_patches": 147,
   "native_file_sha256": {
     "client/Makefile": "a43c1351a4e1b7e7178592fef754f968ea0a474d9c19c4ed4d7f82bbef43534d",
     "client/src/sst_animation.c": "a0e2799fa417033c65f7d05652e7f4f48e571d9b63b2842f27291f6c92b6fe8c",
@@ -300,6 +300,7 @@
     "engine-patches/0144-World-bridge-hold-a-teammate-s-342-345-until-the-gat.patch": "70e79804050c188fce419ef851d5779c14ef9d62fbe7d05fc1dd613a8387089e",
     "engine-patches/0145-Headless-build-game-finds-the-shipped-game-code-buil.patch": "db24b90726bbd9fdba7ea403a4cdd277224ef63318044885ede2ca12039875b3",
     "engine-patches/0146-World-bridge-hold-a-teammate-s-200-until-gate-Impris.patch": "22f9e506db3715ab11a19096a29dadb6a464f3d75a3a234e8127671672ebd760",
+    "engine-patches/0147-World-bridge-log-story-layer-holds-once-per-ID.patch": "57f424416c4c2ba1eb1704f67417190ed28fe13bd1829776244b387cd6436ccc",
     "engine/runtime/cpu.h": "0e601f6c37ac49ec3b7c7f2f76327f5089e6a58795dffb9f7b2f00cc3e10fe15",
     "engine/runtime/dispatch.c": "2bf304a407f43b6ae4ac361e6bf8df398979ce900e8e4549305bb80487734865",
     "engine/runtime/fnprof.c": "00ac0607ccc8c9b4b914a06d358a01658531b3faff18c693b929aa7cb3ecaf97",
@@ -343,7 +344,7 @@
     "engine/runtime/hle/sst_prop_walk.h": "092ad1e499eaeaf16e66dcb2cc3eda6c72af720082e7f1c1694bea8bc4170a03",
     "engine/runtime/hle/sst_source_lifecycle.c": "87b80871f445788696a7711f54d4bf6c5d149e6a4a67e31199e1e43a4565e795",
     "engine/runtime/hle/sst_source_lifecycle.h": "389dbf4639391777948bfc582a50746f1810c6bea6e3ff5be4673ae84e633c5b",
-    "engine/runtime/hle/sst_world.c": "d48b61dedf738fac0d828c20f0a28e4655f3da8abdbe243ed44462038c4d8bcb",
+    "engine/runtime/hle/sst_world.c": "0e27b2c3c77857b55f8c5a620194a26dc46c3699b7c5c6f880bd814735710b5c",
     "engine/runtime/hle/stick.h": "c1023f3edaffa495c73837561583de2b90b603185858119c3f26411fd69b7dc4",
     "engine/runtime/hle/swkbd.c": "2a4d2cde79270e575719c299a8501c530aad81bde602150eab3fce92f9d09c12",
     "engine/runtime/hle/vi.c": "f7e21305db885ad37e16e89dc9c05e2a2708e7eb3279af13c1907840ae3969a7",
