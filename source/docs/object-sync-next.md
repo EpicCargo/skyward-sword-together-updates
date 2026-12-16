@@ -149,6 +149,17 @@ bridge. Fixtures: `tests/prop_bridge_carry_events_test.c` (actual bridge, modes 
 | Thrower disconnects, leaves or stalls mid-flight | **Fixed in 0109.** Observers used to leave the object at its last flight sample. A THROW now keeps the pre-lift floor, so a DROP, a roster exit or stream expiry parks it there, which is also what the host tells late arrivals. PLACE and BREAK endings are unchanged | CPU; needs a live check |
 | Carrier disconnects while holding | The host releases; observers retire the sender and park | Live 2026-12-10 |
 
+Live check 2026-12-16 (build 4d9ab67, relay, item 31 `throw_quit_relay`): the throw-and-quit
+park works. The host presented 17 flight frames and parked the hall pot (parked 10 to 11, no
+BREAK, carried flat, shots show the pot back in the cluster) in the status line stamped at host
+frame 24509, while the harness check `host-parks-pot-after-quit` starts its window at the guest
+exit frame minus 60 mapped onto host frames (24515), so it measured delta 0 and failed. The
+`owner=` field of `[sst-props]` is the last presented sender (`last_owner`), a diagnostic that is
+never reset when that sender leaves, so `owner=2` after the quit is expected. No client change:
+the check should start its window at the throw (for example the exit offset minus 240, as
+`host-presented-flight` does with minus 180), since the THROW stream ends with the guest exit and
+counter rows are stamped with the preceding `[sst] frame=` line, up to about 60 frames early.
+
 A BREAK sent as the breaker dies or enters an event used to be refused (only DROP skipped the
 health and event checks) and was never retried, so teammates kept a ghost object at rest. BREAK
 now skips those two checks as DROP does, on the host (`prop_eligible`), the relay
