@@ -46,8 +46,11 @@ ENDGAME_PAIR = (342, 345)
 LAYER_HOLDS = {36: 39}
 # Event self-skip audit (docs/world-sync.md, 2026-12-16): B301's only loadzone to Nayru's flame is
 # disabled by 583, and that scene alone sets 15 (Beat Sandship). 583 travels and waits for the
-# receiver's own 15.
-SCENE_HOLDS = {583: 15}
+# receiver's own 15. The Flooded Great Tree's loadzones to the Water Dragon's tadtone scene are
+# disabled by 80, and that scene alone sets 82 (tadtone music scroll, no TSV row). 80 waits for the
+# receiver's own 82, or for 18 (all tadtones collected, shared) set in that save.
+SCENE_HOLDS = {583: 15, 80: 82}
+SCENE_RELEASES = {80: 18}
 # A follow-up state must not travel while the completion it follows is held back.
 FOLLOWS = {293: 292, 688: 296}
 # Not shared without its partner. 368 (Levias' soup delivered) starts the Bilocyte fight and the
@@ -117,9 +120,14 @@ class StoryPolicy(unittest.TestCase):
         source = (ROOT / 'client/src/sst_world.c').read_text()
         for flag, need in SCENE_HOLDS.items():
             self.assertEqual(self.policy.get(flag), 'shared', flag)
-            self.assertIn(need, ENCOUNTER)
+            # The receiver's own step: an encounter flag or a flag with no TSV row (never sent).
+            self.assertTrue(need in ENCOUNTER or need not in self.policy, need)
             self.assertNotEqual(self.policy.get(need), 'shared', f'{flag} waits for {need}')
             self.assertIn('b == %d ? %d' % (flag, need), source)
+        for flag, done in SCENE_RELEASES.items():
+            # A shared completion that leaves nothing for the scene to give releases the hold too.
+            self.assertEqual(self.policy.get(done), 'shared', done)
+            self.assertRegex(source, r'b == %d\) return !own_prereq && !set_here\(w, %d\)' % (flag, done))
 
     def test_levias_pair_is_shared_with_its_hold(self):
         # 200 (Levias' first talk) picks the layers with the Thunder Dragon and Imprisoned 3; a

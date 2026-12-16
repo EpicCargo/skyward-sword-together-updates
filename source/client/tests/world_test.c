@@ -923,6 +923,42 @@ int main(void) {
         assert(sst_world_learn(&tx, SST_WORLD_STORY, 583) && !sst_world_pending(&tx, SST_WORLD_STORY, 583));
 #undef FLAME_PASS
     }
+    {   // Event self-skip audit, tadtones (docs/world-sync.md): the Flooded Great Tree (F103_1 layer 1)
+        // ScChangs 0xFC49/0xFC4B to the Water Dragon's scene (layer 13 entrance 2, EVNT 0: sets 80 and
+        // 82) are disabled by 80, and 80 puts F103_1 on layer 2. 82 (tadtone music scroll, local) is
+        // set only there (299_00). A teammate's 80 is written once 82 is set in this save, or once 18
+        // (all tadtones collected, shared) is set here: then nothing is left to collect.
+        bool wrote[1202];
+#define TADTONE_PASS(world) for (unsigned id = 0; id < 1202; id++) { unsigned need = sst_world_held_until(SST_WORLD_STORY, id); \
+            if (sst_world_pending(&(world), SST_WORLD_STORY, id) && !sst_world_gate_held(&(world), SST_WORLD_STORY, id, need && wrote[need])) \
+                { sst_world_applied(&(world), SST_WORLD_STORY, id); wrote[id] = true; } }
+        assert(sst_world_flag_allowed(SST_WORLD_STORY, 80) && !sst_world_flag_allowed(SST_WORLD_STORY, 82) &&
+               sst_world_flag_allowed(SST_WORLD_STORY, 18) && sst_world_flag_allowed(SST_WORLD_STORY, 81));
+        assert(sst_world_held_until(SST_WORLD_STORY, 80) == 82 && !sst_world_held_until(SST_WORLD_ITEM, 80) &&
+               !sst_world_held_until(SST_WORLD_STORY, 81) && !sst_world_held_until(SST_WORLD_STORY, 18) &&
+               !sst_world_held_until(SST_WORLD_STORY, 88) && !sst_world_held_until(SST_WORLD_STORY, 170) &&
+               !sst_world_held_until(SST_WORLD_STORY, 19) && !sst_world_held_until(SST_WORLD_STORY, 130));
+        assert(!sst_world_gate_held(&(SstWorld){0}, SST_WORLD_SCENE, 80, false) &&
+               !sst_world_gate_held(&(SstWorld){0}, SST_WORLD_ITEM, 80, false));
+        // Before its own scene: 81 lands, 80 stays pending across passes.
+        SstWorld rx = {0}; memset(wrote, 0, sizeof wrote);
+        for (unsigned id = 80; id <= 81; id++) assert(sst_world_receive(&rx, SST_WORLD_STORY, id, 1));
+        for (int pass = 0; pass < 3; pass++) { TADTONE_PASS(rx); }
+        assert(wrote[81] && !wrote[80] && sst_world_pending(&rx, SST_WORLD_STORY, 80));
+        wrote[80] = wrote[82] = true; // the receiver plays the Water Dragon's scene
+        TADTONE_PASS(rx); assert(!sst_world_pending(&rx, SST_WORLD_STORY, 80));
+        // The team collected them all first: 18 arrives, 80 follows in the same pass.
+        SstWorld late = {0}; memset(wrote, 0, sizeof wrote);
+        assert(sst_world_receive(&late, SST_WORLD_STORY, 80, 1)); TADTONE_PASS(late);
+        assert(!wrote[80] && sst_world_pending(&late, SST_WORLD_STORY, 80));
+        assert(sst_world_receive(&late, SST_WORLD_STORY, 18, 1)); TADTONE_PASS(late);
+        assert(wrote[18] && wrote[80] && !sst_world_pending(&late, SST_WORLD_STORY, 80));
+        // 18 learned locally (own collection, 82 cleared again by 299_02) releases it as well.
+        SstWorld own = {0}; memset(wrote, 0, sizeof wrote);
+        assert(sst_world_learn(&own, SST_WORLD_STORY, 18) && sst_world_receive(&own, SST_WORLD_STORY, 80, 1));
+        TADTONE_PASS(own); assert(wrote[80]);
+#undef TADTONE_PASS
+    }
     {   // Levias pair (docs/world-sync.md "Levias' first talk (200)"): 200 is set only by Levias' first
         // talk, which 120_01 reaches only while 17, 22, 369 and 19 are clear. Without it the Thunder
         // Dragon (F302 layer 1) and Imprisoned 3 (F401 layer 4) are never loaded. A teammate's 200 is

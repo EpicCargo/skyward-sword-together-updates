@@ -364,7 +364,8 @@ gear by receipt, Triforces. The 120 and 22 gates hold. Open risks, most serious 
 3. **Carried quest items (b). Opt-in hold in engine 0118 for five flags (324, 476, 677, and the
    Life Tree 750/794 added 2026-12-16 in the client table, no engine change); the rest are recipes.**
    See "Carried quest items: per case" below.
-4. **Tadtones (b). No code change; one live check.** 80/81 and 18 are shared; the count is
+4. **Tadtones (b). One live check.** 80 waits for the receiver's own scroll scene (82) or 18
+   since 2026-12-16 (Event self-skip audit). 80/81 and 18 are shared; the count is
    personal. One player reaching the full count sets 18 for everyone, so a lone collector is
    safe. The Water Dragon decides by 18 alone (static, see the recipe), so a low-count
    teammate who received 18 is not stuck. The lock is a split collection: if the note groups are shared scene switches, groups
@@ -482,7 +483,7 @@ Live checks (two clients, `SST_TRACE=1`, copies of saves). Run each twice: hold 
    (report N, the stage and the room), and until then the "one player does the whole chain" rule
    stays.
 
-**Tadtones recipe.** No hold is added: 18 (all collected) is shared and there is no carried item
+**Tadtones recipe.** No hold on 18 (80 has a scroll hold, see Event self-skip audit): 18 (all collected) is shared and there is no carried item
 to wait for. The Water Dragon checks 18, not the count (static, 2026-12-16): her talk entry in
 flooded Faron (flow 204-ForestF3, entry node 16, the node the randomizer re-points as "Talk to
 Water Dragon in Flooded Faron") goes straight to one storyflag branch on 18 (node 19,
@@ -697,16 +698,24 @@ the same flags as their cutscenes. It does not matter here, because the scene is
 earlier, by its loadzone. zeldaret/ss e272dd7 `src/REL/d/t/d_t_scene_change.cpp` (read):
 `ScChang` is disabled while the story flag in rot.z & 0x7FF is set (`checkDisabled`), and enabled
 only by the flag in rot.x & 0x7FF. Every `ScChang` in the 247 HD rooms was scanned against the
-policy. Only the spring, flame and sword-upgrade gates below were judged. The scan also lists
-shared disable flags 17, 19, 23, 29, 80, 88, 130, 140, 170, 325, 342 and 562, which are outside
-this audit. Follow-up: 80 has the same shape (F103_1 EVNT 0 sets 80 and 82, and three F103_1
-loadzones are disabled by 80; 82 is set elsewhere only by 299-Demo).
+policy. The table judges every shared disable flag the scan found (17, 19, 23, 29, 80, 88, 130,
+140, 170, 325, 342 and 562 added 2026-12-16). Stage layers are the LYSE tables of the HD stage files.
 
 | Flag | Gate (read) | What the scene does | Result |
 | --- | --- | --- | --- |
 | 463 | B200 room 10 `ScChang` 0xFC27 (SCEN 1, B210 layer 13 entrance 2, EVNT 1: sets 463, no item) is disabled by 463. Its twin 0xFC24 (30 units away, SCEN 0, entrance 0) has no flag. | The arrival cutscene only. The crest (`SngGS`, SCEN 3) plays EVNT 2: item 179 and flow 301_22, which sets 7. | **No loss.** The receiver enters by 0xFC24, skips the arrival cutscene and still strikes the crest. No hold. |
 | 583 | B301 layer 1 `ScChang` 0xFC12 (SCEN 3, B301 layer 13 entrance 4, EVNT 1: sets 583 and 15, item 9) is disabled by 583. B301 has no other route to it. | Nayru's flame. It is the only setter of 15 found (no flow in en_US_hd sets 15). 15 is Beat Sandship: Sand Sea F301_1 layer 3, plus the Fi, Zelda, fortune teller, Gondo, Goron and 402 flow branches. Flow 401_45 sets nothing else. | **Loss, fixed.** Without the hold a receiver never plays its flame and never sets 15. The White Sword arrives anyway as sword tier 9. Inferred: `grant_sword` uses the native item setter (`ITEM_SET_FLAG`), not the ItemGet flow (003_009) that sets 583. The HD setter is not in the decomp, where 583 has only dowsing readers. |
 | 350 | F404 room 2 `ScChang` 0xFC1B (SCEN 2, EVNT 0: sets 350, item 14) is enabled by 349 and disabled by 350. | True Master Sword cutscene. By its EVNT fields it sets only 350 and gives item 14, and both travel (the scene's flows were not read). | No progress loss, only the cutscene. Already under live check (b), see the policy list. |
+| 80 | F103_1 layer 1 `ScChang` 0xFC49/0xFC4B (SCEN 6, F103_1 layer 13 entrance 2, EVNT 0: sets 80 and 82, no item) and 0xFC4A (to F103 layer 1) are disabled by 80; F103_1 picks 80->2 (200->1), whose 0xFC46/0xFC47 lead to F103 layer 2. | The Water Dragon's tadtone scene. It is the only setter of 82 (299_00; 299_02 clears it when the tadtones are done), the tadtone music scroll, which has no TSV row. Read readers of 82: the clef score HUD (`dLytMeterClefMain_c::execute`, `d_message.cpp`); the clef game rel is not decompiled, so whether collection needs 82 is open. ssrando start-sets 80, 81 and 82 together and re-gives 82 through Bucha. F103 picks 80->2, the tadtone layer. | **Loss, fixed.** A receiver of 80 never gets the scroll. A teammate's 80 waits for the receiver's own 82, or for 18 (shared, all collected) set here (`scene_hold`, `sst_world_gate_held`). Until then F103_1 stays on layer 1 and the receiver plays the scene. |
+| 19 | Sky F020 `ScChang` 0xFC93 (enabled by 169, local) to Bokoblin Base F202 is disabled by 19; its twin 0xFC9F (enabled by 19) dives to Eldin F200. | The whole Bokoblin Base and, behind it, the Fire Dragon (170 row). Base chests travel by receipt. 169 left set picks no layer (no LYSE row). | No permanent loss (inferred: the base's zev flows were not read). The receiver skips the base. |
+| 170 | F221 `ScChang` 0xFC09 (SCEN 0, F221 layer 13 entrance 1, EVNT 0: sets 170, item 191) is disabled by 170; F221 picks 170->2. | The Fire Dragon's song scene. Item 191 is a song part and travels as permanent song ownership (186-193, protocol 41); 19 is shared. | No loss, only the cutscene. |
+| 130 | Sealed Temple F402 room 2 layer 1: four `ScChang` (0xFC4E/4F/50/54) back to the same room's entrance 14 (`DefaultStart`), disabled by 130. | They keep the player in the temple until Impa's first talk (501-Inpa node 186 sets 130). That path sets 494 (shared), table-10 scene flags and map events; no item call. | No loss. The receiver can leave without the talk. |
+| 140 | Sky `ScChang` 0xFC95 (enabled by 9, Harp) to F400 layer 13 entrance 7 (EVNT 6, no flag or item) is disabled by 140; twin 0xFC96 (enabled by 140) dives to F401 entrance 8 (`F401IntroByFay`, sets 137 and 24). | Groose landing after the Harp. 140 itself has no setter outside the test flows, so the scene sets it (inferred); a receiver gets it and F402 picks 140->2 (the Ballad pedestal). | No loss, only the cutscene. |
+| 342 | Sky 0xFC96 and F400 0xFC5C (to F401) are disabled by 342; twins 0xFCCC and 0xFC62 (enabled by 342) go to F406. | Entrance swap after the statue falls, no cutscene on either side. 342 already waits for 341. | No loss. |
+| 88 | F100 0xFDB8 (to F102 entrance 0, `F102Intro2`, sets 88) is disabled by 88; twin 0xFDBA (enabled by 88) goes to entrance 2 (`F102Intro`, no flag). | Lake Floria intro variant. | No loss, only a cutscene variant. |
+| 562 | F200 room 5 0xFC1E (to F201_1 entrance 0) is disabled by 562; twin 0xFC20 (enabled by 562) to entrance 4. | Volcano Summit intro (`F201IntroByFay`, sets 562 only). | No loss, only the cutscene. |
+| 23, 29 | Skyloft F000 layer 1 0xFDEA (layer 13 entrance 13, EVNT 0: sets 23, scene 1) and 0xFDE9 (layer 15 entrance 40, EVNT 11: sets 29, scene 21) are disabled by 23 and 29. | Meeting Zelda and meeting Groose; no item in either EVNT. | No loss, only the cutscenes (flows not read). |
+| 17, 325 | Sky 0xFC8E/0xFC92 (to Skyloft entrance 15) are disabled by 17; 0xFC9B (enabled by 324, to Skyloft layer 4 entrance 50) by 325. | No cutscene at either target. 17 moves Skyloft to layers 8/9; 324/325 is the opt-in windmill quest hold. | No loss. |
 
 The flame analogues are already personal: 582 disables B101_1 0xFC0B (Farore's flame, sets 11)
 and 13 disables B201_1 0xFC0A (Din's flame). Skyview's spring EVNT sets 5 (personal).
@@ -718,6 +727,12 @@ pass reads 15 from the live save (`tool_owned`), so no engine patch is needed. T
 flame), and `test_story_policy.py` `SCENE_HOLDS`. Cost: until its own flame, a receiver with the
 White Sword lacks the four extra dowsing slots (583). A save that already took 583 without 15 from
 an older build is not repaired. To fix one, run `storyflag 583 0` before beating Tentalus.
+The same applies to 80 (2026-12-16): a teammate's copy waits for the receiver's own 82 or for 18
+set here (`world_test` tadtone block, `joiner_deadlock_test` "mid Song of the Hero",
+`SCENE_HOLDS`/`SCENE_RELEASES`). Cost: before its own scene the receiver's flooded woods stay on
+F103 layer 1 (no tadtones) and Fi/Kikwi lines read 80 clear. A save that took 80 without 82 from an
+older build: `storyflag 80 0` before entering the Flooded Great Tree. Live check: with 80 and no
+82, can a player still collect tadtones (does the clef game read 82)?
 
 Live checks (save copies, `SST_TRACE=1`, `storyflag` test command):
 

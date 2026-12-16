@@ -38,6 +38,10 @@
 // - A7 Story order of the team: past Fire Sanctuary = 340 raised, before Imprisoned 2 and the Song
 //   of the Hero; past Sky Keep = 17/22 set, before the statue falls (484/342/345). Shared IDs not
 //   named in the cut lists are sent as well; only the IDs above pick a modelled layer.
+// - A9 Tadtones: F103_1 picks 80->2 200->1; on layer 1 its ScChangs 0xFC49/0xFC4B lead to the Water
+//   Dragon's scene (EVNT 0: sets 80 and 82, the local tadtone scroll) and are disabled by 80. Mid
+//   Song of the Hero = past Levias (200, 368), the Eldin part (19) and the Water Dragon's scene (80,
+//   81), before the tadtones are collected (18) and the other parts (16, 21, 369).
 // - A8 Not modelled: F400 (Behind the Temple; an unheld 16 puts a fresh save on 7), Imprisoned 1
 //   (131, personal, optional here), Skyview/Earth Temple and the other dungeons. The Instructor and
 //   ceremony actors are read from F000 room 0 only.
@@ -49,8 +53,8 @@
 #include <string.h>
 
 enum { IDS = 1202, END = IDS, SLOTS = IDS + 1 }; // END: the receiver reached the ending
-enum Stage { PAST_FS, PAST_SKY_KEEP, FINISHED };
-static const char *stage_name[] = {"past Fire Sanctuary", "past Sky Keep", "finished"};
+enum Stage { PAST_FS, MID_SOTH, PAST_SKY_KEEP, FINISHED };
+static const char *stage_name[] = {"past Fire Sanctuary", "mid Song of the Hero", "past Sky Keep", "finished"};
 
 typedef struct { short flag, layer; } Row;
 static int layer(const bool *wrote, const Row *rows, int fallback) {
@@ -76,6 +80,7 @@ static bool can_fire_sanctuary(const bool *w) { return w[198]; }
 static bool can_nayru_flame(const bool *w) { return w[198] && !w[583]; } // B301 ScChang 0xFC12
 static bool can_imprisoned2(const bool *w) { return w[796] && GROUNDS(w) == 3; }
 static bool can_open_gate(const bool *w) { return w[132] && TEMPLE(w) == 4; }
+static bool can_tadtone_scene(const bool *w) { return w[200] && !w[80]; } // F103_1 layer 1, ScChang 0xFC49
 static bool can_ending(const bool *w) { return w[198] && w[17] && w[341] && w[342] && TEMPLE(w) == 7; }
 static const Step steps[] = {
     {"Instructor talk", {31, -1}, can_instructor},
@@ -87,6 +92,7 @@ static const Step steps[] = {
     {"Imprisoned 2", {132, -1}, can_imprisoned2},
     {"gate opened", {341, -1}, can_open_gate},
     {"ending", {END, -1}, can_ending},
+    {"Water Dragon's tadtone scene", {80, 82}, can_tadtone_scene},
 };
 
 // The engine's story pass (runtime/hle/sst_world.c logical_flags, engine 0147), with the save as
@@ -119,10 +125,12 @@ static bool bridge_pass(SstWorld *w, bool *wrote) {
 
 // IDs a team at this stage has not set yet (A7).
 static bool not_yet(enum Stage stage, unsigned id) {
-    static const unsigned after_fs[] = {132, 341, 16, 19, 21, 462, 369, 200, 368, 22, 17, 728, 729, 730,
+    static const unsigned after_fs[] = {132, 341, 200, 368, 19, 80, 81, 16, 18, 21, 462, 369, 22, 17, 728, 729, 730,
         694, 695, 696, 697, 698, 699, 701, 1098, 1120, 484, 342, 345, 349, 350, 798, 750, 794};
+    enum { MID_SOTH_FROM = 7 }; // a mid-Song team has set after_fs[0..6]
     static const unsigned after_sky_keep[] = {484, 342, 345, 349, 798};
     if (stage == PAST_FS) for (unsigned i = 0; i < sizeof after_fs / sizeof *after_fs; i++) if (after_fs[i] == id) return true;
+    if (stage == MID_SOTH) for (unsigned i = MID_SOTH_FROM; i < sizeof after_fs / sizeof *after_fs; i++) if (after_fs[i] == id) return true;
     if (stage == PAST_SKY_KEEP) for (unsigned i = 0; i < sizeof after_sky_keep / sizeof *after_sky_keep; i++) if (after_sky_keep[i] == id) return true;
     return false;
 }
@@ -177,6 +185,8 @@ static void run(enum Stage stage, bool share_gate, bool quest_hold) {
     if (stage == FINISHED && !wrote[END]) { fprintf(stderr, "[%s] ending not reachable\n", label); ok = false; }
     // The receiver's own Wing Ceremony and Imprisoned 2 are skipped only when nothing could start them.
     if (!played[4]) { fprintf(stderr, "[%s] Nayru's flame (15) not playable\n", label); ok = false; }
+    // The tadtone scroll (82) comes only from the Water Dragon's scene; it is needed until 18.
+    if (wrote[80] && !wrote[18] && !wrote[82]) { fprintf(stderr, "[%s] tadtone scroll (82) not playable\n", label); ok = false; }
     if (wrote[39] != played[1] || (!share_gate && !played[6])) { fprintf(stderr, "[%s] local step set by a teammate\n", label); ok = false; }
     printf("%s: %s\n", label, ok ? "ok" : "DEADLOCK");
     failures += !ok;

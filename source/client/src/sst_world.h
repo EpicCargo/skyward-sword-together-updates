@@ -122,6 +122,8 @@ void sst_world_announce(const SstWorld *w);
 // Always on: a teammate's 200 (Levias' first talk) waits until 341 and 132 are set in this save and
 // 19 or 369 is known here (local or received; the talk is then unreachable); 368 waits for 200 here.
 // For 200 `own_prereq` is true only when both held_until and held_also are set (engine 0146).
+// Always on (docs/world-sync.md "Event self-skip audit"): a teammate's 583 waits for 15 set in this
+// save; a teammate's 80 waits for 82 set in this save, or for 18 set here (known, not pending).
 bool sst_world_gate_held(const SstWorld *w, unsigned kind, unsigned bit, bool own_prereq);
 // The story ID that must be set in this save before a teammate's copy of `bit` is written, or 0.
 unsigned sst_world_held_until(unsigned kind, unsigned bit);
