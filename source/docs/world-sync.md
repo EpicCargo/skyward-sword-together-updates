@@ -269,7 +269,7 @@ Policy `local` (reason must start with `local:`; `scripts/update-story-policy.py
 Reviewed and kept `shared`: goddess cubes 227-256 and 649 (sky/Thunderhead goddess chests in
 F020/F023 are personal TBox receipts, so each player still gets one copy); tool upgrade 90 (items
 75/76/77 travel as receipt-backed gifts with prerequisite repair); sword cutscenes 350/583 (sword
-tiers travel by chest receipt); spiral charge 363/364/641/642; Thunderhead 194/195; Sandship
+tiers travel by chest receipt; 583 waits for the receiver's own 15, Event self-skip audit); spiral charge 363/364/641/642; Thunderhead 194/195; Sandship
 271/272/259/262/263; Skipper/sea chart 265-280, 496-499, 519-521; Batreaux follow-ups 1091,
 1116, 1200 (360 travels with the Tycoon Wallet); NPC quest starts and step flags (each pack's
 reward is a personal receipt). Silent Realm completions 206-210 and Sky Keep 22 keep their gates.
@@ -677,7 +677,7 @@ container's low byte is its appear flag and the next byte its collected flag (0x
 | Scaldera (B200, spring B210) | none. LYSE is `7->1 5->2`, no default, so without 5 the room loads layer 0 only. | Layer 0 (read): `RkDrgn`, bomb flowers, boss door `DoorBs`, two `ScChang` to the spring (SCEN 0/1); no `RolRock` or fight `EvntTag` (EVNT 0/1, the boulder that becomes Scaldera), no `HeartCo`, no `SldDoor`. ssrando replaces this table with default layer 2 so the temple works before Skyview (read). D200 room 4 also has a SCEN forcing B200 layer 1 (post-fight); which exit uses it was not resolved. | **Delayed, not lost.** Without its own 5 a player finds an empty room: no fight, container or spring (7, 463 scene) until 5 is set, which stays possible (Ghirahim 1 row). Leaving: the boss door is on layer 0 (inferred usable); Teleport anywhere is available to every player. If 5 ever proved unreachable, the cost would be this container and Pumm's heart piece (117 node 78 offers job 2 only with 7; 296 is local); no main-quest block (Amber Tablet 179 is an item). |
 | Koloktos (B101, flame B101_1) | none (648 personal) | Kept (read). Flame EVNT 1 sets 582 (local) and 11. | No risk. |
 | Moldarach (B300) | none (812 personal) | Kept (read). | No risk. |
-| Tentalus (B301) | none | Kept (read). The same `HeartCo` (p1 `5552`) is also on Sandship D301 room 0 layers 9/10 (entered from the Sand Sea; ssrando moves it to layer 1). D301 is not a boss stage: a teammate who skips the container in B301 and picks it up on the deck would share its collected switch, and the receiver's container would not appear. Read (2026-12-16): STIF flagIndex is 18 for B301, D301 and D301_1; B301 `TgDefea` low byte 0x52 is the container's appear byte, so 0x55 is collected (inferred, actor is a stub; scene id 18*128+0x55 = 2389). The other five containers stand only in `B*` stages, whose rises the bridge absorbs (`rose` is 0 while `boss`, online and offline); sshd-rando lists both `HeartCo` as one location. No other `HeartCo` stands outside a `B*` stage. Nayru's flame EVNT 1 sets 583 (shared) and 15. | **Fixed:** scene 2389 is never shared or applied (`sst_world_flag_allowed`, `world_test` `check_tentalus_heart_local`). |
+| Tentalus (B301) | none | Kept (read). The same `HeartCo` (p1 `5552`) is also on Sandship D301 room 0 layers 9/10 (entered from the Sand Sea; ssrando moves it to layer 1). D301 is not a boss stage: a teammate who skips the container in B301 and picks it up on the deck would share its collected switch, and the receiver's container would not appear. Read (2026-12-16): STIF flagIndex is 18 for B301, D301 and D301_1; B301 `TgDefea` low byte 0x52 is the container's appear byte, so 0x55 is collected (inferred, actor is a stub; scene id 18*128+0x55 = 2389). The other five containers stand only in `B*` stages, whose rises the bridge absorbs (`rose` is 0 while `boss`, online and offline); sshd-rando lists both `HeartCo` as one location. No other `HeartCo` stands outside a `B*` stage. Nayru's flame EVNT 1 sets 583 (shared, held until 15, see Event self-skip audit) and 15. | **Fixed:** scene 2389 is never shared or applied (`sst_world_flag_allowed`, `world_test` `check_tentalus_heart_local`). |
 | Ghirahim 2 (B201, flame B201_1) | none (84, 13 personal) | Kept (read). FS entrance F201_3 picks 13 (personal). | No risk. The deadlock test already assumes each player beats this one. |
 | Imprisoned 1-3 (F401) | 141 (shared) selects layer 2, where `BBigBos` stands; 13 (3, `BBigBo2`) and 200 (4, `BBigBo3`, held until 132+341) rank above it. | No heart container or item (read). 131/133/134 personal. Skipping Imprisoned 1 (receiver beats G2 before it) costs nothing; Imprisoned 2/3 are covered by "Gate of Time" and the Levias pair. | No new risk. |
 
@@ -690,10 +690,34 @@ progress behind a personal boss flag is the trade item 5 refused. Policy unchang
 boss-event flags local. Advice for players: finish Skyview (strike the spring crest) before the
 Earth Temple boss.
 
-Open (EVNT reader not decompiled): if a room event skips itself when its first story flag is
-already set, two shared flags would suppress a receiver's own scene: 463 (B210 EVNT 1, Earth Temple
-spring; its only flow reader is a Fi hint) and 583 (B301 EVNT 1, Nayru's flame, which also sets 15).
-ssrando treats those fields as setters (B301 patch), so this is unproven.
+**Event self-skip audit (2026-12-16; closes the open item).** The open question was whether a room event skips itself when its story flag is already set. The
+EVNT reader is still not decompiled, so that stays undecided. The data reads as setters: ssrando
+writes custom flags there ("set defeat tentalus storyflag" 933), and the `DefaultSkip` twins carry
+the same flags as their cutscenes. It does not matter here, because the scene is closed one step
+earlier, by its loadzone. zeldaret/ss e272dd7 `src/REL/d/t/d_t_scene_change.cpp` (read):
+`ScChang` is disabled while the story flag in rot.z & 0x7FF is set (`checkDisabled`), and enabled
+only by the flag in rot.x & 0x7FF. Every `ScChang` in the 247 HD rooms was scanned against the
+policy. Only the spring, flame and sword-upgrade gates below were judged. The scan also lists
+shared disable flags 17, 19, 23, 29, 80, 88, 130, 140, 170, 325, 342 and 562, which are outside
+this audit. Follow-up: 80 has the same shape (F103_1 EVNT 0 sets 80 and 82, and three F103_1
+loadzones are disabled by 80; 82 is set elsewhere only by 299-Demo).
+
+| Flag | Gate (read) | What the scene does | Result |
+| --- | --- | --- | --- |
+| 463 | B200 room 10 `ScChang` 0xFC27 (SCEN 1, B210 layer 13 entrance 2, EVNT 1: sets 463, no item) is disabled by 463. Its twin 0xFC24 (30 units away, SCEN 0, entrance 0) has no flag. | The arrival cutscene only. The crest (`SngGS`, SCEN 3) plays EVNT 2: item 179 and flow 301_22, which sets 7. | **No loss.** The receiver enters by 0xFC24, skips the arrival cutscene and still strikes the crest. No hold. |
+| 583 | B301 layer 1 `ScChang` 0xFC12 (SCEN 3, B301 layer 13 entrance 4, EVNT 1: sets 583 and 15, item 9) is disabled by 583. B301 has no other route to it. | Nayru's flame. It is the only setter of 15 found (no flow in en_US_hd sets 15). 15 is Beat Sandship: Sand Sea F301_1 layer 3, plus the Fi, Zelda, fortune teller, Gondo, Goron and 402 flow branches. Flow 401_45 sets nothing else. | **Loss, fixed.** Without the hold a receiver never plays its flame and never sets 15. The White Sword arrives anyway as sword tier 9. Inferred: `grant_sword` uses the native item setter (`ITEM_SET_FLAG`), not the ItemGet flow (003_009) that sets 583. The HD setter is not in the decomp, where 583 has only dowsing readers. |
+| 350 | F404 room 2 `ScChang` 0xFC1B (SCEN 2, EVNT 0: sets 350, item 14) is enabled by 349 and disabled by 350. | True Master Sword cutscene. By its EVNT fields it sets only 350 and gives item 14, and both travel (the scene's flows were not read). | No progress loss, only the cutscene. Already under live check (b), see the policy list. |
+
+The flame analogues are already personal: 582 disables B101_1 0xFC0B (Farore's flame, sets 11)
+and 13 disables B201_1 0xFC0A (Din's flame). Skyview's spring EVNT sets 5 (personal).
+
+**Fix:** 583 stays shared (path gate), but a teammate's copy is written only once this save has
+its own 15 (`sst_world_held_until` 583 -> 15, `scene_hold` in `client/src/sst_world.c`). The engine
+pass reads 15 from the live save (`tool_owned`), so no engine patch is needed. Tests:
+`world_test` (event self-skip block), `joiner_deadlock_test` (the joiner plays its own Nayru's
+flame), and `test_story_policy.py` `SCENE_HOLDS`. Cost: until its own flame, a receiver with the
+White Sword lacks the four extra dowsing slots (583). A save that already took 583 without 15 from
+an older build is not repaired. To fix one, run `storyflag 583 0` before beating Tentalus.
 
 Live checks (save copies, `SST_TRACE=1`, `storyflag` test command):
 
@@ -704,8 +728,12 @@ Live checks (save copies, `SST_TRACE=1`, `storyflag` test command):
 2. **Earth Temple without 5.** Save at the Earth Temple boss door with 5 clear. Expected: empty
    room, no exit to the spring, the boss door leads back. Then beat Ghirahim 1 and strike the
    crest; pass: Scaldera is there on return.
-3. **463/583 pre-set.** Before Scaldera: `storyflag 463 1`, win. Before Tentalus: `storyflag 583 1`,
-   win. Pass: the spring scene plays and 7 is set; Nayru's flame plays and 15 is set.
+3. **463/583 pre-set.** Before Scaldera: `storyflag 463 1`, win. Expected: no arrival cutscene,
+   the crest still gives the Amber Tablet, and 7 is set. With the hold, a teammate's 583 does not land
+   before Tentalus, so live, just check that Nayru's flame plays and 15 is set. `storyflag 583 1`
+   before Tentalus should leave the exit closed (the static result). Also check that after a
+   teammate's White Sword arrives (`[sst-sword] ... item=9`), `storyflag 583` still reads 0 on a
+   receiver before Tentalus; otherwise the native setter bypasses the hold.
 4. **Tentalus container on the deck.** A beats Tentalus, leaves the container, takes it on the
    deck; no `sent kind=2 id=2389` line is expected (scene 2389 is local). B then beats Tentalus.
    Pass: B's container appears.

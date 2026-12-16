@@ -44,6 +44,10 @@ ENDGAME_PAIR = (342, 345)
 # plays it; it waits for the receiver's own Wing Ceremony (39, F000 room 0 EVNT 13), or for 17/22
 # set in that save, which leave no ceremony layer (client/tests/joiner_deadlock_test.c).
 LAYER_HOLDS = {36: 39}
+# Event self-skip audit (docs/world-sync.md, 2026-12-16): B301's only loadzone to Nayru's flame is
+# disabled by 583, and that scene alone sets 15 (Beat Sandship). 583 travels and waits for the
+# receiver's own 15.
+SCENE_HOLDS = {583: 15}
 # A follow-up state must not travel while the completion it follows is held back.
 FOLLOWS = {293: 292, 688: 296}
 # Not shared without its partner. 368 (Levias' soup delivered) starts the Bilocyte fight and the
@@ -109,6 +113,14 @@ class StoryPolicy(unittest.TestCase):
             # release in sst_world_gate_held reads flags written in the receiver's save).
             self.assertNotEqual(self.policy.get(need), 'shared', f'{flag} waits for {need}')
             self.assertIn('b == %d ? %d' % (flag, need), source)
+    def test_scene_holds_travel_and_wait_for_the_receivers_own_scene(self):
+        source = (ROOT / 'client/src/sst_world.c').read_text()
+        for flag, need in SCENE_HOLDS.items():
+            self.assertEqual(self.policy.get(flag), 'shared', flag)
+            self.assertIn(need, ENCOUNTER)
+            self.assertNotEqual(self.policy.get(need), 'shared', f'{flag} waits for {need}')
+            self.assertIn('b == %d ? %d' % (flag, need), source)
+
     def test_levias_pair_is_shared_with_its_hold(self):
         # 200 (Levias' first talk) picks the layers with the Thunder Dragon and Imprisoned 3; a
         # receiver of 19/369 can no longer reach that talk. Held for 341 and 132 (engine 0146).
