@@ -1,0 +1,46 @@
+From 5009c89f242b52faa0da273114b53a1838a3fa86 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 16 Dec 2026 05:00:31 -0500
+Subject: [PATCH] World bridge: hold a teammate's 342/345 until the gate is
+ open here
+
+Story 342 (Sealed Temple last layer) and 345 are set by the scene after the Goddess
+Statue falls, which a receiver of 17 and 484 never plays. They are now shared, and a
+teammate's copy is written only once 341 (gate opened) is set in this save, read with
+tool_owned like 132 for the opt-in gate group. Logged once per run while held.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/hle/sst_world.c | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index 0d27915..c753061 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -293,6 +293,7 @@ static bool tool_owned(Flags f, uint16_t item) {
+     return location(&f, item, &a, &mask) && (r16(a) & mask);
+ }
+ static bool story_hold; // log edge only
++static bool temple_hold; // log once per run: a teammate's 342/345 wait for 341 here
+ static void logical_flags(Cpu *c, Flags f, unsigned k, bool apply, uint64_t fm) {
+     if (!f.mgr) return;
+     // Temporary inventory (items taken away, as in the Bokoblin Base): a teammate's story flag
+@@ -342,7 +343,13 @@ static void logical_flags(Cpu *c, Flags f, unsigned k, bool apply, uint64_t fm)
+         if (!sst_world_pending(&world, k, id) || !apply) continue;
+         // Opt-in (SST_SHARE_GATE): a teammate's Gate of Time flags (340, 132, 341) wait until 340
+         // is known, and 340/341 until 132 is set in this save, so 340 never lands alone.
+-        if (sst_world_gate_held(&world, k, id, k == SST_WORLD_STORY && (id == 340 || id == 341) && tool_owned(f, 132))) continue;
++        // Always: a teammate's 342/345 (Sealed Temple last layer) wait until 341 is set in this save.
++        unsigned need = sst_world_held_until(k, id);
++        if (sst_world_gate_held(&world, k, id, need && tool_owned(f, (uint16_t)need))) {
++            if (need == 341 && !temple_hold) LOG("[sst-world] story %u held until the gate is open (341)\n", id);
++            temple_hold |= need == 341;
++            continue;
++        }
+         if (k == SST_WORLD_ITEM && sst_chest_sword_tier(id)) {
+             if (sword_ready(fm, id) || grant_sword(c, fm, SST_CHESTS, id)) {
+                 sst_world_applied(&world, k, id); applied++;
+-- 
+2.43.0
+

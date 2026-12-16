@@ -752,7 +752,7 @@ int main(void) {
         // On: the three IDs travel, other IDs and kinds are never held.
         assert(sst_world_share_gate("1"));
         for (unsigned i = 0; i < 3; i++) assert(sst_world_flag_allowed(SST_WORLD_STORY, gate[i]));
-        assert(!sst_world_flag_allowed(SST_WORLD_STORY, 796) && !sst_world_flag_allowed(SST_WORLD_STORY, 342));
+        assert(!sst_world_flag_allowed(SST_WORLD_STORY, 796));
         SstWorld rx = {0};
         assert(!sst_world_gate_held(&rx, SST_WORLD_STORY, 46, false) && !sst_world_gate_held(&rx, SST_WORLD_ITEM, 340, false) &&
                !sst_world_gate_held(&rx, SST_WORLD_SCENE, 132, false));
@@ -792,6 +792,47 @@ int main(void) {
 #undef GATE_PASS
         // Off again: the IDs are refused and nothing is held.
         assert(!sst_world_share_gate(NULL) && !sst_world_flag_allowed(SST_WORLD_STORY, 340) && !sst_world_gate_held(&solo, SST_WORLD_STORY, 132, false));
+    }
+    {   // Endgame temple pair (docs/co-op-playthrough.md section 10): 345/342 are set by the scene after
+        // the statue falls (F407), reached only through the 484 chain, which a receiver of 17/484/798
+        // never plays. They are shared, and a teammate's copy is written only once the gate is open
+        // (341) in this save, or 342 would put a receiver who has not reached the gate on the
+        // Sealed Temple's last layer. The engine passes `need && own(need)` (patch 0147).
+        bool wrote[1202];
+#define TEMPLE_PASS(world) for (unsigned id = 0; id < 1202; id++) { unsigned need = sst_world_held_until(SST_WORLD_STORY, id); \
+            if (sst_world_pending(&(world), SST_WORLD_STORY, id) && !sst_world_gate_held(&(world), SST_WORLD_STORY, id, need && wrote[need])) \
+                { sst_world_applied(&(world), SST_WORLD_STORY, id); wrote[id] = true; } }
+        assert(!sst_world_share_gate(NULL)); // default: the gate group stays local
+        assert(sst_world_flag_allowed(SST_WORLD_STORY, 342) && sst_world_flag_allowed(SST_WORLD_STORY, 345));
+        assert(sst_world_held_until(SST_WORLD_STORY, 342) == 341 && sst_world_held_until(SST_WORLD_STORY, 345) == 341);
+        assert(sst_world_held_until(SST_WORLD_STORY, 340) == 132 && sst_world_held_until(SST_WORLD_STORY, 341) == 132);
+        assert(!sst_world_held_until(SST_WORLD_STORY, 17) && !sst_world_held_until(SST_WORLD_STORY, 484) &&
+               !sst_world_held_until(SST_WORLD_STORY, 798) && !sst_world_held_until(SST_WORLD_ITEM, 342) &&
+               !sst_world_held_until(SST_WORLD_STORY, 5000));
+        assert(!sst_world_gate_held(&(SstWorld){0}, SST_WORLD_ITEM, 342, false) && !sst_world_gate_held(&(SstWorld){0}, SST_WORLD_SCENE, 345, false));
+        // Before the gate: the ending flags land, 342/345 stay pending across passes, never lost.
+        SstWorld rx = {0}; memset(wrote, 0, sizeof wrote);
+        static const unsigned ending[] = {17, 728, 729, 730, 484, 342, 345, 798};
+        for (unsigned i = 0; i < 8; i++) assert(sst_world_receive(&rx, SST_WORLD_STORY, ending[i], 1));
+        for (int pass = 0; pass < 3; pass++) { TEMPLE_PASS(rx); }
+        assert(wrote[17] && wrote[484] && wrote[798] && !wrote[342] && !wrote[345]);
+        assert(sst_world_pending(&rx, SST_WORLD_STORY, 342) && sst_world_pending(&rx, SST_WORLD_STORY, 345));
+        // The receiver opens its own gate (341 is read from its save, local by default): both land.
+        wrote[341] = true;
+        TEMPLE_PASS(rx); assert(wrote[342] && wrote[345] && !sst_world_pending(&rx, SST_WORLD_STORY, 342));
+        // Gate already open (the usual case after the third Triforce piece): taken at once, any order.
+        SstWorld open = {0}; memset(wrote, 0, sizeof wrote); wrote[341] = true;
+        assert(sst_world_receive(&open, SST_WORLD_STORY, 345, 1)); TEMPLE_PASS(open); assert(wrote[345]);
+        assert(sst_world_receive(&open, SST_WORLD_STORY, 342, 1)); TEMPLE_PASS(open); assert(wrote[342]);
+        // With SST_SHARE_GATE=1 a received 341 that is written in the same pass releases them too
+        // (ascending order: 132, 340, 341, then 342, 345).
+        assert(sst_world_share_gate("1"));
+        SstWorld both = {0}; memset(wrote, 0, sizeof wrote);
+        static const unsigned all[] = {345, 342, 341, 340, 132};
+        for (unsigned i = 0; i < 5; i++) assert(sst_world_receive(&both, SST_WORLD_STORY, all[i], 1));
+        TEMPLE_PASS(both); assert(wrote[132] && wrote[340] && wrote[341] && wrote[342] && wrote[345]);
+#undef TEMPLE_PASS
+        assert(!sst_world_share_gate(NULL));
     }
     assert(sst_world_quest_hold(NULL) == 0 && sst_world_quest_hold("") == 0 && !sst_world_quest_release(476, 0));
     assert(!sst_world_flag_allowed(SST_WORLD_ITEM, 180)); // Stone needs its trial receipt

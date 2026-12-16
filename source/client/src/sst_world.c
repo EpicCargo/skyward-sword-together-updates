@@ -101,10 +101,19 @@ bool sst_world_share_gate(const char *value) {
     if (on) for (unsigned b = 0; b < 1202; b++) if (gate_id(b)) story_gate[b / 8] |= (uint8_t)(1u << (b % 8));
     return on;
 }
-bool sst_world_gate_held(const SstWorld *w, unsigned k, unsigned b, bool own_132) {
+// Endgame temple pair (always shared): 345/342 are set by the scene after the statue falls, which a
+// receiver of 17/484 never plays; 342 picks the Sealed Temple's last layer, so it waits for 341.
+static bool temple_pair(unsigned b) { return b == 342 || b == 345; }
+unsigned sst_world_held_until(unsigned k, unsigned b) {
+    if (k != SST_WORLD_STORY) return 0;
+    if (temple_pair(b)) return 341;
+    return b == 340 || b == 341 ? 132 : 0;
+}
+bool sst_world_gate_held(const SstWorld *w, unsigned k, unsigned b, bool own_prereq) {
+    if (k == SST_WORLD_STORY && temple_pair(b)) return !own_prereq; // the gate is open in this save
     if (k != SST_WORLD_STORY || b >= 1202 || !(story_gate[b / 8] & (1u << (b % 8)))) return false;
     if (!world_known(w, 340)) return true;  // nothing lands before the raise is known
-    return b != 132 && !own_132;           // 340 and 341 follow 132 into this save
+    return b != 132 && !own_prereq;        // 340 and 341 follow 132 into this save
 }
 bool sst_world_apply_held(unsigned k, bool normal_inventory) {
     return k == SST_WORLD_STORY && !normal_inventory;
