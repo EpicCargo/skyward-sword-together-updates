@@ -104,13 +104,23 @@ bool sst_world_share_gate(const char *value) {
 // Endgame temple pair (always shared): 345/342 are set by the scene after the statue falls, which a
 // receiver of 17/484 never plays; 342 picks the Sealed Temple's last layer, so it waits for 341.
 static bool temple_pair(unsigned b) { return b == 342 || b == 345; }
+// Levias pair (always shared): 200 is set only by Levias' first talk, which is unreachable once 19
+// or 369 is set. It ranks above 132 and 341 in the Sealed Grounds/Temple tables, so it waits for
+// the gate (341, or the closed-gate layer is skipped) and Imprisoned 2 (132, or its fight is) in
+// this save, and for 19/369. 368 (soup delivered) follows 200, never alone.
 unsigned sst_world_held_until(unsigned k, unsigned b) {
     if (k != SST_WORLD_STORY) return 0;
-    if (temple_pair(b)) return 341;
+    if (temple_pair(b) || b == 200) return 341;
+    if (b == 368) return 200;
     return b == 340 || b == 341 ? 132 : 0;
+}
+unsigned sst_world_held_also(unsigned k, unsigned b) {
+    return k == SST_WORLD_STORY && b == 200 ? 132 : 0;
 }
 bool sst_world_gate_held(const SstWorld *w, unsigned k, unsigned b, bool own_prereq) {
     if (k == SST_WORLD_STORY && temple_pair(b)) return !own_prereq; // the gate is open in this save
+    if (k == SST_WORLD_STORY && b == 200) return !own_prereq || !(world_known(w, 19) || world_known(w, 369));
+    if (k == SST_WORLD_STORY && b == 368) return !own_prereq;
     if (k != SST_WORLD_STORY || b >= 1202 || !(story_gate[b / 8] & (1u << (b % 8)))) return false;
     if (!world_known(w, 340)) return true;  // nothing lands before the raise is known
     return b != 132 && !own_prereq;        // 340 and 341 follow 132 into this save

@@ -330,12 +330,12 @@ static void check_enemy_gates(void) {
 // docs/world-sync.md risk 7: a save from an older build that shared 293 (Pumm job 2 taken) holds
 // 293 without its own 292 (job 1 done). 293 is local now. Pinned behaviour on join: the bridge's
 // logical_flags pass skips non-shared IDs before reading the save, so 293 is neither learned nor
-// announced, and the save is never written for 292/293/294/296/368 (no clear, no repair). A raw 293
+// announced, and the save is never written for 292/293/294/296 (no clear, no repair). A raw 293
 // from an older peer or a host cache that still holds it is refused. Shared 290/291 travel as usual.
 static void check_pumm_293_without_292(void) {
     static SstWorld w; memset(&w, 0, sizeof w);
     static uint8_t save[SST_WORLD_BYTES]; memset(save, 0, sizeof save);
-    const unsigned chain[] = {291, 293}, local[] = {292, 293, 294, 296, 368};
+    const unsigned chain[] = {291, 293}, local[] = {292, 293, 294, 296};
     for (unsigned i = 0; i < 2; i++) save[chain[i] / 8] |= (uint8_t)(1u << (chain[i] % 8));
     uint8_t before[SST_WORLD_BYTES]; memcpy(before, save, sizeof save);
     unsigned learned = 0, written = 0;
@@ -347,7 +347,7 @@ static void check_pumm_293_without_292(void) {
             if (sst_world_pending(&w, SST_WORLD_STORY, id) && !set) written++;
         }
     assert(learned == 1 && (w.known[SST_WORLD_STORY][291 / 8] & (1u << (291 % 8)))); // only 291
-    for (unsigned i = 0; i < 5; i++) {
+    for (unsigned i = 0; i < 4; i++) {
         unsigned id = local[i];
         assert(!(w.known[SST_WORLD_STORY][id / 8] & (1u << (id % 8)))); // never announced
         assert(!sst_world_receive(&w, SST_WORLD_STORY, id, 1));          // never admitted
@@ -786,7 +786,7 @@ int main(void) {
         assert(!wrote[132] && !wrote[340] && !wrote[341] && sst_world_pending(&fail, SST_WORLD_STORY, 340));
         stuck = false; GATE_PASS(fail); assert(wrote[132] && wrote[340] && wrote[341]);
         // A receiver who beat the second Imprisoned (132 set locally) takes 340 at once.
-        SstWorld own = {0}; memset(wrote, 0, sizeof wrote); wrote[132] = true;
+        SstWorld own = {0}; memset(wrote, 0, sizeof wrote); wrote[132] = wrote[341] = true;
         assert(sst_world_learn(&own, SST_WORLD_STORY, 132) && sst_world_receive(&own, SST_WORLD_STORY, 340, 1));
         GATE_PASS(own); assert(wrote[340]);
 #undef GATE_PASS
@@ -833,6 +833,60 @@ int main(void) {
         TEMPLE_PASS(both); assert(wrote[132] && wrote[340] && wrote[341] && wrote[342] && wrote[345]);
 #undef TEMPLE_PASS
         assert(!sst_world_share_gate(NULL));
+    }
+    {   // Levias pair (docs/world-sync.md "Levias' first talk (200)"): 200 is set only by Levias' first
+        // talk, which 120_01 reaches only while 17, 22, 369 and 19 are clear. Without it the Thunder
+        // Dragon (F302 layer 1) and Imprisoned 3 (F401 layer 4) are never loaded. A teammate's 200 is
+        // written once this save has the gate open (341: temple layer 5 has no closed gate) and
+        // Imprisoned 2 beaten (132: F401 layer 4 replaces its fight), and 19 or 369 is known (the
+        // talk is unreachable); until then the player can still meet Levias. 368 follows 200, so the
+        // island never sits in its fight state (368 set, 200 clear) and Pumm's chain opens.
+        bool wrote[1202];
+#define LEVIAS_PASS(world) for (unsigned id = 0; id < 1202; id++) { unsigned need = sst_world_held_until(SST_WORLD_STORY, id), \
+            also = sst_world_held_also(SST_WORLD_STORY, id); \
+            if (sst_world_pending(&(world), SST_WORLD_STORY, id) && \
+                !sst_world_gate_held(&(world), SST_WORLD_STORY, id, need && wrote[need] && (!also || wrote[also]))) \
+                { sst_world_applied(&(world), SST_WORLD_STORY, id); wrote[id] = true; } }
+        assert(sst_world_flag_allowed(SST_WORLD_STORY, 200) && sst_world_flag_allowed(SST_WORLD_STORY, 368));
+        assert(sst_world_held_until(SST_WORLD_STORY, 200) == 341 && sst_world_held_also(SST_WORLD_STORY, 200) == 132 &&
+               sst_world_held_until(SST_WORLD_STORY, 368) == 200 && !sst_world_held_also(SST_WORLD_STORY, 368) &&
+               !sst_world_held_also(SST_WORLD_STORY, 342) && !sst_world_held_also(SST_WORLD_ITEM, 200));
+        assert(!sst_world_held_until(SST_WORLD_STORY, 19) && !sst_world_held_until(SST_WORLD_STORY, 369) &&
+               !sst_world_held_until(SST_WORLD_ITEM, 200) && !sst_world_held_until(SST_WORLD_SCENE, 368));
+        assert(!sst_world_gate_held(&(SstWorld){0}, SST_WORLD_ITEM, 200, false) && !sst_world_gate_held(&(SstWorld){0}, SST_WORLD_SCENE, 368, false));
+        // The fight start arrives first (the sender sets 368 long before 200): it waits for 200 here.
+        SstWorld rx = {0}; memset(wrote, 0, sizeof wrote);
+        assert(sst_world_receive(&rx, SST_WORLD_STORY, 368, 1));
+        LEVIAS_PASS(rx); assert(!wrote[368] && sst_world_pending(&rx, SST_WORLD_STORY, 368));
+        // 200 arrives before this player beat Imprisoned 2: held, even with the song part known.
+        assert(sst_world_receive(&rx, SST_WORLD_STORY, 200, 1) && sst_world_receive(&rx, SST_WORLD_STORY, 19, 1));
+        for (int pass = 0; pass < 3; pass++) { LEVIAS_PASS(rx); }
+        assert(wrote[19] && !wrote[200] && !wrote[368] && sst_world_pending(&rx, SST_WORLD_STORY, 200));
+        // Imprisoned 2 beaten but the gate still closed here: held (layer 5 has no closed gate).
+        wrote[132] = true;
+        for (int pass = 0; pass < 3; pass++) { LEVIAS_PASS(rx); }
+        assert(!wrote[200] && !wrote[368]);
+        // Gate open too (341 and 132 read from the save): 200, then 368, land in one pass.
+        wrote[341] = true;
+        LEVIAS_PASS(rx); assert(wrote[200] && wrote[368] && !sst_world_pending(&rx, SST_WORLD_STORY, 368));
+        // 341 and 132 set but neither 19 nor 369 known: Levias' first talk is still reachable, so 200 waits.
+        SstWorld early = {0}; memset(wrote, 0, sizeof wrote); wrote[132] = wrote[341] = true;
+        assert(sst_world_receive(&early, SST_WORLD_STORY, 368, 1) && sst_world_receive(&early, SST_WORLD_STORY, 200, 1));
+        for (int pass = 0; pass < 3; pass++) { LEVIAS_PASS(early); }
+        assert(!wrote[200] && !wrote[368]);
+        // The finished song (369) arrives: the talk can no longer set 200, so both land.
+        assert(sst_world_receive(&early, SST_WORLD_STORY, 369, 1));
+        LEVIAS_PASS(early); assert(wrote[369] && wrote[200] && wrote[368]);
+        // A player whose own 19 is set (learned from the save) takes 200 at once.
+        SstWorld own = {0}; memset(wrote, 0, sizeof wrote); wrote[132] = wrote[341] = true;
+        assert(sst_world_learn(&own, SST_WORLD_STORY, 19) && sst_world_receive(&own, SST_WORLD_STORY, 200, 1));
+        LEVIAS_PASS(own); assert(wrote[200]);
+        // 368 without any 200 never lands.
+        SstWorld lone = {0}; memset(wrote, 0, sizeof wrote); wrote[132] = wrote[341] = true;
+        assert(sst_world_learn(&lone, SST_WORLD_STORY, 369) && sst_world_receive(&lone, SST_WORLD_STORY, 368, 1));
+        for (int pass = 0; pass < 3; pass++) { LEVIAS_PASS(lone); }
+        assert(!wrote[368] && sst_world_pending(&lone, SST_WORLD_STORY, 368));
+#undef LEVIAS_PASS
     }
     assert(sst_world_quest_hold(NULL) == 0 && sst_world_quest_hold("") == 0 && !sst_world_quest_release(476, 0));
     assert(!sst_world_flag_allowed(SST_WORLD_ITEM, 180)); // Stone needs its trial receipt
@@ -890,8 +944,8 @@ int main(void) {
     assert(sst_world_flag_allowed(SST_WORLD_STORY, 512)); // Hylian Shield travels by receipt 5378
     // Policy "local" (2026-12-11 later-game audit): per-player allowances, NPC payouts held
     // until a live check, their follow-up states, UI settings and a counter never travel.
-    for (unsigned i = 0; i < 11; i++) {
-        unsigned id = (unsigned[]){292,293,294,296,368,399,581,688,840,846,1087}[i];
+    for (unsigned i = 0; i < 10; i++) {
+        unsigned id = (unsigned[]){292,293,294,296,399,581,688,840,846,1087}[i];
         assert(!sst_world_flag_allowed(SST_WORLD_STORY, id));
         assert(!sst_world_receive(&w, SST_WORLD_STORY, id, 1));
         assert(!sst_world_learn(&w, SST_WORLD_STORY, id)); // never announced either
