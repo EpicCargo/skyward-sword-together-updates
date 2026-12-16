@@ -157,7 +157,7 @@ static void run(enum Stage stage, bool share_gate, bool quest_hold) {
     }
     // Personal transactions that reach a late joiner (A5).
     trial_granted = keys_complete = true;
-    wrote[209] = stage != PAST_FS; wrote[477] = true;
+    wrote[209] = stage >= PAST_SKY_KEEP; wrote[477] = true;
     // Bridge passes to a fixpoint, then the first local step the save can play, until neither moves.
     for (bool moved = true; moved;) {
         while (bridge_pass(&w, wrote)) {}

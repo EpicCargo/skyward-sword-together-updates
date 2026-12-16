@@ -50,7 +50,7 @@ id	description	policy	reason
 77	Talk to Parella near Faron Woods Entry statue	shared	
 78	Talk to Parella near Boulder with tadtone in it	shared	
 79	Talk to Parella near In The Woods statue	shared	
-80	Water Dragon Cutscene in Flooded Faron Woods starting Tadtones watched + tadtones appear (Flooded Great Tree layer 2)	shared	
+80	Water Dragon Cutscene in Flooded Faron Woods starting Tadtones watched + tadtones appear (Flooded Great Tree layer 2); a teammate's copy waits for the receiver's own tadtone scroll (82, set only by that scene), or for 18 set there	shared	
 81	Tadtone Dowsing	shared	
 85	Set when healing Water Dragon	shared	
 86	Set going back to the sky	shared	
