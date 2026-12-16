@@ -225,14 +225,53 @@ story_gate_22; client/src/sst_chest.c sst_chest_key_table (table 20). -->
 
 ## 10. The ending
 
-- Shared: the Goddess Statue falling and the step with Groose after Zelda is taken.
-- Yours: everything from the gate onwards. The final fights are boss areas, so nothing is shared
-  there and each player finishes them and sees the credits alone.
-- Risk: as in segment 7, each player opens and walks through the gate in their own game.
-- Checked: *open*. Nothing in this segment has been seen in a live run.
+- Shared: 484 (the Goddess Statue falling, set by the Sealed Grounds scene after the Triforce)
+  and 798 (the talk with Groose after Zelda is taken). Both come before the gate. They reach a
+  teammate wherever they are, also mid-dungeon; by name they only change the Sealed Grounds and
+  the Sealed Temple, not dungeons.
+- Yours: Zelda's awakening and capture in the Sealed Temple, the gate (132/340/341 are local
+  unless `SST_SHARE_GATE=1`), Hylia's Realm, Ghirahim, Demise, the ending and the credits.
+  None of the 355 shared story IDs is an ending step, so nothing from the final fights travels.
+  Hylia's Realm (F403), the lowered statue (F406) and Demise's arena (B400) are boss areas:
+  scene switches set there are dropped, catch-up and reload refuse them, and story flags are
+  not read there. A shared ID set there would still be sent once the host is back outside; by
+  name there is none.
+- Not shared: 342 moves the Sealed Temple to its last layer (7, Groose present). Game data puts
+  it in the temple's own scene (room 2 event #9, with 345), so each player sets it in their own
+  game. 345 and 488 (another temple scene) are not shared either.
+- A finished save (completion mark, Hero Mode) is per player: the mod never copies save files,
+  only shared story flags, the item list, scene switches and reward receipts.
+- Risk: a teammate who received 484 and 798 but has not played the capture scene. If that scene
+  does not start for them, they cannot reach the gate, the fights or the credits. Nobody knows.
+- Note: **Sync and catch up** to a teammate in the past Temple of Hylia (F404) is allowed and
+  loads their layer. Do not catch up to someone who is further ahead in this segment.
+- Checked: *code* for the list above. Nothing in this segment has been seen in a live run.
 
-<!-- Sources: TSV 484, 798; client/src/sst_world.c sst_world_boss_stage (B* stages, F403, F406);
-docs/world-sync.md "Later-game story policy audit" (349/798/484 need live checks). -->
+Live check (copies of saves, `SST_TRACE=1`, debug data on for `storyflag` and `storydump`):
+
+1. Quick, one client: a save with the gate open in your own game (132, 341) but before Sky
+   Keep. `storyflag 17 1`, `728 1`, `729 1`, `730 1`, `484 1`, `798 1`, then `storydump`, then
+   warp to the Sealed Temple (F402 room 2). Note `game selected story layer N`. Pass: Zelda's
+   awakening and capture scene plays, the layer is 7 afterwards, a second `storydump` shows 342
+   and 345 newly set, and the gate leads to the past.
+2. Two clients: the receiver is inside a dungeon before Sky Keep. The host takes the third
+   Triforce piece and talks to Groose. Pass: the receiver logs `applied kind=0 id=` 17, 728-730,
+   484 and 798, and never 342, 345, 488, 132, 340 or 341; their dungeon still works.
+3. The host plays the gate, the fights and the credits. Pass: the receiver logs no new
+   `applied kind=0` line, catch-up shows "Boss fight" while the host is in F403 or B400, and at
+   the receiver's next title screen its file shows no completion mark.
+4. The receiver finishes on their own: Sealed Temple scene as in step 1, gate, fights, credits,
+   and their own finished save. Fail at any step: restore the receiver's backup and report the
+   layer and the step. The likely fix is then to hold 798 (and maybe 484) until 342 is set in
+   the receiver's own game, which needs an owner decision.
+
+<!-- Sources: TSV 484, 798 (342, 345, 488 have no row); client/src/sst_world.c
+sst_world_flag_allowed (bitmap only), sst_world_boss_stage (B*, F403, F406),
+sst_world_catchup_request_allowed; engine runtime/hle/sst_world.c logical_flags (story walk
+skipped in boss areas), tables (encounter rises absorbed), valid_stage and reload (teammate
+layer); docs/world-sync.md "Static data read 2026-12-14" (F402 LYSE 342->7, EVNT #9 345/342,
+#13 488; F401 EVNT 484) and the 342 rerun (Groose on layer 7); scripts/tests/test_story_policy.py
+ENDGAME_UNSHARED. -->
 
 ## Side content that stays per player
 
@@ -285,7 +324,7 @@ is played twice or a per-player reward may be lost.
 | 8 | Hylian Shield via the Lightning Round | b | side | Host finishes it; joiner logs the shield receipt and keeps its own heart piece (511 local). |
 | 9 | 696 (Fire Sanctuary room marker) | b | none | Partly done (live queue 27, 2026-12-15): `storydump defs` lists 696 as a plain bit (word 37 bit 2); a dev-warp into D003_2 plus a walk does not set it. Left: find what sets it in normal play (walking in from the Sky Keep map, not a warp). |
 | 9 | Triforce pieces and moving rooms with two players | b | block? | Two players in Sky Keep: A moves rooms, B checks its own layout still works; each piece: B logs `applied kind=0` for 728/729/730, then 17, and can still reach the ending. |
-| 10 | Ending and credits for each player | b | block? | After the gate, each player plays the final fights and reaches the credits in their own game; note 484/798 on the receiver. |
+| 10 | Ending and credits for each player | b | block? | [Segment 10 live check](#10-the-ending) steps 1-4. Code audit 2026-12-16: no ending step is shared; the open question is whether a receiver with 484/798 still gets the Sealed Temple capture scene (which sets 342/345). Watch: `applied kind=0` only for 17/728-730/484/798, `game selected story layer 7` after the scene, no completion mark before the receiver's own credits. |
 | Side | Beedle's cage; Pumm 292/294 | b | side | Recipe 1; [held flags](world-sync.md#the-held-flags) |
 | All | Two PCs, 3-4 players, cutscenes, prop events, reconnect, re-host, Linux | b | various | [COOP-REMAINING.md](../COOP-REMAINING.md) priorities 1, 2, 3, 5, 6, 7, 7a, 7c, 7d, 7f, 7g, 8 |
 | All | Save binding default; signing the update feed | c | - | [COOP-REMAINING.md](../COOP-REMAINING.md) 7a, 7d |
