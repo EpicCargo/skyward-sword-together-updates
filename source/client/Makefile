@@ -177,6 +177,9 @@ $(B)/pose_cadence_test: tests/pose_cadence_test.c src/sst_pose_buffer.c $(HDR) |
 $(B)/world_test: tests/world_test.c $(LIB) $(HDR) src/sst_story_policy.inc | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/world_test.c $(LIB) $(LDLIBS)
 
+$(B)/joiner_deadlock_test: tests/joiner_deadlock_test.c $(LIB) $(HDR) src/sst_story_policy.inc | $(B)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/joiner_deadlock_test.c $(LIB) $(LDLIBS)
+
 $(B)/save_bind_test: tests/save_bind_test.c $(LIB) $(HDR) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ tests/save_bind_test.c $(LIB) $(LDLIBS)
 # Unsanitized twin for timings (./build/save_bind_bench [repeats]): the save_identify file-read replay.
@@ -398,6 +401,7 @@ test: run/remote_test
 test: run/avatar_test
 test: run/animation_test
 test: run/world_test
+test: run/joiner_deadlock_test
 test: run/save_bind_test
 test: run/spawn_test
 test: run/stream_test
@@ -713,7 +717,7 @@ COV_LLVM_COV ?= $(firstword $(shell command -v llvm-cov-$(COV_LLVM_MAJOR) llvm-c
 COV_CFLAGS := -O0 -g -Wall -Wextra -std=c11 -D_GNU_SOURCE -fprofile-instr-generate -fcoverage-mapping
 COV_TESTS := backup_safety_test chest_test chest_rewards_test pickup_state_test pickup_net_test pickup_host_test \
 	prop_state_test prop_roster_test prop_net_test prop_host_test prop_lifecycle_test prop_contention_test carry_events_test \
-	prop_event_net_test prop_event_host_test prop_defeat_test world_test spawn_test stream_test defeat_test \
+	prop_event_net_test prop_event_host_test prop_defeat_test world_test joiner_deadlock_test spawn_test stream_test defeat_test \
 	motion_test animation_test avatar_test geometry_only_test phase_admission_test unit census_test \
 	scene_history_test outage_keeper_test scene_incarnation_test scene_reload_test flag_spill_test enemy_anim_test \
 	anim_net_test anim_host_test resource_pose_test resource_model_test resource_world_test rig_test \

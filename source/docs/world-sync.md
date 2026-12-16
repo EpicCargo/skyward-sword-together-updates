@@ -194,8 +194,9 @@ lands in ID order through the native StoryflagManager setter, after the one-time
   host without the Stone of Trials did not reach the joiner for 10 s; 209 then completed the trial
   (joiner: `[sst-trial] granted flag=209 item=180`) and 22 applied. That run shows the sender-side
   hold; the receiver-side hold is code-read only (the predicate lives in the engine).
-- 36 waits for the receiver's own 39 (Wing Ceremony), 342/345 for its own 341
-  (`sst_world_held_until`; "Layer-selecting flags audit (2026-12-16)", segment 10). Logged once:
+- 36 waits for the receiver's own 39 (Wing Ceremony), or until 17 or 22 (or a shared 132) is set
+  in this save, 342/345 for its own 341 (`sst_world_held_until`; "Layer-selecting flags audit
+  (2026-12-16)", segment 10). Logged once:
   `[sst-world] story 342 held until the gate is open (341)` (engine 0144) and, once per ID,
   `[sst-world] story 36 held until 39 is set here` (engine 0147; also 368 until 200).
 - The `reserved-reward` IDs travel only with their personal reward transactions.
@@ -206,6 +207,20 @@ nothing here shows that a particular early ID softlocks a sequence. No deferral 
 added. ID order is not story order, so spreading application over ticks would only lengthen the
 partially applied state; it would not change which flags land. If a live check below fails, the
 fix is a per-ID prerequisite gate like 120/22, or a policy change to `local`.
+
+**Deadlock audit (CPU, 2026-12-16, `client/tests/joiner_deadlock_test.c`).** A fresh save gets the
+full burst of a team past the Fire Sanctuary, past Sky Keep or finished (each with and without
+`SST_SHARE_GATE=1` and `SST_QUEST_HOLD=all`), the bridge pass runs as in `logical_flags`, and the
+receiver plays its local steps in vanilla order, each only on the layer the LYSE rows give
+(ceremony 31/39 on F000 3 and F020 1, first dive 198 on F020 2 or F000 4, raise 340/796 on F402 2,
+Imprisoned 2 on F401 3, gate 341 on F402 4, ending on F402 7). Found and fixed: 36 waited for 39,
+but a received 17 or 22 puts Skyloft on 6-9, where neither the ceremony nor a dive setter exists,
+so 36 never landed, the Sky stayed on 3 and the receiver could never dive (8 of 12 configurations).
+36 now also lands once 17, 22 or a shared 132 is set in this save (known and no longer pending;
+a 22 still waiting for its trial grant does not count). Every other hold (342/345, 200, 368, the
+quest holds, the opt-in gate group) releases in all 12. The test's header lists its assumptions
+(A1-A7): flying needs only 27, the pedestal raise works for a receiver of 141, the receiver can
+beat its own Fire Sanctuary boss, the trial grant, key pieces and 477 pack reach a late joiner.
 
 Live checks. Host: a late-game save. Joiner: a fresh file. Run with `SST_TRACE=1` and look for
 `[sst-world] applied kind=0 id=N`.
@@ -601,7 +616,7 @@ wins (as in the F402 read below). "Local" means no TSV row or `local`.
 
 | ID | Layers (stage: layer) | Only setter | Can a receiver skip it? | Result |
 | --- | --- | --- | --- | --- |
-| 36 | F000: 4/5, F020: 2, F001r: 3/4, F008r: 2/3, F400/F401: 1 | F008r room 0 EVNT 2. Code: Hero Mode save prompt only. | **Yes, proven statically.** The chain is pull, then the sword's item flow (003_011: node 462 sets 3, node 524 exits to F008r SCEN 7, layer 14 entrance 5), EVNT 1 (sets 38, exits to SCEN 8, entrance 6), EVNT 2. No other SCEN in any stage or room reaches entrances 5 or 6. The pedestal (`SwrdSt`, F008r room 0 layer 0, `dAcOSeatSword_c` subtype 0) starts in its taken state when 3 is set (`checkPlayerHasSword`), and 3/38 are shared, so a receiver never starts the chain (Fi's `NpcKen` there is not decompiled). Consequence: both setters of 198 (jump off the Loftwing; flow 107_50 on F020 layer 2, 107_51 on F000 layer 4) sit only on layers 36 selects before Imprisoned 1, so the receiver cannot dive to the surface; Skyloft also stays on the ceremony-day layer 3, the Sky on 1 or 3 (no island NPCs), and NPC talks in 100-Town, 104-Rival, 108-ShinkanA and 122-Town4 branch on 36. | **Fixed:** shared; a teammate's copy is written once 39 (the receiver's own Wing Ceremony, F000 room 0 EVNT 13, local) is set, so a player before the ceremony keeps the race layers. Cost: a receiver of 3/38 who finishes its ceremony skips its own Zelda flight (F020 layer 3), the night Fi chase (F000 layer 2, Knight Academy layer 2) and the night statue (F008r layer 1, whose two chests are no ssrando check); what those set already arrived with the sword (3, 38, 40, Sailcloth). `world_test` "Layer-selecting flags audit", `test_story_policy.py` `LAYER_HOLDS`. Held log (engine 0147): `story 36 held until 39 is set here`. Not seen live. |
+| 36 | F000: 4/5, F020: 2, F001r: 3/4, F008r: 2/3, F400/F401: 1 | F008r room 0 EVNT 2. Code: Hero Mode save prompt only. | **Yes, proven statically.** The chain is pull, then the sword's item flow (003_011: node 462 sets 3, node 524 exits to F008r SCEN 7, layer 14 entrance 5), EVNT 1 (sets 38, exits to SCEN 8, entrance 6), EVNT 2. No other SCEN in any stage or room reaches entrances 5 or 6. The pedestal (`SwrdSt`, F008r room 0 layer 0, `dAcOSeatSword_c` subtype 0) starts in its taken state when 3 is set (`checkPlayerHasSword`), and 3/38 are shared, so a receiver never starts the chain (Fi's `NpcKen` there is not decompiled). Consequence: both setters of 198 (jump off the Loftwing; flow 107_50 on F020 layer 2, 107_51 on F000 layer 4) sit only on layers 36 selects before Imprisoned 1, so the receiver cannot dive to the surface; Skyloft also stays on the ceremony-day layer 3, the Sky on 1 or 3 (no island NPCs), and NPC talks in 100-Town, 104-Rival, 108-ShinkanA and 122-Town4 branch on 36. | **Fixed:** shared; a teammate's copy is written once 39 (the receiver's own Wing Ceremony, F000 room 0 EVNT 13, local) is set, so a player before the ceremony keeps the race layers. Cost: a receiver of 3/38 who finishes its ceremony skips its own Zelda flight (F020 layer 3), the night Fi chase (F000 layer 2, Knight Academy layer 2) and the night statue (F008r layer 1, whose two chests are no ssrando check); what those set already arrived with the sword (3, 38, 40, Sailcloth). `world_test` "Layer-selecting flags audit", `test_story_policy.py` `LAYER_HOLDS`. Held log (engine 0147): `story 36 held until 39 is set here`. Also released once 17 or 22 is set here (ceremony layer gone; late-joiner deadlock audit). Not seen live. |
 | 5 | F211: 1, B200: 2, F200 and Eldin stages: 1 (until 48/677/19), F100/F101: 2, B100/B100_1: 2 | B100_1 room 0 EVNT 1 (spring; its `EvntTag` is on spring layer 1, which 83 selects) | Personal by policy. A receiver who never beat Ghirahim has no 5: Eldin Volcano loads its base layer only (layer 1 holds the Mogmas, event tags and enemies) until 48, 677 or 19, and Thrill Digger (F211) stays on 0. Once 206 (granted to all) arrives, B100 and B100_1 load layer 3, without Ghirahim (`BGh`, layers 1/5) or the spring tag. | Live check under risk item 5 (skipped boss): copy of a save after Skyview's shared flags but without 5, walk Eldin. Recovery: fight Ghirahim before the Faron trial. No change: 5 is pinned never shared. |
 | 9 | F300: 2, F300_1-4: 2, F400: 3 | F300_4 room 0 EVNT 20 | Trigger not identified (no event tag in F300_4 tied to it). The harp (item 16), 140 and 141 are shared. | Live check. Without 9: Lanayru Desert on 1 (an `EvntTag`, other enemies) and Temple of Time on 1; no required actor found only on layer 2. F400 is masked by 13/200/133/16. |
 | 138 | F402: 1 | F401 room 1 EVNT 2 | Trigger not identified; 137 (EVNT 7, Fi's intro on arrival) is shared. | Live check. Without 138 and 140 the Sealed Temple loads its base layer only (layer 1 adds Impa's doors, 4 exits, a map mark). 140 (shared) masks it. |
