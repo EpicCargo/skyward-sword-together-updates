@@ -169,8 +169,10 @@ bool sst_world_flag_allowed(unsigned k, unsigned b) {
     // deliberately not announced: a dungeon's scene table can also contain boss-room bits.
     // Sky Keep (table 20) stays per player: its sliding-room panel sets and clears door scene
     // flags from the player's own room layout, and only rises travel (docs/world-sync.md).
+    // 18*128+0x55 is Tentalus' heart container collected flag; the container also stands on the
+    // Sandship deck (D301, not a boss stage), so it would rise there and hide a receiver's own.
     if (k == SST_WORLD_SCENE)
-        return b < SST_WORLD_BITS && b / 128 != 20 && !sst_chest_key_piece(SST_TBOX_CHESTS + b) &&
+        return b < SST_WORLD_BITS && b / 128 != 20 && b != 18 * 128 + 0x55 && !sst_chest_key_piece(SST_TBOX_CHESTS + b) &&
             !sst_chest_heart_pickup(SST_TBOX_CHESTS + b) &&
             !sst_chest_crystal_pickup(SST_TBOX_CHESTS + b) &&
             !sst_chest_saved_reward(SST_TBOX_CHESTS + b);

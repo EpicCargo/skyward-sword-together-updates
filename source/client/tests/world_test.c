@@ -433,7 +433,7 @@ static void check_sky_keep_scene_local(void) {
         assert(!sst_world_flag_allowed(SST_WORLD_SCENE, b));
         assert(!sst_world_learn(&w, SST_WORLD_SCENE, b) && !sst_world_receive(&w, SST_WORLD_SCENE, b, 1));
     }
-    // Neighbouring tables (Sandship 19 and Sky 21) are unchanged.
+    // Neighbouring tables (19 and Sky 21) are unchanged.
     unsigned near = 0;
     for (unsigned b = 19 * 128; b < 22 * 128; b++) near += (b / 128 != 20) && sst_world_flag_allowed(SST_WORLD_SCENE, b);
     assert(near > 200);
@@ -442,8 +442,20 @@ static void check_sky_keep_scene_local(void) {
     assert(sst_world_flag_allowed(SST_WORLD_STORY, 728) && sst_world_flag_allowed(SST_WORLD_STORY, 729) &&
            sst_world_flag_allowed(SST_WORLD_STORY, 730) && sst_world_flag_allowed(SST_WORLD_STORY, 17));
 }
+static void check_tentalus_heart_local(void) {
+    // Tentalus' heart container (HeartCo p1 ffff5552: appear 0x52, collected 0x55) stands in B301
+    // and on the Sandship deck (D301 room 0 layers 9/10); both stages use scene table 18. Taken on
+    // the deck, the collected flag would rise in a non-boss stage and hide the receiver's container.
+    unsigned id = 18 * 128 + 0x55;
+    SstWorld w; memset(&w, 0, sizeof w);
+    assert(!sst_world_flag_allowed(SST_WORLD_SCENE, id));
+    assert(!sst_world_learn(&w, SST_WORLD_SCENE, id) && !sst_world_receive(&w, SST_WORLD_SCENE, id, 1));
+    // Only that bit: its Sandship neighbours still travel.
+    assert(sst_world_flag_allowed(SST_WORLD_SCENE, id - 1) && sst_world_flag_allowed(SST_WORLD_SCENE, id + 1));
+}
 int main(void) {
     check_sky_keep_scene_local();
+    check_tentalus_heart_local();
     check_scene_applied_line();
     check_scene_trace();
     check_pumm_293_without_292();
@@ -974,6 +986,7 @@ int main(void) {
             i == 161 || i == 196 || i == 614 || i == 744 || i == 1511 ||
             (i >= 70 && i <= 75) || i == 102 || i == 103 || i == 104 || i == 106 || (i >= 108 && i <= 115) ||
             i == 2788 || i == 2804 || i == 2807 || i == 32 || i == 718 || i == 1238 || i == 2325 ||
+            i == 18 * 128 + 0x55 || // Tentalus heart container (B301 and the Sandship deck)
             i / 128 == 20; // Sky Keep table stays per player
         assert(sst_world_flag_allowed(SST_WORLD_SCENE, i) == !piece);
         if (piece) assert(!sst_world_receive(&w, SST_WORLD_SCENE, i, 1));
