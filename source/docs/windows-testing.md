@@ -168,7 +168,10 @@ checker and small tests. It needs a MinGW compiler with winpthreads; it creates 
 `python3 scripts/test-windows-network.py` runs them in `build/wine-network-test`, an isolated
 Wine prefix, with two Windows/two Linux peers and both host platforms. Build the Linux C tests
 first. The script initializes the prefix with `wineboot --init`, bounds each test (`--timeout`),
-prints the failing log's tail and stops only that prefix's Wine server after testing. `--list`
+prints the failing log's tail and stops only that prefix's Wine server after testing. A test whose
+log shows Wine's own `wine client error:` (the loader lost wineserver before the test ran) is
+rerun once; any other failure fails at once. Game UDP sockets already ignore ICMP resets
+(`SIO_UDP_CONNRESET` off, `sst_socket_datagram_skippable`). `--list`
 prints the tests and required binaries without running Wine; `--prefix`, `--wine`, `--out` and
 `--native` override paths. CI runs it in the `windows-runtime` job after cross-compiling.
 
