@@ -159,6 +159,10 @@ Fixed: `--package-only --runtime-dir` copied `gamelib-src` from whatever `engine
 
 **Remaining before a real release:** re-freeze and rerun CI with this fix (or release 2f714dc as is), live-queue receipts for that exe (step 4), and the feed signing decision.
 
+### Live queue on d236cac (2026-12-15)
+
+All 28 items ran on the CI exe for d236cac (engine 0001-0141), Windows free memory 13-14 GiB, receipts in `validation/windows-live-20261212.json` (`build_d236cac`). The pass/fail items 1-13, 16, 17, 19, 20, 22 and 24 passed. Item 23 failed because of the harness, not the game: the process-alive check missed a running guest. The research items gave findings, not verdicts: the Gate of Time check (25) and the harp switch (28) were both blocked by the Sealed Temple arrival dialogue, and the void-out (20) never fell because a wall stopped the out-of-bounds place. Engine 0142 (scene-switch trace) and 0143 (place re-assert) plus harness changes address these; reruns on 6f89342 are next. This is a receipt for a test build, not for a release exe.
+
 ## 5. Known limits
 
 - All live testing is two clients on one PC; the connection has no encryption or accounts.

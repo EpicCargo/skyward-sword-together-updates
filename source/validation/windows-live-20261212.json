@@ -161,5 +161,37 @@
       "story_trial_layers": "stopped by the memory guard at layer 3 (Windows free 3068 MiB < 3072 MiB reserve); layers 0-2 recorded"
     },
     "pending": "items 19-25 (25 = Gate of Time 140+340 check) wait for Windows memory"
+  },
+  "build_d236cac": {
+    "build": "d236cac (engine 0001-0141; CI source-tests, windows-runtime, linux-runtime green), ARTIFACT-SHA256 verified",
+    "date": "2026-12-15",
+    "results": {
+      "notices": "pass",
+      "carry": "pass",
+      "death_carry": "pass",
+      "memory-ab": "pass",
+      "udp-blocked": "pass",
+      "carry_warp": "pass",
+      "story_skykeep": "pass",
+      "story_transport": "pass",
+      "story_local_never": "pass",
+      "story_gate_22": "pass",
+      "save_bind": "pass",
+      "quest_hold": "pass",
+      "teleport_refusal": "pass",
+      "defaults": "pass",
+      "enemy_defaults": "pass",
+      "story_trial_layers": "pass (all layers; the 317605a memory stop did not recur)",
+      "carry_pause": "pass",
+      "resume_yield": "pass",
+      "voidout_carry": "finding: no fall. The out-of-bounds place was clamped by the hall wall (Link moved to 3156,-2215, not the target); engine 0143 re-asserts the place, rerun on 6f89342",
+      "bokoblin_hold": "finding (research item, recorded)",
+      "throw_quit": "fail (harness): the alive query missed the guest twice at frame 196 while its log kept running; rerun on 6f89342",
+      "story_gate_340": "finding: 140 opens the F402 room-2 arrival dialogue (Groose / Old One); 340 does not skip it, the gate was not in view. Rerun with SST_GATE_CLEAR_EVENT=1",
+      "story_pillar_48": "finding: 48 is applied on the guest; F300_1 layer 0 -> 1 after reload",
+      "storydump_696": "finding: 696 is a plain bit (word 37 bit 2); a dev-warp into D003_2 plus a walk does not set it (set list 28 842 before and after)",
+      "gate_harp_switch": "finding: host sceneflag table=10 bit=21 id=1301 read back 1; guest held it while in the arrival dialogue (no applied line). Engine 0142 traces, rerun on 6f89342"
+    },
+    "summary": "items 1-13, 16, 17, 19, 20, 22, 24 pass; 21, 25-28 research findings; 23 harness flake"
   }
 }
