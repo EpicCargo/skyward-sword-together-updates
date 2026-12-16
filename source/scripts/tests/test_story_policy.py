@@ -32,7 +32,11 @@ ENCOUNTER = (5, 7, 11, 13, 15, 136, 288, 775)
 # after its own gate is open (341, client/tests/world_test.c "Endgame temple pair").
 ENDGAME_PAIR = (342, 345)
 # A follow-up state must not travel while the completion it follows is held back.
-FOLLOWS = {293: 292, 368: 292, 688: 296}
+FOLLOWS = {293: 292, 688: 296}
+# Not shared without its partner. 368 (Levias' soup delivered) starts the Bilocyte fight and the
+# island stays in its fight state while 368 is set and 200 clear (docs/world-sync.md "Quest flows
+# read 2026-12-16"); 200 is set only by Levias' first talk, which a receiver may never reach.
+PAIRS = {368: 200}
 # Held until the live checks in docs/world-sync.md pass.
 HELD = (292, 293, 294, 296, 399, 581)
 # Opt-in SST_QUEST_HOLD (client/src/sst_world.c quest_holds): collected flag -> completion flags.
@@ -85,6 +89,11 @@ class StoryPolicy(unittest.TestCase):
         for follow, completion in FOLLOWS.items():
             if self.policy.get(completion) != 'shared':
                 self.assertEqual(self.policy.get(follow), 'local', f'{follow} follows {completion}')
+
+    def test_paired_flags_are_never_shared_alone(self):
+        for flag, partner in PAIRS.items():
+            if self.policy.get(flag) == 'shared':
+                self.assertEqual(self.policy.get(partner), 'shared', f'{flag} needs {partner}')
 
     def test_quest_hold_flags_and_releases_reach_every_player(self):
         source = (ROOT / 'client/src/sst_world.c').read_text()
