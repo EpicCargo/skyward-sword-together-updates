@@ -184,7 +184,8 @@ validation/windows-live-20261212.json build_317605a (pending item 25); TSV 349, 
   teammate who received the finished song still has to do it is not known.
 - Risk (Tadtones): the count is personal, the result is shared. If two players each collect some
   groups, it is possible that neither can reach the full count. **One player collects all of
-  them**; the others wait.
+  them**; the others wait. Once one player has them all, a teammate with fewer can still get the
+  song part from the Water Dragon: she checks only the shared "all collected" flag (code).
 - Risk (Life Tree): the seedling and fruit are personal items and the dig spot may be used up for
   everyone. **The player who digs the seedling also plants it, picks the fruit and takes it to
   the Thunder Dragon**, without quitting in between. Others should not dig. An optional guard,
@@ -196,7 +197,8 @@ validation/windows-live-20261212.json build_317605a (pending item 25); TSV 349, 
 - Thunder Dragon's Lightning Round: its heart piece is per player. The Hylian Shield is covered by
   the shared first-shield reward; that route has not been seen live.
 - Checked: *code*. With `SST_QUEST_HOLD=750,794` the flag order is *code* (`world_test`: nothing
-  of the chain is sent before 21/462; then 21, 462, 750, 794 in that order). Tadtones split
+  of the chain is sent before 21/462; then 21, 462, 750, 794 in that order). The Water Dragon
+  deciding by 18, not the count, is *code* (static, decompilation and flow). Tadtones split
   between players, the Life Tree hand-over (dig spot and fruit) and the Bokoblin Base hold are
   *open*.
 

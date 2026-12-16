@@ -346,7 +346,8 @@ gear by receipt, Triforces. The 120 and 22 gates hold. Open risks, most serious 
    See "Carried quest items: per case" below.
 4. **Tadtones (b). No code change; one live check.** 80/81 and 18 are shared; the count is
    personal. One player reaching the full count sets 18 for everyone, so a lone collector is
-   safe. The lock is a split collection: if the note groups are shared scene switches, groups
+   safe. The Water Dragon decides by 18 alone (static, see the recipe), so a low-count
+   teammate who received 18 is not stuck. The lock is a split collection: if the note groups are shared scene switches, groups
    taken by A vanish for B without B's count rising, and nobody can reach the full count. Until
    checked, one player should collect all of them. See the recipe below.
 5. **Skipped boss, later layer (a). No code change.** Boss flags 5, 7, 11, 13, 15 have no TSV
@@ -454,10 +455,23 @@ Live checks (two clients, `SST_TRACE=1`, copies of saves). Run each twice: hold 
    stays.
 
 **Tadtones recipe.** No hold is added: 18 (all collected) is shared and there is no carried item
-to wait for. Whether the Water Dragon checks 18 or the personal count is not in the tree, so a
-low-count player who received 18 is not proven safe; the last step below checks it. The other lock
-is a split collection through scene switches. One run, both clients `SST_TRACE=1`, in flooded Faron
-Woods. Host collects one group: note each `[sst-world] sent kind=2 id=N table=T bit=B` on the
+to wait for. The Water Dragon checks 18, not the count (static, 2026-12-16): her talk entry in
+flooded Faron (flow 204-ForestF3, entry node 16, the node the randomizer re-points as "Talk to
+Water Dragon in Flooded Faron") goes straight to one storyflag branch on 18 (node 19,
+handler 3 = `!getCounterOrFlag`). Flag set: node 21 sets 16, unsets 176 and 55, sets 20 if 19
+and 21 are set, and exits. Flag clear: node 20, the "keep collecting" line. No counter, scene
+flag or item is read on that path. Vanilla has no saved tadtone counter (the randomizer adds its
+own, 953, to gate the completion event) and the randomizer's "Water Dragon's Reward" works with
+the vanilla groups only partly collected. Under 18 the clef game and tadtone actors do not
+initialise (the randomizer patches both to keep them), so a receiver could not collect again
+anyway. A receiver with 18 and a low count gets the part from her, and 16 is shared; no 18 -> 16
+row. Sources (read-only): zeldaret/ss e272dd7 `src/d/d_message.cpp` (`handleBranch`,
+`branchHandler03`), `config/SOUE01/rels/d_t_clef_gameNP/symbols.txt`; ssrando 6ccbac7
+`eventpatches.yaml` (204-ForestF3 index 16/20), `asm/patches/ss_necessary.asm` and
+`custom_funcs.asm` (`d_t_clef_gameNP.rel`), `logic/requirements/Faron.yaml`; the en_US
+204-ForestF3 flow in lepelog/skywardsword-tools 3567e74, decoded in a scratch directory only.
+The remaining lock is a split collection through scene switches. One run, both clients
+`SST_TRACE=1`, in flooded Faron Woods. Host collects one group: note each `[sst-world] sent kind=2 id=N table=T bit=B` on the
 host at the pickup, and whether the joiner logs `[sst-world] received kind=2 id=N ...` and then
 `[sst-world] applied kind=2 id=N table=T bit=B wrote=1` (or `held kind=2 id=N ... reason=R`) for
 the same N. Joiner then collects a different group, same notes the other way. Each checks the
@@ -465,10 +479,7 @@ score sheet. Pass: no group-pickup N reaches the other client, and each can stil
 other's group (the count rises). Fail: the other client applied N and that group is gone while
 its count did not rise; report N, the stage and the layer so the switch can be excluded from
 scene sharing. Neither client should log `applied kind=0 id=18` until one of them has the full
-count. Last step: after one player completes and the other logs `applied kind=0 id=18` with a
-lower count, that player talks to the Water Dragon. Pass: she teaches the song part, and the
-first player logs `applied kind=0 id=16`. Fail: she asks for the notes again; the fix is then an
-opt-in hold row 18 -> 16 (not added). Keep the "one collector" rule until this passes.
+count. Keep the "one collector" rule until this passes.
 
 **Skipped boss recipe.** One client, copy of a save from before Ghirahim in Skyview. Run
 `storyflag 52 1`, `storyflag 69 1`, `storyflag 64 1`, `storyflag 65 1`, then walk to the boss
