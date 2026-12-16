@@ -214,12 +214,15 @@ receipt 5378). -->
 - Checked: the Stone reaching a teammate, and Sky Keep not opening for a team without it:
   *live* (test command). The check on the receiving player's side is *code*. Six of seven
   room-entry steps reached a teammate *live*; one (696, the Fire Sanctuary room) did not arrive in
-  that run. The sharing policy treats 696 exactly like the other six (`world_test`); the cause
-  is unknown (the game did not set it on a dev-warp entry, 696 marks something else, or its game
-  definition is not a plain bit, which the bridge skips). Live queue 27 (2026-12-15): `storydump
-  defs` shows 696 is a plain bit (word 37, bit 2), and a dev-warp into D003_2 plus a short walk
-  does not set it (set list `28 842` before and after), so the game sets 696 elsewhere, not on
-  entering that room. It only marks a visited room. The Triforce pieces and the room-moving puzzle with two players are *open*.
+  that run. The sharing policy treats 696 exactly like the other six (`world_test`). D003_x is
+  Sky Keep (Fire Sanctuary itself is D201/D201_1); 696 is Sky Keep's Fire Sanctuary-themed room,
+  paired with D003_2 "Power Room" by elimination (warps into the other six rooms account for
+  694/695/697/698/699/701, which reached the guest in all eight live runs; 696 never did). `storydump defs` shows 696 is a plain bit (word
+  37, bit 2). The negative result is a test artefact, not proof: warp 255 (D003_2 layer 0 entrance
+  0) spawns Link at y=-2500 with no floor, and he falls into the void and respawns in a loop for
+  the whole step (host log y -2500 to -23000, action 16/55/20; screenshot shows free fall), so he
+  never stood in the room. What sets 696 in normal play is still unconfirmed (no game data was
+  read for this); it only marks a visited room. The Triforce pieces and the room-moving puzzle with two players are *open*.
 
 <!-- Sources: docs/world-sync.md gate 22 in "Late joiner story application", "Later-game story
 policy audit" (17/728-730, 694-701, 420 need live checks; live result 694-701 with 696 missing);
@@ -288,6 +291,8 @@ is played twice or a per-player reward may be lost.
 | 8 | Hylian Shield via the Lightning Round | b | side | Host finishes it; joiner logs the shield receipt and keeps its own heart piece (511 local). |
 | 9 | 696 (Fire Sanctuary room marker) | b | none | Partly done (live queue 27, 2026-12-15): `storydump defs` lists 696 as a plain bit (word 37 bit 2); a dev-warp into D003_2 plus a walk does not set it. Left: find what sets it in normal play (walking in from the Sky Keep map, not a warp). |
 | 9 | Triforce pieces and moving rooms with two players | b | block? | Code audit 2026-12-16: the layout is save array `skykeep_puzzle[9]`, never copied; the panel's door scene flags (table 20) are no longer shared (`check_sky_keep_scene_local`). Recipe, `SST_TRACE=1`, save copies, both in Sky Keep with the map: (1) A slides two rooms. Pass: A logs no `sent kind=2 ... table=20` line and B no `received` or `applied` line with `table=20`; B opens the panel, its layout is unchanged, and every door B walks through matches B's layout. (2) B stands in a room other than the piece's; A takes a piece. Pass: B logs `applied kind=0` for 728, 729 or 730 and item 95/96/97 with no hang, B's panel shows the piece's colour, B can still slide rooms and leave the room it stands in. (3) B then enters the room of that piece. Note whether the piece is still there (a second pickup cutscene) or gone; either is safe if B can leave. (4) After A's third piece B logs 17; B leaves Sky Keep and reaches the ending sequence. Fail: any door into void, a stuck panel, or a room B cannot exit. |
+| 9 | 696 (Sky Keep Fire Sanctuary room marker) | b | none | Plain bit (word 37 bit 2), shared like 694-701. Likely set like its six siblings, on entering Sky Keep's Fire Sanctuary-themed room (D003_2 by elimination); unconfirmed. The earlier "warp does not set it" result is void: warp 255 (e0) drops Link into a fall/void loop and he never lands (live queue 27 and all eight `story_skykeep` runs). Recipe (untested): Sky Keep save, `warp 256` (D003_2 L0 e1; try 257-259 if he falls again) or walk in through the door from a neighbouring room, stand 5 s, `storydump`; pass = 696 in the set list and `applied kind=0 id=696` on the teammate. |
+| 9 | Triforce pieces and moving rooms with two players | b | block? | Two players in Sky Keep: A moves rooms, B checks its own layout still works; each piece: B logs `applied kind=0` for 728/729/730, then 17, and can still reach the ending. |
 | 10 | Ending and credits for each player | b | block? | After the gate, each player plays the final fights and reaches the credits in their own game; note 484/798 on the receiver. |
 | Side | Beedle's cage; Pumm 292/294 | b | side | Recipe 1; [held flags](world-sync.md#the-held-flags) |
 | All | Two PCs, 3-4 players, cutscenes, prop events, reconnect, re-host, Linux | b | various | [COOP-REMAINING.md](../COOP-REMAINING.md) priorities 1, 2, 3, 5, 6, 7, 7a, 7c, 7d, 7f, 7g, 8 |
