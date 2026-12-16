@@ -108,11 +108,17 @@ bool sst_world_pending(const SstWorld *w, unsigned kind, unsigned bit);
 void sst_world_applied(SstWorld *w, unsigned kind, unsigned bit);
 void sst_world_announce(const SstWorld *w);
 // With SST_SHARE_GATE on, a teammate's 340, 132 or 341 stays pending (not written) until 340 is
-// known here; 340 and 341 also wait until 132 is set in this save (`own_132`, read from the save,
+// known here; 340 and 341 also wait until 132 is set in this save (`own_prereq`, read from the save,
 // not a received copy), so 340 never lands alone and strands the player before the second
 // Imprisoned. IDs are walked in ascending order, so 132, 340 and 341 land in one pass. Always
 // false when off, for other IDs and other kinds.
-bool sst_world_gate_held(const SstWorld *w, unsigned kind, unsigned bit, bool own_132);
+// Always on: a teammate's 342/345 (Sealed Temple last layer, set by the scene after the statue
+// falls) stay pending until 341 (gate opened) is set in this save, so a receiver who has not
+// reached the gate keeps its temple layer. `own_prereq` is whether the save has
+// sst_world_held_until(kind, bit) set (the engine reads it; 132 for 340/341, 341 for 342/345).
+bool sst_world_gate_held(const SstWorld *w, unsigned kind, unsigned bit, bool own_prereq);
+// The story ID that must be set in this save before a teammate's copy of `bit` is written, or 0.
+unsigned sst_world_held_until(unsigned kind, unsigned bit);
 
 // Scene-switch rise filter shared by live and offline sampling: only rises against a primed
 // baseline count, and nothing rises during a boss/miniboss encounter or Silent Realm trial.

@@ -241,22 +241,33 @@ story_gate_22; client/src/sst_chest.c sst_chest_key_table (table 20). -->
   the Sealed Temple, not dungeons.
 - Yours: Zelda's awakening and capture in the Sealed Temple, the gate (132/340/341 are local
   unless `SST_SHARE_GATE=1`), Hylia's Realm, Ghirahim, Demise, the ending and the credits.
-  By name, none of the 355 shared story IDs is an ending step. Hylia's Realm (F403), the
+  By name, none of the 357 shared story IDs is an ending step (342/345, below, are the temple state
+  after Sky Keep, before the gate). Hylia's Realm (F403), the
   lowered statue (F406) and Demise's arena (B400) are boss areas: scene switches set there are
   dropped, catch-up and reload refuse them, and story flags are not read there. After B400 the
   boss latch keeps this until the host is out of cutscenes with Link free to move again (code;
   not seen live), so the ending scenes are covered too. A shared ID set in a boss area would
   still be sent after that; by name there is none.
-- Not shared: 342 moves the Sealed Temple to its last layer (7, Groose present). Where the game
-  sets it is unknown: it sits beside 345 in the temple's room 2 event #9, but what that slot
-  means is not calibrated, and the randomizer calls 342 "Beat Sky Keep". 345 (same event) is not
-  shared either.
+- Shared, held until the gate (engine 0147): 342 moves the Sealed Temple to its last layer (7,
+  Groose present, side door to the statue map) and 345 is "Ghirahim attacks the Sealed Temple after
+  Sky Keep". Static evidence (2026-12-16): one event sets both, in F407 (the temple cutscene
+  stage), room 0 EVNT 2 and 3 (story 345/342). The only ways into F407 layer 14 are the exits of
+  the 484 statue scenes (F000 room 0 EVNT 28, F401 room 1 EVNT 15, F406 room 1 EVNT 1). So 342
+  rises at the end of one cutscene chain after the third Triforce piece: statue falls (484), then
+  Ghirahim's attack (345/342), then the temple, where the Groose talk (798) follows on layer 7. It is
+  not the Groose talk, and the F402 layer 6 objects have no event trigger for the attack scene.
+  The randomizer blanks story_flag2 of exactly those two F407 entries ("Sky Keep CS remove
+  Storyflag"), so story_flag2 is set too, as 796 is beside 340.
 - A finished save (completion mark, Hero Mode) is per player: the mod never copies save files,
   only shared story flags, the item list, scene switches and reward receipts.
-- Risk: if 342 is set at the end of Sky Keep or by the statue scene, a teammate who got 17 and
-  484 by sharing never gets it, their temple never reaches layer 7, and they may not reach the
-  gate, the fights or the credits. If it is set by the temple scene, they play that scene
-  themselves (with 798 already set). Nobody knows which.
+- Risk (real, static): a teammate who gets 17, 728-730 and 484 by sharing never plays that chain,
+  so before 0147 they never got 342: their temple stayed on layer 6 (Zelda's crystal, Impa),
+  Hylia's Temple (F404) on layer 1 instead of 2, and the statue map and Horde scene need 342.
+  Holding 484/798 until 342 is set locally would wait forever, since the chain cannot start once
+  17 has arrived. Fix: 342 and 345 travel like 484/798, and a teammate's copy is written only once
+  341 (gate opened) is set in the receiver's own save, so a player who has not reached the gate
+  keeps layers 2-4 (harp, closed gate, strike). Waiting for 133 (third Imprisoned) instead would
+  also keep that fight; owner call, not done. Not seen live.
 - Note: **Sync and catch up** to a teammate in the past Temple of Hylia (F404) is allowed and
   loads their layer. Do not catch up to someone who is further ahead in this segment.
 - Checked: *code* for the list above. Nothing in this segment has been seen in a live run.
@@ -274,17 +285,17 @@ Live check (copies of saves, `SST_TRACE=1`, debug data on for `storyflag` and `s
    which case it was.
 3. Two clients: the receiver is inside a dungeon before Sky Keep. The host takes the third
    Triforce piece and talks to Groose. Pass: the receiver logs `applied kind=0 id=` 17, 728-730,
-   484 and 798, and never 342, 345, 132, 340 or 341; their dungeon still works.
+   484 and 798, and never 132, 340 or 341; 342 and 345 only if their own gate is open (341),
+   otherwise `story 342 held until the gate is open (341)`; their dungeon still works.
 4. The host plays the gate, the fights and the credits, then leaves the session before loading
    its finished file again (a fresh Hero Mode file in the session is the segment 1 late-joiner
    case). Pass: from entering B400 to the title the host logs no `sent kind=2` (story flags
    have no send line), the receiver no `applied kind=0` and no `received kind=2`; catch-up shows "Boss fight" while
    the host is in F403 or B400; at the receiver's next title screen its file has no completion
    mark.
-5. The receiver finishes on their own: Sealed Temple scene, gate, fights, credits and their own
-   finished save. Fail at any step: restore the receiver's backup and report the layer and the
-   step. Owner options then: hold 484 and 798 until 342 is set in the receiver's own game, or
-   let 342 travel with 17.
+5. The receiver finishes on their own: Sealed Temple (layer 7 after `applied kind=0 id=342`),
+   gate, fights, credits and their own finished save. Fail at any step: restore the receiver's
+   backup and report the layer and the step.
 
 <!-- Sources: TSV 484, 798 (342, 345 have no row); client/src/sst_world.c
 sst_world_flag_allowed (bitmap only), sst_world_boss_stage (B*, F403, F406),
@@ -292,7 +303,13 @@ sst_world_catchup_request_allowed; engine runtime/hle/sst_world.c logical_flags 
 skipped in boss areas), boss_latch, tables (encounter rises absorbed), valid_stage and reload (teammate
 layer); docs/world-sync.md "Static data read 2026-12-14" (F402 LYSE 342->7, EVNT #9 345/342,
 F401 EVNT 484) and the 342 rerun (Groose on layer 7); scripts/tests/test_story_policy.py
-ENDGAME_UNSHARED. -->
+ENDGAME_PAIR; client/tests/world_test.c "Endgame temple pair"; engine 0147 (342/345 wait for local
+341). Setter of 342: https://github.com/lepelog/skywardsword-tools at 3567e74 (StageHD F407, F406,
+F401, F000 and F402 room.bzs EVNT/SCEN/LAY, stage.bzs LYSE, read in a scratch folder, nothing
+copied), https://github.com/ssrando/ssrando at 6ccbac7 (patches.yaml F407 "Sky Keep CS remove
+Storyflag", EVNT 2/3 story_flag2), https://github.com/zeldaret/ss at e11b51b
+(include/d/flag/storyflag_map.h 342 "Set after beating Sky Keep ...", 345; EVNT layout in
+include/d/d_bzs_types.h; d_a_obj_door.cpp isLeavingSealedTempleSideDoorPostSkyKeep reads 342). -->
 
 ## Side content that stays per player
 
@@ -347,7 +364,7 @@ is played twice or a per-player reward may be lost.
 | 9 | Triforce pieces and moving rooms with two players | b | block? | Code audit 2026-12-16: the layout is save array `skykeep_puzzle[9]`, never copied; the panel's door scene flags (table 20) are no longer shared (`check_sky_keep_scene_local`). Recipe, `SST_TRACE=1`, save copies, both in Sky Keep with the map: (1) A slides two rooms. Pass: A logs no `sent kind=2 ... table=20` line and B no `received` or `applied` line with `table=20`; B opens the panel, its layout is unchanged, and every door B walks through matches B's layout. (2) B stands in a room other than the piece's; A takes a piece. Pass: B logs `applied kind=0` for 728, 729 or 730 and item 95/96/97 with no hang, B's panel shows the piece's colour, B can still slide rooms and leave the room it stands in. (3) B then enters the room of that piece. Note whether the piece is still there (a second pickup cutscene) or gone; either is safe if B can leave. (4) After A's third piece B logs 17; B leaves Sky Keep and reaches the ending sequence. Fail: any door into void, a stuck panel, or a room B cannot exit. |
 | 9 | 696 (Sky Keep Fire Sanctuary room marker) | b | none | Plain bit (word 37 bit 2), shared like 694-701. Likely set like its six siblings, on entering Sky Keep's Fire Sanctuary-themed room (D003_2 by elimination); unconfirmed. The earlier "warp does not set it" result is void: warp 255 (e0) drops Link into a fall/void loop and he never lands (live queue 27 and all eight `story_skykeep` runs). Recipe (untested): Sky Keep save, `warp 256` (D003_2 L0 e1; try 257-259 if he falls again) or walk in through the door from a neighbouring room, stand 5 s, `storydump`; pass = 696 in the set list and `applied kind=0 id=696` on the teammate. |
 | 9 | Triforce pieces and moving rooms with two players | b | block? | Two players in Sky Keep: A moves rooms, B checks its own layout still works; each piece: B logs `applied kind=0` for 728/729/730, then 17, and can still reach the ending. |
-| 10 | Ending and credits for each player | b | block? | [Segment 10 live check](#10-the-ending) steps 1-5. Code audit 2026-12-16: by name no ending step is shared; the open question is where 342 (Sealed Temple layer 7) is set, and so whether a receiver with 17/484/798 still gets it. Watch: `applied kind=0` only for 17/728-730/484/798, `game selected story layer 7` after the scene, no completion mark before the receiver's own credits. |
+| 10 | Ending and credits for each player | b | block? | [Segment 10 live check](#10-the-ending) steps 1-5. Code audit 2026-12-16: by name no ending step is shared. 342 (Sealed Temple layer 7) is set with 345 by the F407 scene the 484 statue scene exits into (static: F407 EVNT 2/3, the randomizer strips exactly that 342), so a receiver of 17/484/798 never set it; now shared and held until the receiver's own 341 (engine 0147; static, not seen live). Watch: `applied kind=0` for 17/728-730/484/798, and 342/345 once 341 is set (else the `held until the gate is open` line), `game selected story layer 7` after, no completion mark before the receiver's own credits. |
 | Side | Beedle's cage; Pumm 292/294 | b | side | Recipe 1; [held flags](world-sync.md#the-held-flags) |
 | All | Two PCs, 3-4 players, cutscenes, prop events, reconnect, re-host, Linux | b | various | [COOP-REMAINING.md](../COOP-REMAINING.md) priorities 1, 2, 3, 5, 6, 7, 7a, 7c, 7d, 7f, 7g, 8 |
 | All | Save binding default; signing the update feed | c | - | [COOP-REMAINING.md](../COOP-REMAINING.md) 7a, 7d |

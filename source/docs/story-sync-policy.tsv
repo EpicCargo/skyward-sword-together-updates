@@ -163,7 +163,9 @@ id	description	policy	reason
 326	Wyrna's 5 gratitude crystals collected (not the crystals themselves)	reserved-reward	sst_chest_quest_reserved: gratitude crystal quest reward pack; completion travels with the personal reward transaction
 327	Talk to the Headmaster to learn more about the Song of the Hero (he doesn't know anything)	shared	
 329	Sleeping after starting Batreaux quest	shared	
+342	Set after beating Sky Keep (Sealed Temple layer 7); set with 345 by the scene after the statue falls; a receiver writes it once 341 is set locally	shared	
 343	should set after obtaining the BotG, but because of a coding error doesn't	shared	
+345	Ghirahim 3 attacks the Sealed Temple after Sky Keep Cutscene; written with 342 once 341 is set locally	shared	
 349	Past Impa Text before Zelda	shared	
 350	True Master Sword Cutscene	shared	
 360	Batreaux turns human	reserved-reward	sst_chest_quest_reserved: Batreaux Tycoon Wallet and human transformation are one reward transaction

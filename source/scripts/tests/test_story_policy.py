@@ -26,10 +26,11 @@ PATH_GATES = {
 }
 # Boss completions and encounter triggers: each player finishes their own (client/tests/world_test.c).
 ENCOUNTER = (5, 7, 11, 13, 15, 136, 288, 775)
-# Segment 10 (docs/co-op-playthrough.md): 342 picks the Sealed Temple's last layer and 345 sits
-# beside it in that temple event (docs/world-sync.md "Static data read 2026-12-14"). Their setter
-# is unknown, so they stay unshared until the segment 10 live check.
-ENDGAME_UNSHARED = (342, 345)
+# Segment 10 (docs/co-op-playthrough.md): 345/342 are set by the scene after the statue falls
+# (F407), reached only through the 484 chain that a receiver of 17 and 484 never plays. They travel
+# with 17/484/798 so the receiver's Sealed Temple reaches layer 7; the receiver writes them only
+# after its own gate is open (341, client/tests/world_test.c "Endgame temple pair").
+ENDGAME_PAIR = (342, 345)
 # A follow-up state must not travel while the completion it follows is held back.
 FOLLOWS = {293: 292, 368: 292, 688: 296}
 # Held until the live checks in docs/world-sync.md pass.
@@ -72,9 +73,11 @@ class StoryPolicy(unittest.TestCase):
         for flag in ENCOUNTER:
             self.assertNotEqual(self.policy.get(flag), 'shared', flag)
 
-    def test_endgame_temple_flags_are_never_shared(self):
-        for flag in ENDGAME_UNSHARED:
-            self.assertNotEqual(self.policy.get(flag), 'shared', flag)
+    def test_endgame_temple_pair_travels_with_the_triforce(self):
+        for flag in ENDGAME_PAIR:
+            self.assertEqual(self.policy.get(flag), 'shared', flag)
+        for flag in (17, 484, 798):
+            self.assertEqual(self.policy.get(flag), 'shared', flag)
 
     def test_held_flags_and_their_follow_ups_stay_local(self):
         for flag in HELD:

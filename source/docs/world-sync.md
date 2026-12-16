@@ -503,7 +503,9 @@ still has these actors as stubs, so no field is confirmed from code.
   actor then reads 340.
 - **Opening:** beating that Imprisoned (132) moves F402 to layer 4, where the open gate exists.
   The strike reads scene flags 80/81 and leaves 341.
-- **342** marks Sky Keep beaten (the randomizer comment, and the top F400/F402 layer). Never share it.
+- **342** marks Sky Keep beaten (the randomizer comment, and the top F400/F402 layer). It is set
+  with 345 by the F407 scene after the statue falls (co-op-playthrough.md section 10). Shared since
+  engine 0147, but a teammate's copy waits until 341 is set in the receiver's save.
 - **Correction to the bullets below:** 340 and 341 are not only dialogue checks; they are the gate
   states. 149 is not a gate candidate.
 - **Scene flags already travel.** The mod's scene kind covers all 26 tables × 128 bits
@@ -597,7 +599,13 @@ what the files say; the gate's own runtime test is in code and was not read.
   layer 0, which has no gate actor. 342 then picked layer 7.
 - **342 is not a gate flag.** No event flow sets it. It sits in `EVNT` entry `demo01` #9 of room 2,
   as story_flag2 beside 345. It is also the top selector in F400 (342→8, above 16→7), so it marks a
-  late-game state. Sharing it would push every teammate's temple to its last layer. Keep it unshared.
+  late-game state. Sharing it unconditionally would push a teammate who has not reached the gate to
+  the temple's last layer. **Update 2026-12-16:** the same 345/342 pair is in F407 room 0 EVNT 2
+  and 3, the scene every 484 statue scene exits into; the randomizer removes story_flag2 there
+  ("Sky Keep CS remove Storyflag"), which calibrates story_flag2 as also set. A receiver of 17/484
+  never plays it, so 342/345 are now shared and held until the receiver's own 341 (engine 0147;
+  sources in co-op-playthrough.md section 10). The "#N" numbers in this list are exit IDs, not
+  entry indexes (345/342 is index 7 in F402 room 2).
 - **EVNT story_flag1 is the flag a scene leaves behind.** Calibrated in F401: 137 ("Sealed Grounds
   introductory cutscene") on `F401IntroByFay` and 484 ("Goddess Statue falling") are both in
   story_flag1. The role of story_flag2 is not calibrated. F402 room 2 has: #3 340/796, #5 344,
