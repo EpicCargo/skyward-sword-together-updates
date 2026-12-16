@@ -499,7 +499,8 @@ Temple layer 1", Sealed Grounds = scene index 10), `data/patches/eventpatches.ya
 flag"), and `data/patches/stagepatches.yaml` (F402 room 2: 0xFC4A on layer 2 = "Closed Gate of
 Time", 0xFC50 = "Playing BotG SwHrp", 0xFC51 = "Harp Tutorial SwHrp", 0xFC4A on layer 4 = "Open
 GoT"; F403 comment "flag 342 (Beat Sky Keep)"). The SS decomp (https://github.com/zeldaret/ss)
-still has these actors as stubs, so no field is confirmed from code.
+still has these actors as stubs (rechecked 2026-12-16, see "Decomp evidence" below), so no field is
+confirmed from code.
 
 | Actor (room 2) | p1 | Decoded | Evidence |
 | --- | --- | --- | --- |
@@ -576,6 +577,67 @@ Live check (debug data on, copies of saves, `SST_TRACE=1`; replaces the recipe b
    switch stayed pending; a switch is never applied during a cutscene or dialogue). Engine 0142
    trace lines tell the stages apart: host `sent kind=2 id=I`, guest `received kind=2 id=I`, then
    `applied ...` or `held kind=2 id=I ... reason=<event|paused|action|boss|trial|progress|table|backup>`.
+
+#### Decomp evidence for the owner's decision (2026-12-16)
+
+Sources, read only, nothing copied: zeldaret/ss `main` at `e272dd7` (Wii decomp), its open WIP
+PR #263 (`d_t_harp`), and sshd-rando `data/patches/eventpatches.yaml` / `stagepatches.yaml`.
+Grades: **proven** = code or shipped patch says so; **inferred**; **unknown**.
+
+- **No decompiled reader or writer of 340, 341 or the pedestal switch exists.** `src/REL/d/a/obj/`
+  `d_a_obj_sw_harp.cpp` (`SwHrp`; states Wait, OnSwitch, EndDemo), `d_a_obj_time_door_before.cpp`
+  (`TDoorB`; one state, Wait), `d_a_obj_time_door.cpp` (`TDoor`), `d_t_time_door_beam.cpp`,
+  `d_a_npc_old_impa.cpp` and `d_a_b_bigboss*.cpp` hold empty state bodies or none; no source names
+  340/341/796/132. Event flows are game data, so "which flows write 340" stays as recorded above
+  (EVNT row 340+796; Impa's flow in the randomizer). The decomp settles nothing about the gate.
+- **Closest code analogue (inferred for `SwHrp`):** PR #263's `dTgHarp_c::create` reads its scene
+  switch (params low byte) and refuses to spawn when it is already set; its Wait state sets the
+  switch once the harp is played nearby, then deletes itself. If `SwHrp` follows the same family
+  pattern, a pedestal whose switch is already set is gone, and a teammate's shared switch would
+  stop that player's own raise. Not proven: `SwHrp` is a different, undecompiled actor.
+- **Randomizer (proven that the pair works):** with or without its harp skip, sshd-rando sets 340
+  and then 132 in one Impa flow, never 796, and players then strike and open the gate. So a save
+  with 340+132 and no fight is a working state. It never ships 340 without 132.
+- **Pedestal switch ID (inferred):** table 10 is confirmed live (queue 28), but id 1301 there came
+  from the dev `sceneflag` command, not a real Ballad play. `SwHrp` p1 byte 0 is 21 at the gate,
+  29 at the tutorial, 29 on the randomizer's Light Tower pedestal; the gate's byte 2 (0x1d = 29)
+  may be a prerequisite on the tutorial switch (1309) instead of an event link. So 1301 is the
+  likely "done" switch and 1309 the likely "may play here" switch; neither role is confirmed.
+- **Raise chain conflict (unknown):** the randomizer's Impa patch "don't raise the Gate of Time
+  afterwards" sits right after the Ballad is given (flow index 268), which hints the tutorial event
+  itself leads into the raise. That does not match a separate play at the gate pedestal cleanly.
+  Step 2 of the live check below decides it.
+
+What a receiver's game does when a teammate's 340 or 341 arrives (default policy: neither is sent,
+so nothing happens; below is `SST_SHARE_GATE=1`, which sends only 132+340(+341) together):
+
+| Receiver state | With `SST_SHARE_GATE=1` | Grade |
+| --- | --- | --- |
+| (a) has not played the Ballad | 132 and 340 land together (341 too once sent). F402 picks layer 4 (132) on next load: open gate actor, gate strikeable. Skips the Ballad at the gate, the raise scene, 796 and the second Imprisoned. Still owns the Ballad (song 186 is shared) | layer pick proven (static LYSE); actor behaviour inferred from the randomizer |
+| (b) standing in the Sealed Temple | Writes are held during events/cutscenes. The layer is chosen at load, so the closed gate most likely stays until the next room load; whether `TDoorB` polls 340 live is unknown (empty Wait state in the decomp) | inferred / unknown |
+| (c) has not beaten the second Imprisoned | 132 lands first in the same pass, so the fight is skipped and no heart container or reward tied to it is earned (none is known) | proven by the mod's own rule (`sst_world_gate_held`); fight skip inferred |
+| 340 alone (never sent by any policy) | Raised gate, no 796, no fight, no 132; stays on layer 2 with a gate that cannot be targeted | inferred; why 340 is never sent alone |
+
+Options for the owner (none applied here):
+
+1. **Keep local (today's default).** Every player plays the Ballad at their own gate, fights the
+   second Imprisoned and strikes their own gate. Cost: repeats. Open risks: (i) the pedestal switch
+   (1301, maybe 1309) is still shared, so if `SwHrp` behaves like `dTgHarp_c` a teammate who
+   raises first removes the others' pedestals (block, inferred); (ii) by the layer table, 13
+   without 132 gives layer 3, which has no `SwHrp`, so a player who finishes Fire Sanctuary before
+   raising their own gate may have no pedestal left (block, inferred; vanilla order prevents it,
+   co-op order may not).
+2. **`SST_SHARE_GATE=1` on every player.** First raiser's 340 plus the first 132 move the whole team
+   to a raised, strikeable gate, matching the randomizer's shipped 340+132 state. Cost: receivers
+   skip the raise scene and the second Imprisoned. Removes both block risks of option 1 for anyone
+   who has not raised yet, as long as one teammate beats that Imprisoned.
+3. **Make the pedestal switch local (1301, and 1309 if step 2 shows it gates the pedestal).** A
+   bug fix for option 1, not a gate decision: each player keeps a usable pedestal. Cost: nothing
+   known reads 21 except the pedestal itself; a receiver merely does not see a teammate's pedestal
+   as used. Not applied, because no block is proven: run live check step 4 (with a real Ballad play
+   or `sceneflag 10 21 1`) first; if the guest's pedestal then does nothing, exclude 1301 in
+   `sst_world_flag_allowed` with a failing-first case next to `check_scene_trace` in
+   `client/tests/world_test.c`.
 
 #### Static data read 2026-12-14 (game files read only, nothing copied into the tree)
 
