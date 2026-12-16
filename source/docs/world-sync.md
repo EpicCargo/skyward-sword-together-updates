@@ -697,13 +697,16 @@ the same flags as their cutscenes. It does not matter here, because the scene is
 earlier, by its loadzone. zeldaret/ss e272dd7 `src/REL/d/t/d_t_scene_change.cpp` (read):
 `ScChang` is disabled while the story flag in rot.z & 0x7FF is set (`checkDisabled`), and enabled
 only by the flag in rot.x & 0x7FF. Every `ScChang` in the 247 HD rooms was scanned against the
-policy.
+policy. Only the spring, flame and sword-upgrade gates below were judged. The scan also lists
+shared disable flags 17, 19, 23, 29, 80, 88, 130, 140, 170, 325, 342 and 562, which are outside
+this audit. Follow-up: 80 has the same shape (F103_1 EVNT 0 sets 80 and 82, and three F103_1
+loadzones are disabled by 80; 82 is set elsewhere only by 299-Demo).
 
 | Flag | Gate (read) | What the scene does | Result |
 | --- | --- | --- | --- |
 | 463 | B200 room 10 `ScChang` 0xFC27 (SCEN 1, B210 layer 13 entrance 2, EVNT 1: sets 463, no item) is disabled by 463. Its twin 0xFC24 (30 units away, SCEN 0, entrance 0) has no flag. | The arrival cutscene only. The crest (`SngGS`, SCEN 3) plays EVNT 2: item 179 and flow 301_22, which sets 7. | **No loss.** The receiver enters by 0xFC24, skips the arrival cutscene and still strikes the crest. No hold. |
-| 583 | B301 layer 1 `ScChang` 0xFC12 (SCEN 3, B301 layer 13 entrance 4, EVNT 1: sets 583 and 15, item 9) is disabled by 583. B301 has no other route to it. | Nayru's flame. It is the only setter of 15 (Beat Sandship, Sand Sea F301_1 layer 3, Fi/Zelda/fortune teller hints). Flow 401_45 sets nothing else. | **Loss, fixed.** Without the hold a receiver never plays its flame and never sets 15. The White Sword arrives anyway as sword tier 9 (`grant_sword` uses the native item setter, not the ItemGet flow that sets 583). |
-| 350 | F404 room 2 `ScChang` 0xFC1B (SCEN 2, EVNT 0: sets 350, item 14) is enabled by 349 and disabled by 350. | True Master Sword cutscene. It sets only 350 and gives item 14, and both travel. | No progress loss, only the cutscene. Already under live check (b), see the policy list. |
+| 583 | B301 layer 1 `ScChang` 0xFC12 (SCEN 3, B301 layer 13 entrance 4, EVNT 1: sets 583 and 15, item 9) is disabled by 583. B301 has no other route to it. | Nayru's flame. It is the only setter of 15 found (no flow in en_US_hd sets 15). 15 is Beat Sandship: Sand Sea F301_1 layer 3, plus the Fi, Zelda, fortune teller, Gondo, Goron and 402 flow branches. Flow 401_45 sets nothing else. | **Loss, fixed.** Without the hold a receiver never plays its flame and never sets 15. The White Sword arrives anyway as sword tier 9. Inferred: `grant_sword` uses the native item setter (`ITEM_SET_FLAG`), not the ItemGet flow (003_009) that sets 583. The HD setter is not in the decomp, where 583 has only dowsing readers. |
+| 350 | F404 room 2 `ScChang` 0xFC1B (SCEN 2, EVNT 0: sets 350, item 14) is enabled by 349 and disabled by 350. | True Master Sword cutscene. By its EVNT fields it sets only 350 and gives item 14, and both travel (the scene's flows were not read). | No progress loss, only the cutscene. Already under live check (b), see the policy list. |
 
 The flame analogues are already personal: 582 disables B101_1 0xFC0B (Farore's flame, sets 11)
 and 13 disables B201_1 0xFC0A (Din's flame). Skyview's spring EVNT sets 5 (personal).
@@ -728,7 +731,9 @@ Live checks (save copies, `SST_TRACE=1`, `storyflag` test command):
 3. **463/583 pre-set.** Before Scaldera: `storyflag 463 1`, win. Expected: no arrival cutscene,
    the crest still gives the Amber Tablet, and 7 is set. With the hold, a teammate's 583 does not land
    before Tentalus, so live, just check that Nayru's flame plays and 15 is set. `storyflag 583 1`
-   before Tentalus should leave the exit closed (the static result).
+   before Tentalus should leave the exit closed (the static result). Also check that after a
+   teammate's White Sword arrives (`[sst-sword] ... item=9`), `storyflag 583` still reads 0 on a
+   receiver before Tentalus; otherwise the native setter bypasses the hold.
 4. **Tentalus container on the deck.** A beats Tentalus, leaves the container, takes it on the
    deck; no `sent kind=2 id=2389` line is expected (scene 2389 is local). B then beats Tentalus.
    Pass: B's container appears.
