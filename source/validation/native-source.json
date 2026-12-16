@@ -1,7 +1,7 @@
 {
   "base_commit": "506a9bc5aead5fc9598bb8f4a521f3b26f8897e8",
-  "engine_tree": "055d68297b46c85c049e09b57d129f703b6009ed",
-  "engine_patches": 144,
+  "engine_tree": "899571425b370960c05f115a1de02eabbb6debe8",
+  "engine_patches": 145,
   "native_file_sha256": {
     "client/Makefile": "a43c1351a4e1b7e7178592fef754f968ea0a474d9c19c4ed4d7f82bbef43534d",
     "client/src/sst_animation.c": "a0e2799fa417033c65f7d05652e7f4f48e571d9b63b2842f27291f6c92b6fe8c",
@@ -298,6 +298,7 @@
     "engine-patches/0142-SST_TRACE-scene-switch-sent-received-and-held-lines.patch": "6040055918fdf1d9afa2351741f9ada494ba6896721fbebcedb3416ba68b62c1",
     "engine-patches/0143-Test-only-place-writes-the-old-position-too-and-re-a.patch": "96d2ca6a729e720eecd83017603c390e3d05eb7320d05c267519bae0aefcd23b",
     "engine-patches/0144-World-bridge-hold-a-teammate-s-342-345-until-the-gat.patch": "70e79804050c188fce419ef851d5779c14ef9d62fbe7d05fc1dd613a8387089e",
+    "engine-patches/0145-Headless-build-game-finds-the-shipped-game-code-buil.patch": "db24b90726bbd9fdba7ea403a4cdd277224ef63318044885ede2ca12039875b3",
     "engine/runtime/cpu.h": "0e601f6c37ac49ec3b7c7f2f76327f5089e6a58795dffb9f7b2f00cc3e10fe15",
     "engine/runtime/dispatch.c": "2bf304a407f43b6ae4ac361e6bf8df398979ce900e8e4549305bb80487734865",
     "engine/runtime/fnprof.c": "00ac0607ccc8c9b4b914a06d358a01658531b3faff18c693b929aa7cb3ecaf97",
@@ -353,7 +354,7 @@
     "engine/runtime/kernel.c": "963cf7df98f6e93da679a9fa15dab59f66a485b46ae132ca54016480d4057ddb",
     "engine/runtime/kernel.h": "ecd59856663076de1de42bc55e6d2feab658664b184a60ad5e4c308655199e74",
     "engine/runtime/loader.c": "9b132ea8644bfd540cc618ab09d27f766dc4bf66428cabe5f2b94ad4271172f3",
-    "engine/runtime/main.c": "c93af0d09e2993cea0a3a97f7990d12096e3747abc1dd51c4157df124c2715b1",
+    "engine/runtime/main.c": "ae92b5296768933afee6b2a916b5f7b66a370724513c105cd5b916d8b233a0ed",
     "engine/runtime/mods.c": "2d0679adcfaf0b5bc83d617971a936dd5a912364470b3f5892b448e9f63fe982",
     "engine/runtime/mods.h": "20027713be2e0ba1cfffb9236677ebd96810649e58b45afebdbc6cf04d154650",
     "engine/runtime/nvn/astc.c": "251f885f82060dec7093d7537e5a004be1b68ebd2150fabfdaff6d31c3eb535c",
