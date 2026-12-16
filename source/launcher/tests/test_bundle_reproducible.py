@@ -22,6 +22,9 @@ import sst_launcher  # noqa: E402
 _spec = importlib.util.spec_from_file_location('sst_release_dry_run', SOURCE / 'launcher/release.py')
 release = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(release)
+_spec = importlib.util.spec_from_file_location('sst_publish_test_helpers', Path(__file__).with_name('test_publish.py'))
+_publish_tests = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_publish_tests)
 
 PREFIX = 'Skyward Sword Together/'
 ONLINE = {'online/__init__.py': 'sst_online_init.py', 'online/sst_online.py': 'sst_online.py',
@@ -62,6 +65,7 @@ def make_root(root):
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_bytes(data)
     write_fake_pins(root)
+    _publish_tests.write_linux_bundle(root / 'engine/build/skyrecomp')
     # The pinned base-tree generator sources, as git objects of the restored engine (publish.linux_generator).
     try:
         generator = publish.linux_generator(SOURCE)

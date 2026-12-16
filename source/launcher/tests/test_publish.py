@@ -34,6 +34,18 @@ def seed_generator(root,files=None):
  return pins
 
 
+def write_linux_bundle(binary):
+ """The CI linux-runtime artifact layout beside binary: lib/ (fake ELF bytes), licenses/, BUILD-RECEIPT.json."""
+ folder=Path(binary).parent;(folder/'lib').mkdir(parents=True,exist_ok=True)
+ libraries={}
+ for name in publish.LINUX_LIBRARIES:
+  (folder/'lib'/name).write_bytes(b'\x7fELF fake '+name.encode());libraries[name]=sst_launcher.digest(folder/'lib'/name)
+ for name in ('linux-third-party.txt','linux-libraries/FFmpeg/COPYING.LGPLv2.1','linux-libraries/SDL3/LICENSE.txt',
+              'linux-libraries/shaderc/LICENSE','SkyRecomp-LICENSE.txt'):
+  path=folder/'licenses'/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text('notice '+name+'\n')
+ (folder/'BUILD-RECEIPT.json').write_text(json.dumps({'runtime_search_path':'$ORIGIN/lib','binary_sha256':sst_launcher.digest(binary),'bundled_libraries':libraries}))
+
+
 class PublishTests(unittest.TestCase):
  def setUp(self):
   self.temporary=tempfile.TemporaryDirectory(prefix='sst-publish-test-');self.addCleanup(self.temporary.cleanup)
@@ -43,6 +55,7 @@ class PublishTests(unittest.TestCase):
                'docs/windows-package-readme.txt',*release.ONLINE_VERIFIED]:
    path=self.root/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(('fixture '+name).encode())
   self.binaries={name:sst_launcher.digest(self.root/name) for name in ['engine/build/skyrecomp',*release.ONLINE_VERIFIED]}
+  write_linux_bundle(self.root/'engine/build/skyrecomp')
   self.windows=self.root/'windows.zip'
   self.write_windows()
   patcher=mock.patch.dict(publish.LINUX_GENERATOR,seed_generator(self.root),clear=True);patcher.start();self.addCleanup(patcher.stop)
@@ -76,6 +89,41 @@ class PublishTests(unittest.TestCase):
     publish.linux_release(self.root/'engine/build/skyrecomp',self.out,'linked'+str(index),self.root)
    path.unlink();path.write_bytes(data)
   self.assertFalse(self.out.exists())
+
+ def test_linux_zip_is_self_contained(self):
+  entry,manifest=publish.linux_release(self.root/'engine/build/skyrecomp',self.out,'libs',self.root)
+  libraries={'lib/'+name for name in publish.LINUX_LIBRARIES}
+  self.assertTrue(libraries<=manifest['files'].keys())
+  self.assertEqual({n for n in manifest['files'] if n.startswith('lib/')},libraries)
+  self.assertTrue({'licenses/linux-third-party.txt','licenses/linux-libraries/FFmpeg/COPYING.LGPLv2.1','licenses/SkyRecomp-LICENSE.txt'}<=manifest['files'].keys())
+  self.assertNotIn('BUILD-RECEIPT.json',manifest['files'])
+  with zipfile.ZipFile(self.out/entry['url']) as archive:
+   modes={i.filename:(i.external_attr>>16)&0o777 for i in archive.infolist()}
+   self.assertEqual(archive.read('lib/libSDL3.so.0'),b'\x7fELF fake libSDL3.so.0')
+  self.assertTrue(all(modes[n]==0o644 for n in libraries));self.assertEqual(modes['skyrecomp'],0o755)
+  for name in libraries:self.assertEqual(sst_launcher.runtime_file_mode(name,'skyrecomp'),0o644)
+
+ def test_linux_bundle_must_match_its_receipt(self):
+  build=self.root/'engine/build';receipt=build/'BUILD-RECEIPT.json';original=receipt.read_bytes()
+  def refused(index,pattern):
+   with self.assertRaisesRegex(sst_launcher.UpdateError,pattern):
+    publish.linux_release(build/'skyrecomp',self.out,'bad'+str(index),self.root)
+   self.assertFalse((self.out/f'SST-runtime-linux-x86_64-bad{index}.zip').exists())
+  receipt.unlink();refused(0,'BUILD-RECEIPT');receipt.write_bytes(original)
+  data=json.loads(original);data['runtime_search_path']='';receipt.write_text(json.dumps(data));refused(1,'receipt describes');receipt.write_bytes(original)
+  library=build/'lib/libavcodec.so.63';kept=library.read_bytes();library.write_bytes(b'\x7fELF other build');refused(2,'libavcodec');library.write_bytes(kept)
+  library.unlink();refused(3,'libavcodec');library.write_bytes(kept)
+  library.rename(build/'kept');library.symlink_to(build/'kept');refused(4,'libavcodec');library.unlink();(build/'kept').rename(library)
+  (build/'lib/libpostproc.so.59').write_bytes(b'\x7fELF gpl');refused(5,'Unexpected');(build/'lib/libpostproc.so.59').unlink()
+  notice=build/'licenses/linux-libraries/FFmpeg/COPYING.LGPLv2.1';notice.unlink();refused(6,'COPYING.LGPLv2.1');notice.write_text('notice\n')
+  publish.linux_release(build/'skyrecomp',self.out,'good',self.root)
+
+ def test_linux_libraries_are_the_linked_sonames(self):
+  sys.path.insert(0,str(SOURCE/'scripts'))
+  try:import linux_link_interfaces
+  finally:sys.path.remove(str(SOURCE/'scripts'))
+  self.assertEqual(publish.LINUX_LIBRARIES,linux_link_interfaces.SONAMES)
+  self.assertEqual(publish.LINUX_RUNPATH,linux_link_interfaces.RUNTIME_RUNPATH)
 
  def test_linux_ships_network_checker_when_built(self):
   _,manifest=publish.linux_release(self.root/'engine/build/skyrecomp',self.out,'nochecker',self.root)
