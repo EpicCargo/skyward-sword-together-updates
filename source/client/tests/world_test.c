@@ -859,6 +859,25 @@ int main(void) {
         // Ceremony already done (the usual case): taken at once.
         SstWorld done = {0}; memset(wrote, 0, sizeof wrote); wrote[39] = true;
         assert(sst_world_receive(&done, SST_WORLD_STORY, 36, 1)); FI_PASS(done); assert(wrote[36]);
+        // Ceremony gone (joiner_deadlock_test): once 17 or 22 is set here, Skyloft loads 6-9, which
+        // hold neither the ceremony nor a first-dive setter, so 36 lands without 39. A received 22
+        // still pending (its trial grant not here yet) does not count: Skyloft can still load 3.
+        SstWorld gone = {0}; memset(wrote, 0, sizeof wrote);
+        assert(sst_world_receive(&gone, SST_WORLD_STORY, 22, 1) && sst_world_receive(&gone, SST_WORLD_STORY, 36, 1));
+        for (int pass = 0; pass < 3; pass++) {
+            for (unsigned id = 0; id < 1202; id++) { // FI_PASS, with 22 held by its trial gate
+                unsigned need = sst_world_held_until(SST_WORLD_STORY, id);
+                if (id != 22 && sst_world_pending(&gone, SST_WORLD_STORY, id) &&
+                    !sst_world_gate_held(&gone, SST_WORLD_STORY, id, need && wrote[need]))
+                    { sst_world_applied(&gone, SST_WORLD_STORY, id); wrote[id] = true; }
+            }
+        }
+        assert(!wrote[36] && sst_world_pending(&gone, SST_WORLD_STORY, 36));
+        sst_world_applied(&gone, SST_WORLD_STORY, 22); wrote[22] = true; // the trial grant arrives
+        FI_PASS(gone); assert(wrote[36] && !wrote[39]);
+        SstWorld late = {0}; memset(wrote, 0, sizeof wrote);
+        assert(sst_world_receive(&late, SST_WORLD_STORY, 36, 1) && sst_world_receive(&late, SST_WORLD_STORY, 17, 1));
+        FI_PASS(late); assert(wrote[17] && wrote[36]); // 17 is written first (ascending), then 36
 #undef FI_PASS
     }
     {   // Levias pair (docs/world-sync.md "Levias' first talk (200)"): 200 is set only by Levias' first

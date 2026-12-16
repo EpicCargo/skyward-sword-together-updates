@@ -117,7 +117,8 @@ void sst_world_announce(const SstWorld *w);
 // reached the gate keeps its temple layer. `own_prereq` is whether the save has
 // sst_world_held_until(kind, bit) set (the engine reads it; 132 for 340/341, 341 for 342/345).
 // Also always on: a teammate's 36 (Fi / Hero's Tunic) stays pending until 39 (Wing Ceremony done)
-// is set in this save (docs/world-sync.md "Layer-selecting flags audit (2026-12-16)").
+// is set in this save (docs/world-sync.md "Layer-selecting flags audit (2026-12-16)"), or until 17,
+// 22 or a shared 132 is set here (known and not pending): Skyloft then never loads the ceremony.
 // Always on: a teammate's 200 (Levias' first talk) waits until 341 and 132 are set in this save and
 // 19 or 369 is known here (local or received; the talk is then unreachable); 368 waits for 200 here.
 // For 200 `own_prereq` is true only when both held_until and held_also are set (engine 0146).

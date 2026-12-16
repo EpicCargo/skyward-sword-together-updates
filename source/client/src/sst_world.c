@@ -109,6 +109,16 @@ static bool temple_pair(unsigned b) { return b == 342 || b == 345; }
 // pedestal reads 3, so a receiver of 3 never plays it. It waits for the receiver's own Wing
 // Ceremony (39), so a player still before the ceremony keeps the race layers.
 static unsigned layer_hold(unsigned b) { return b == 36 ? 39 : 0; }
+// A shared story flag set in this save: known (learned or received) and no longer pending.
+static bool set_here(const SstWorld *w, unsigned b) {
+    return world_known(w, b) && !(w->pending[SST_WORLD_STORY][b / 8] & (1u << (b % 8)));
+}
+// 36 also lands once the ceremony can no longer load here: F000 picks 17 (8/9), 22 (6/7) or, with
+// SST_SHARE_GATE, 132 (4/5) above 27 (ceremony day, 3), and neither the ceremony (39) nor the race
+// exists on those layers. Without 36 the Sky stays on 3 and both first-dive setters (198: F020
+// layer 2, F000 layer 4) are gone: a fresh save joining a team past Sky Keep could never dive
+// (client/tests/joiner_deadlock_test.c).
+static bool ceremony_gone(const SstWorld *w) { return set_here(w, 17) || set_here(w, 22) || set_here(w, 132); }
 // Levias pair (always shared): 200 is set only by Levias' first talk, which is unreachable once 19
 // or 369 is set. It ranks above 132 and 341 in the Sealed Grounds/Temple tables, so it waits for
 // the gate (341, or the closed-gate layer is skipped) and Imprisoned 2 (132, or its fight is) in
@@ -125,7 +135,7 @@ unsigned sst_world_held_also(unsigned k, unsigned b) {
 }
 bool sst_world_gate_held(const SstWorld *w, unsigned k, unsigned b, bool own_prereq) {
     if (k == SST_WORLD_STORY && temple_pair(b)) return !own_prereq; // the gate is open in this save
-    if (k == SST_WORLD_STORY && layer_hold(b)) return !own_prereq;  // the local step is done
+    if (k == SST_WORLD_STORY && layer_hold(b)) return !own_prereq && !ceremony_gone(w); // done, or unplayable
     if (k == SST_WORLD_STORY && b == 200) return !own_prereq || !(world_known(w, 19) || world_known(w, 369));
     if (k == SST_WORLD_STORY && b == 368) return !own_prereq;
     if (k != SST_WORLD_STORY || b >= 1202 || !(story_gate[b / 8] & (1u << (b % 8)))) return false;

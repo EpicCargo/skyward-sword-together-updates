@@ -35,7 +35,8 @@ ENDGAME_PAIR = (342, 345)
 # shared flag closes for the receiver travels, and the receiver writes it only after its own step.
 # 36 (Fi / Hero's Tunic; Skyloft layer 4, Sky layer 2, Knight Academy 3) is set by the statue scene
 # after the sword pull (F008r room 0 EVNT 2), and the pedestal reads 3, so a receiver of 3 never
-# plays it; it waits for the receiver's own Wing Ceremony (39, F000 room 0 EVNT 13).
+# plays it; it waits for the receiver's own Wing Ceremony (39, F000 room 0 EVNT 13), or for 17/22
+# set in that save, which leave no ceremony layer (client/tests/joiner_deadlock_test.c).
 LAYER_HOLDS = {36: 39}
 # A follow-up state must not travel while the completion it follows is held back.
 FOLLOWS = {293: 292, 688: 296}
@@ -94,7 +95,8 @@ class StoryPolicy(unittest.TestCase):
         source = (ROOT / 'client/src/sst_world.c').read_text()
         for flag, need in LAYER_HOLDS.items():
             self.assertEqual(self.policy.get(flag), 'shared', flag)
-            # The release must be the receiver's own step, never a received copy.
+            # The release must be the receiver's own step, never a received copy (the extra 17/22
+            # release in sst_world_gate_held reads flags written in the receiver's save).
             self.assertNotEqual(self.policy.get(need), 'shared', f'{flag} waits for {need}')
             self.assertIn('b == %d ? %d' % (flag, need), source)
     def test_levias_pair_is_shared_with_its_hold(self):
