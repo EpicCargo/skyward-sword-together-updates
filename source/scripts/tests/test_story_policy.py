@@ -26,9 +26,10 @@ PATH_GATES = {
 }
 # Boss completions and encounter triggers: each player finishes their own (client/tests/world_test.c).
 ENCOUNTER = (5, 7, 11, 13, 15, 136, 288, 775)
-# Segment 10 (docs/co-op-playthrough.md): each player's own Sealed Temple scene sets these; 342
-# picks the temple's last layer (docs/world-sync.md "Static data read 2026-12-14"). Never shared.
-ENDGAME_UNSHARED = (342, 345, 488)
+# Segment 10 (docs/co-op-playthrough.md): 342 picks the Sealed Temple's last layer and 345 sits
+# beside it in that temple event (docs/world-sync.md "Static data read 2026-12-14"). Their setter
+# is unknown, so they stay unshared until the segment 10 live check.
+ENDGAME_UNSHARED = (342, 345)
 # A follow-up state must not travel while the completion it follows is held back.
 FOLLOWS = {293: 292, 368: 292, 688: 296}
 # Held until the live checks in docs/world-sync.md pass.

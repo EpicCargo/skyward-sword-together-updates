@@ -256,10 +256,10 @@ reward is a personal receipt). Silent Realm completions 206-210 and Sky Keep 22 
 
 Needs a live check (do not change without one): Sky Keep Triforce 17/728/729/730 and room flags
 694-701/1098/1120 (b/c), Sky Keep goddess wall 420 (a), True Master Sword 350 and the
-Zelda/Demise follow-ups 349/798 (b), Sealed Grounds statue 484 (b; the post-Triforce statue drop,
-set by F401 EVNT; segment 10 audit and live check in co-op-playthrough.md, 2026-12-16), water basin 677 and escorts 743/744/706 (b), Lanayru SotH ordering 465
-(b), Life Tree 750/794 versus the personal Lightning Round 511 (a), Thunderhead 194 versus scene
-flag 2x20 (c), Pumm chain starts 290/291/367 (b; 293 is local), Beedle cage 476 and Scrapper pickups
+Zelda/Demise follow-ups 349/798 (b), Sealed Grounds statue 484 (b; by name the statue drop after
+the Triforce, in F401 EVNT; segment 10 audit and live check in co-op-playthrough.md, 2026-12-16),
+water basin 677 and escorts 743/744/706 (b), Lanayru SotH ordering 465 (b), Life Tree 750/794
+versus the personal Lightning Round 511 (a), Thunderhead 194 versus scene flag 2x20 (c), Pumm chain starts 290/291/367 (b; 293 is local), Beedle cage 476 and Scrapper pickups
 372/397/673/687 (a), Orielle bird 1082 (a), item-seller stock 127/809 (a), Owlan's wooden shield
 289 (a), and the Lanayru light pillar, which has no reviewed ID while Faron 46 and Eldin 47 are
 shared (c).
