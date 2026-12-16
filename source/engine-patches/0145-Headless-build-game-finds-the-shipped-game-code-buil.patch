@@ -1,0 +1,72 @@
+From 723f777a5fb45b1c474910560ace57009ab6e84d Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 16 Dec 2026 05:05:31 -0500
+Subject: [PATCH] Headless --build-game finds the shipped game code builder
+
+--build-game ran before rt_paths_init(), so rt_resource had no executable
+folder and an installed release always reported the builder as missing.
+Resolve the game folder argument, then initialise the paths, then build.
+---
+ runtime/main.c           | 12 ++++++++++--
+ tools/test_build_game.py | 13 +++++++++++++
+ 2 files changed, 23 insertions(+), 2 deletions(-)
+
+diff --git a/runtime/main.c b/runtime/main.c
+index 6ba1646..491e4f1 100644
+--- a/runtime/main.c
++++ b/runtime/main.c
+@@ -2,6 +2,7 @@
+ #include "gamebuild.h"
+ #include <SDL3/SDL.h>
+ #include <stdbool.h>
++#include <limits.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <stdatomic.h>
+@@ -225,10 +226,17 @@ int main(int argc, char **argv) {
+     setvbuf(stderr, NULL, _IOLBF, 0);
+ #endif
+     // Headless game-library build (tests and CI-free rebuilds): --build-game <game dir> builds skygame for this
+-    // runtime's GAMELIB_ID and exits 0 on success.
++    // runtime's GAMELIB_ID and exits 0 on success. The builder (skygen/, gamelib-src/) is found next to the
++    // executable, which rt_paths_init records; it also enters the data root, so the folder is resolved first.
+     for (int i = 1; i + 1 < argc; i++) if (!strcmp(argv[i], "--build-game")) {
++        static char game[PATH_MAX];  // (realpath writes up to PATH_MAX)
++        if (!realpath(argv[i + 1], game)) {
++            fprintf(stderr, "[build] failed: the game folder %s was not found\n", argv[i + 1]); fflush(stderr);
++            return 1;
++        }
++        rt_paths_init();
+         GameBuildOpts o = {build_cli_progress, gamebuild_default_jobs()}; char why[512] = "";
+-        bool ok = gamebuild_run(argv[i + 1], &o, why, sizeof why);
++        bool ok = gamebuild_run(game, &o, why, sizeof why);
+         fprintf(stderr, "[build] %s%s\n", ok ? "game library built" : "failed: ", ok ? "" : why); fflush(stderr);
+         return ok ? 0 : 1;
+     }
+diff --git a/tools/test_build_game.py b/tools/test_build_game.py
+index 158a44e..feb82fd 100644
+--- a/tools/test_build_game.py
++++ b/tools/test_build_game.py
+@@ -60,6 +60,19 @@ class BuildCacheTest(unittest.TestCase):
+             expected.append((module, int(base, 16)))
+         self.assertEqual(mods, expected)
+ 
++    def test_headless_build_knows_the_executable_folder(self):
++        # --build-game finds skygen/ and gamelib-src/ next to the executable (paths.c rt_resource), which only
++        # rt_paths_init records; it also makes the data root the working folder, so the game folder argument
++        # is resolved first.
++        root = Path(__file__).resolve().parents[1]
++        main = (root / 'runtime/main.c').read_text()
++        body = main[main.index('int main(int argc, char **argv)'):]
++        block = body[body.index('"--build-game"'):]
++        block = block[:block.index('return ok ? 0 : 1;')]
++        self.assertIn('rt_paths_init();', block)
++        self.assertLess(block.index('realpath(argv[i + 1]'), block.index('rt_paths_init();'))
++        self.assertLess(block.index('rt_paths_init();'), block.index('gamebuild_run('))
++
+ 
+ if __name__ == '__main__':
+     unittest.main()
+-- 
+2.43.0
+

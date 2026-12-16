@@ -187,11 +187,10 @@ validation/windows-live-20261212.json build_317605a (pending item 25); TSV 349, 
 - Shared: all three dragon parts and the finished song, the Tadtone quest start and its
   completion, the Life Tree steps.
 - Yours: the Thunderhead boss and any Imprisoned fight, the Tadtone count, the Life Tree seedling and fruit, your items in
-  the Bokoblin Base. Levias' soup delivery is not shared either. A teammate who received the
-  finished song does not need it for the main quest (code: Levias checks the song first), but
-  Pumm may offer only the soup until you deliver it. **Deliver the soup and hear Levias out before
-  the Fire Dragon's part arrives, or not at all**: a later delivery is predicted to leave that
-  player's Levias fight unfinished (live check in world-sync).
+  the Bokoblin Base. Levias' first talk (200) and the soup delivery (368) are shared, but a
+  teammate's copy lands only after you opened the Gate of Time and beat the second Imprisoned, and
+  once the Fire Dragon's part or the finished song is known to you; until then you can meet Levias
+  yourself. Without 200 the Thunder Dragon and the third Imprisoned never appear.
 - Risk (Tadtones): the count is personal, the result is shared. If two players each collect some
   groups, it is possible that neither can reach the full count. **One player collects all of
   them**; the others wait. Once one player has them all, a teammate with fewer can still get the
@@ -213,7 +212,7 @@ validation/windows-live-20261212.json build_317605a (pending item 25); TSV 349, 
   *open*.
 
 <!-- Sources: docs/world-sync.md "Main quest walk" risks 2 and 4, "Tadtones recipe", "Carried quest
-items: per case" (750/794) and live check 5; TSV 16, 18, 19, 21, 80, 81, 170, 368 (local), 369,
+items: per case" (750/794) and live check 5; TSV 16, 18, 19, 21, 80, 81, 170, 200 and 368 (shared, held), 369,
 462, 511 (local), 512, 750, 794; "Protocol 34" shield receipts (items 116-125); docs/beedle-purchases.md (Hylian Shield 125,
 receipt 5378). -->
 
@@ -253,7 +252,7 @@ story_gate_22; client/src/sst_chest.c sst_chest_key_table (table 20). -->
   the Sealed Temple, not dungeons.
 - Yours: Zelda's awakening and capture in the Sealed Temple, the gate (132/340/341 are local
   unless `SST_SHARE_GATE=1`), Hylia's Realm, Ghirahim, Demise, the ending and the credits.
-  By name, none of the 358 shared story IDs is an ending step (342/345, below, are the temple state
+  By name, none of the 360 shared story IDs is an ending step (342/345, below, are the temple state
   after Sky Keep, before the gate). Hylia's Realm (F403), the
   lowered statue (F406) and Demise's arena (B400) are boss areas: scene switches set there are
   dropped, catch-up and reload refuse them, and story flags are not read there. After B400 the
@@ -345,7 +344,7 @@ include/d/d_bzs_types.h; d_a_obj_door.cpp isLeavingSealedTempleSideDoorPostSkyKe
 
 <!-- Sources: docs/world-sync.md "Later-game story policy audit" local table, "The held flags",
 "NPC Gratitude Crystal packs" row, "Carried quest items: per case" and the SST_QUEST_HOLD
-paragraph; TSV 292-296, 368, 476, 477, 511, 688. -->
+paragraph; TSV 292-296, 476, 477, 511, 688. -->
 
 ## If something is stuck
 
@@ -376,7 +375,7 @@ is played twice or a per-player reward may be lost.
 | 8 | Tadtones split between players | b | block? | [Tadtones recipe](world-sync.md#carried-quest-items-per-case) (E2); until then one collector |
 | 8 | Life Tree seedling and fruit | b | block? | Recipe 5 (E4), one run with expected lines; hold `750,794` if it fails; the most serious carried item |
 | 8 | Bokoblin Base hold | b | block? | [Risk 2](world-sync.md#main-quest-walk-risks) |
-| 8 | Soup for the rainbow island after the song arrived | b | side; block? if delivered late | Static 2026-12-16 ([quest flows](world-sync.md#carried-quest-items-per-case)): 368 is Levias' fight start; Levias checks 369 before 200/368, nothing on the song path reads 368, but Pumm offers only the soup while 368 is clear. Predicted: a delivery after 19 leaves 368 set and 200 clear, so the fight state stays. Rule: deliver before 19 arrives or never. Left: the world-sync live check (`storyflag 19 1`, deliver, win, `storydump` for 200, re-enter, Pumm); joiner with 369 and no 368/200 reaches the Skyloft trial. Candidate fix if confirmed: write 368 and 200 locally when 19 or 369 is applied. |
+| 8 | Soup for the rainbow island after the song arrived; Levias' first talk (200) | b | fixed, live check left | Static 2026-12-16 ([quest flows](world-sync.md#carried-quest-items-per-case)): 200 picks the Thunder Dragon (F302) and Imprisoned 3 (F401) layers and the Water Dragon's song talk, and is set only by Levias' first talk, unreachable after 19/369. Fix: 200 and 368 shared; 200 lands once 341 and 132 are set locally and 19 or 369 is known, 368 after 200 (world_test "Levias pair", engine 0146). Left: the world-sync live check (receiver with 341/132 gets 200/368 when 19 arrives; no Bilocyte, Pumm normal, Thunder Dragon and Imprisoned 3 present). |
 | 8 | Hylian Shield via the Lightning Round | b | side | Host finishes it; joiner logs the shield receipt and keeps its own heart piece (511 local). |
 | 9 | 696 (Fire Sanctuary room marker) | b | none | Partly done (live queue 27, 2026-12-15): `storydump defs` lists 696 as a plain bit (word 37 bit 2); a dev-warp into D003_2 plus a walk does not set it. Left: find what sets it in normal play (walking in from the Sky Keep map, not a warp). |
 | 9 | Triforce pieces and moving rooms with two players | b | block? | Code audit 2026-12-16: the layout is save array `skykeep_puzzle[9]`, never copied; the panel's door scene flags (table 20) are no longer shared (`check_sky_keep_scene_local`). Recipe, `SST_TRACE=1`, save copies, both in Sky Keep with the map: (1) A slides two rooms. Pass: A logs no `sent kind=2 ... table=20` line and B no `received` or `applied` line with `table=20`; B opens the panel, its layout is unchanged, and every door B walks through matches B's layout. (2) B stands in a room other than the piece's; A takes a piece. Pass: B logs `applied kind=0` for 728, 729 or 730 and item 95/96/97 with no hang, B's panel shows the piece's colour, B can still slide rooms and leave the room it stands in. (3) B then enters the room of that piece. Note whether the piece is still there (a second pickup cutscene) or gone; either is safe if B can leave. (4) After A's third piece B logs 17; B leaves Sky Keep and reaches the ending sequence. Fail: any door into void, a stuck panel, or a room B cannot exit. |

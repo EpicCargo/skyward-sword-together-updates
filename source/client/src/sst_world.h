@@ -118,9 +118,14 @@ void sst_world_announce(const SstWorld *w);
 // sst_world_held_until(kind, bit) set (the engine reads it; 132 for 340/341, 341 for 342/345).
 // Also always on: a teammate's 36 (Fi / Hero's Tunic) stays pending until 39 (Wing Ceremony done)
 // is set in this save (docs/world-sync.md "Layer-selecting flags audit (2026-12-16)").
+// Always on: a teammate's 200 (Levias' first talk) waits until 341 and 132 are set in this save and
+// 19 or 369 is known here (local or received; the talk is then unreachable); 368 waits for 200 here.
+// For 200 `own_prereq` is true only when both held_until and held_also are set (engine 0146).
 bool sst_world_gate_held(const SstWorld *w, unsigned kind, unsigned bit, bool own_prereq);
 // The story ID that must be set in this save before a teammate's copy of `bit` is written, or 0.
 unsigned sst_world_held_until(unsigned kind, unsigned bit);
+// A second story ID that must also be set in this save (132 for 200), or 0.
+unsigned sst_world_held_also(unsigned kind, unsigned bit);
 
 // Scene-switch rise filter shared by live and offline sampling: only rises against a primed
 // baseline count, and nothing rises during a boss/miniboss encounter or Silent Realm trial.

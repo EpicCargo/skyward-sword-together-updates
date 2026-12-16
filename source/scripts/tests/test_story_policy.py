@@ -41,7 +41,8 @@ LAYER_HOLDS = {36: 39}
 FOLLOWS = {293: 292, 688: 296}
 # Not shared without its partner. 368 (Levias' soup delivered) starts the Bilocyte fight and the
 # island stays in its fight state while 368 is set and 200 clear (docs/world-sync.md "Quest flows
-# read 2026-12-16"); 200 is set only by Levias' first talk, which a receiver may never reach.
+# read 2026-12-16"). Both travel; a teammate's 368 is written only after 200 in this save
+# (client/tests/world_test.c "Levias pair").
 PAIRS = {368: 200}
 # Held until the live checks in docs/world-sync.md pass.
 HELD = (292, 293, 294, 296, 399, 581)
@@ -96,6 +97,15 @@ class StoryPolicy(unittest.TestCase):
             # The release must be the receiver's own step, never a received copy.
             self.assertNotEqual(self.policy.get(need), 'shared', f'{flag} waits for {need}')
             self.assertIn('b == %d ? %d' % (flag, need), source)
+    def test_levias_pair_is_shared_with_its_hold(self):
+        # 200 (Levias' first talk) picks the layers with the Thunder Dragon and Imprisoned 3; a
+        # receiver of 19/369 can no longer reach that talk. Held for 341 and 132 (engine 0146).
+        for flag in (200, 368):
+            self.assertEqual(self.policy.get(flag), 'shared', flag)
+        source = (ROOT / 'client/src/sst_world.c').read_text()
+        self.assertRegex(source, r'\|\| b == 200\) return 341')
+        self.assertRegex(source, r'b == 200 \? 132')
+        self.assertRegex(source, r'b == 368\) return 200')
 
     def test_held_flags_and_their_follow_ups_stay_local(self):
         for flag in HELD:
