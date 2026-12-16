@@ -26,6 +26,10 @@ PATH_GATES = {
 }
 # Boss completions and encounter triggers: each player finishes their own (client/tests/world_test.c).
 ENCOUNTER = (5, 7, 11, 13, 15, 136, 288, 775)
+# Segment 10 (docs/co-op-playthrough.md): 342 picks the Sealed Temple's last layer and 345 sits
+# beside it in that temple event (docs/world-sync.md "Static data read 2026-12-14"). Their setter
+# is unknown, so they stay unshared until the segment 10 live check.
+ENDGAME_UNSHARED = (342, 345)
 # A follow-up state must not travel while the completion it follows is held back.
 FOLLOWS = {293: 292, 368: 292, 688: 296}
 # Held until the live checks in docs/world-sync.md pass.
@@ -66,6 +70,10 @@ class StoryPolicy(unittest.TestCase):
 
     def test_encounter_flags_are_never_shared(self):
         for flag in ENCOUNTER:
+            self.assertNotEqual(self.policy.get(flag), 'shared', flag)
+
+    def test_endgame_temple_flags_are_never_shared(self):
+        for flag in ENDGAME_UNSHARED:
             self.assertNotEqual(self.policy.get(flag), 'shared', flag)
 
     def test_held_flags_and_their_follow_ups_stay_local(self):

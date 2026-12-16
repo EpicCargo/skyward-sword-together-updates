@@ -235,14 +235,64 @@ story_gate_22; client/src/sst_chest.c sst_chest_key_table (table 20). -->
 
 ## 10. The ending
 
-- Shared: the Goddess Statue falling and the step with Groose after Zelda is taken.
-- Yours: everything from the gate onwards. The final fights are boss areas, so nothing is shared
-  there and each player finishes them and sees the credits alone.
-- Risk: as in segment 7, each player opens and walks through the gate in their own game.
-- Checked: *open*. Nothing in this segment has been seen in a live run.
+- Shared: 484 (by name the Goddess Statue falling onto the Sealed Grounds after the Triforce)
+  and 798 (the talk with Groose after Zelda is taken). Both come before the gate. They reach a
+  teammate wherever they are, also mid-dungeon; by name they only change the Sealed Grounds and
+  the Sealed Temple, not dungeons.
+- Yours: Zelda's awakening and capture in the Sealed Temple, the gate (132/340/341 are local
+  unless `SST_SHARE_GATE=1`), Hylia's Realm, Ghirahim, Demise, the ending and the credits.
+  By name, none of the 355 shared story IDs is an ending step. Hylia's Realm (F403), the
+  lowered statue (F406) and Demise's arena (B400) are boss areas: scene switches set there are
+  dropped, catch-up and reload refuse them, and story flags are not read there. After B400 the
+  boss latch keeps this until the host is out of cutscenes with Link free to move again (code;
+  not seen live), so the ending scenes are covered too. A shared ID set in a boss area would
+  still be sent after that; by name there is none.
+- Not shared: 342 moves the Sealed Temple to its last layer (7, Groose present). Where the game
+  sets it is unknown: it sits beside 345 in the temple's room 2 event #9, but what that slot
+  means is not calibrated, and the randomizer calls 342 "Beat Sky Keep". 345 (same event) is not
+  shared either.
+- A finished save (completion mark, Hero Mode) is per player: the mod never copies save files,
+  only shared story flags, the item list, scene switches and reward receipts.
+- Risk: if 342 is set at the end of Sky Keep or by the statue scene, a teammate who got 17 and
+  484 by sharing never gets it, their temple never reaches layer 7, and they may not reach the
+  gate, the fights or the credits. If it is set by the temple scene, they play that scene
+  themselves (with 798 already set). Nobody knows which.
+- Note: **Sync and catch up** to a teammate in the past Temple of Hylia (F404) is allowed and
+  loads their layer. Do not catch up to someone who is further ahead in this segment.
+- Checked: *code* for the list above. Nothing in this segment has been seen in a live run.
 
-<!-- Sources: TSV 484, 798; client/src/sst_world.c sst_world_boss_stage (B* stages, F403, F406);
-docs/world-sync.md "Later-game story policy audit" (349/798/484 need live checks). -->
+Live check (copies of saves, `SST_TRACE=1`, debug data on for `storyflag` and `storydump`):
+
+1. Where 342 rises, one client, normal play from a save before the third Triforce piece:
+   `storydump` after the third piece, after the statue scene, on entering the Sealed Temple and
+   after the capture scene. Note the step at which 342 (and 345) first appear.
+2. Quick, one client: a save with the gate open in your own game (132, 341) but before Sky
+   Keep. `storyflag 17 1`, `728 1`, `729 1`, `730 1`, `484 1`, `798 1`, then warp to the Sealed
+   Temple (F402 room 2). Note `game selected story layer N`. Pass: Zelda's awakening and capture
+   scene plays, the layer is 7 afterwards, `storydump` shows 342, and the gate leads to the
+   past. If the scene does not play: `storyflag 342 1`, reload the area, try again, and record
+   which case it was.
+3. Two clients: the receiver is inside a dungeon before Sky Keep. The host takes the third
+   Triforce piece and talks to Groose. Pass: the receiver logs `applied kind=0 id=` 17, 728-730,
+   484 and 798, and never 342, 345, 132, 340 or 341; their dungeon still works.
+4. The host plays the gate, the fights and the credits, then leaves the session before loading
+   its finished file again (a fresh Hero Mode file in the session is the segment 1 late-joiner
+   case). Pass: from entering B400 to the title the host logs no `sent kind=2` (story flags
+   have no send line), the receiver no `applied kind=0` and no `received kind=2`; catch-up shows "Boss fight" while
+   the host is in F403 or B400; at the receiver's next title screen its file has no completion
+   mark.
+5. The receiver finishes on their own: Sealed Temple scene, gate, fights, credits and their own
+   finished save. Fail at any step: restore the receiver's backup and report the layer and the
+   step. Owner options then: hold 484 and 798 until 342 is set in the receiver's own game, or
+   let 342 travel with 17.
+
+<!-- Sources: TSV 484, 798 (342, 345 have no row); client/src/sst_world.c
+sst_world_flag_allowed (bitmap only), sst_world_boss_stage (B*, F403, F406),
+sst_world_catchup_request_allowed; engine runtime/hle/sst_world.c logical_flags (story walk
+skipped in boss areas), boss_latch, tables (encounter rises absorbed), valid_stage and reload (teammate
+layer); docs/world-sync.md "Static data read 2026-12-14" (F402 LYSE 342->7, EVNT #9 345/342,
+F401 EVNT 484) and the 342 rerun (Groose on layer 7); scripts/tests/test_story_policy.py
+ENDGAME_UNSHARED. -->
 
 ## Side content that stays per player
 
@@ -297,7 +347,7 @@ is played twice or a per-player reward may be lost.
 | 9 | Triforce pieces and moving rooms with two players | b | block? | Code audit 2026-12-16: the layout is save array `skykeep_puzzle[9]`, never copied; the panel's door scene flags (table 20) are no longer shared (`check_sky_keep_scene_local`). Recipe, `SST_TRACE=1`, save copies, both in Sky Keep with the map: (1) A slides two rooms. Pass: A logs no `sent kind=2 ... table=20` line and B no `received` or `applied` line with `table=20`; B opens the panel, its layout is unchanged, and every door B walks through matches B's layout. (2) B stands in a room other than the piece's; A takes a piece. Pass: B logs `applied kind=0` for 728, 729 or 730 and item 95/96/97 with no hang, B's panel shows the piece's colour, B can still slide rooms and leave the room it stands in. (3) B then enters the room of that piece. Note whether the piece is still there (a second pickup cutscene) or gone; either is safe if B can leave. (4) After A's third piece B logs 17; B leaves Sky Keep and reaches the ending sequence. Fail: any door into void, a stuck panel, or a room B cannot exit. |
 | 9 | 696 (Sky Keep Fire Sanctuary room marker) | b | none | Plain bit (word 37 bit 2), shared like 694-701. Likely set like its six siblings, on entering Sky Keep's Fire Sanctuary-themed room (D003_2 by elimination); unconfirmed. The earlier "warp does not set it" result is void: warp 255 (e0) drops Link into a fall/void loop and he never lands (live queue 27 and all eight `story_skykeep` runs). Recipe (untested): Sky Keep save, `warp 256` (D003_2 L0 e1; try 257-259 if he falls again) or walk in through the door from a neighbouring room, stand 5 s, `storydump`; pass = 696 in the set list and `applied kind=0 id=696` on the teammate. |
 | 9 | Triforce pieces and moving rooms with two players | b | block? | Two players in Sky Keep: A moves rooms, B checks its own layout still works; each piece: B logs `applied kind=0` for 728/729/730, then 17, and can still reach the ending. |
-| 10 | Ending and credits for each player | b | block? | After the gate, each player plays the final fights and reaches the credits in their own game; note 484/798 on the receiver. |
+| 10 | Ending and credits for each player | b | block? | [Segment 10 live check](#10-the-ending) steps 1-5. Code audit 2026-12-16: by name no ending step is shared; the open question is where 342 (Sealed Temple layer 7) is set, and so whether a receiver with 17/484/798 still gets it. Watch: `applied kind=0` only for 17/728-730/484/798, `game selected story layer 7` after the scene, no completion mark before the receiver's own credits. |
 | Side | Beedle's cage; Pumm 292/294 | b | side | Recipe 1; [held flags](world-sync.md#the-held-flags) |
 | All | Two PCs, 3-4 players, cutscenes, prop events, reconnect, re-host, Linux | b | various | [COOP-REMAINING.md](../COOP-REMAINING.md) priorities 1, 2, 3, 5, 6, 7, 7a, 7c, 7d, 7f, 7g, 8 |
 | All | Save binding default; signing the update feed | c | - | [COOP-REMAINING.md](../COOP-REMAINING.md) 7a, 7d |
