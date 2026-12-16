@@ -128,8 +128,10 @@ def main(argv=None):
             if missing:
                 print(f"--- {label} log tail ---\n{harness.tail(log)}\n---", file=sys.stderr, flush=True)
                 raise RuntimeError(f"{label}: output lacks {missing!r}; see {log}")
+            notes = [line.strip() for line in log.read_text(errors="replace").splitlines()
+                     if line.startswith(("process code page", "note:", "skipped:"))]
             summary.append(label)
-            print(label, "PASS", flush=True)
+            print(label, "PASS" + "".join(f"\n  {note}" for note in notes), flush=True)  # which code page ran, what was skipped
         write_summary()
     except BaseException as error:
         write_summary(str(error))
