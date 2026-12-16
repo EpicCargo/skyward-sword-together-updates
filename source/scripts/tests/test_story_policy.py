@@ -26,6 +26,12 @@ PATH_GATES = {
 }
 # Boss completions and encounter triggers: each player finishes their own (client/tests/world_test.c).
 ENCOUNTER = (5, 7, 11, 13, 15, 136, 288, 775)
+# Boss-skip audit (docs/world-sync.md, 2026-12-16): flags that pick a boss-room or spring layer
+# (B100 83/67, B101 648, B201 84, B300 812) or are set only by a boss's own intro, spring or flame
+# event (466, 464, 686, 189, 582; 463 from the Earth Temple spring is shared, see the audit), and
+# the Imprisoned/Horde defeats (131, 133, 134). Sharing one would skip that fight, its heart
+# container or its cutscene for a receiver who never played it.
+BOSS_PERSONAL = (67, 83, 84, 131, 133, 134, 189, 464, 466, 582, 648, 686, 812)
 # Segment 10 (docs/co-op-playthrough.md): 345/342 are set by the scene after the statue falls
 # (F407), reached only through the 484 chain that a receiver of 17 and 484 never plays. They travel
 # with 17/484/798 so the receiver's Sealed Temple reaches layer 7; the receiver writes them only
@@ -83,6 +89,10 @@ class StoryPolicy(unittest.TestCase):
 
     def test_encounter_flags_are_never_shared(self):
         for flag in ENCOUNTER:
+            self.assertNotEqual(self.policy.get(flag), 'shared', flag)
+
+    def test_boss_layer_and_event_flags_are_never_shared(self):
+        for flag in BOSS_PERSONAL:
             self.assertNotEqual(self.policy.get(flag), 'shared', flag)
 
     def test_endgame_temple_pair_travels_with_the_triforce(self):
