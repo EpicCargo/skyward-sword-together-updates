@@ -376,8 +376,8 @@ gear by receipt, Triforces. The 120 and 22 gates hold. Open risks, most serious 
    personal heart container (item 93, which has no reward transaction: `docs/protocol.md`).
    Holding the post-boss flags behind the personal boss flag is refused: it would turn a lost
    heart container into a progress block for that player. Progress itself continues. Per-boss
-   results: "Boss-skip audit (2026-12-16)" (206 before a player's own Skyview spring can also cost
-   Scaldera's container).
+   results: "Boss-skip audit (2026-12-16)" (no permanent loss found statically; Scaldera's room is
+   empty until the player's own Skyview spring sets 5).
 6. **Lanayru pillar (c, minor).** 46 and 47 are shared; the Lanayru pillar has no reviewed ID
    (48 by position, unconfirmed). Each player owns the Amber Tablet (item 179) and can place it,
    so this is a repeat step, not a lock. Check: `storyflag 48 1` on a save without the pillar.
@@ -621,7 +621,7 @@ wins (as in the F402 read below). "Local" means no TSV row or `local`.
 | ID | Layers (stage: layer) | Only setter | Can a receiver skip it? | Result |
 | --- | --- | --- | --- | --- |
 | 36 | F000: 4/5, F020: 2, F001r: 3/4, F008r: 2/3, F400/F401: 1 | F008r room 0 EVNT 2. Code: Hero Mode save prompt only. | **Yes, proven statically.** The chain is pull, then the sword's item flow (003_011: node 462 sets 3, node 524 exits to F008r SCEN 7, layer 14 entrance 5), EVNT 1 (sets 38, exits to SCEN 8, entrance 6), EVNT 2. No other SCEN in any stage or room reaches entrances 5 or 6. The pedestal (`SwrdSt`, F008r room 0 layer 0, `dAcOSeatSword_c` subtype 0) starts in its taken state when 3 is set (`checkPlayerHasSword`), and 3/38 are shared, so a receiver never starts the chain (Fi's `NpcKen` there is not decompiled). Consequence: both setters of 198 (jump off the Loftwing; flow 107_50 on F020 layer 2, 107_51 on F000 layer 4) sit only on layers 36 selects before Imprisoned 1, so the receiver cannot dive to the surface; Skyloft also stays on the ceremony-day layer 3, the Sky on 1 or 3 (no island NPCs), and NPC talks in 100-Town, 104-Rival, 108-ShinkanA and 122-Town4 branch on 36. | **Fixed:** shared; a teammate's copy is written once 39 (the receiver's own Wing Ceremony, F000 room 0 EVNT 13, local) is set, so a player before the ceremony keeps the race layers. Cost: a receiver of 3/38 who finishes its ceremony skips its own Zelda flight (F020 layer 3), the night Fi chase (F000 layer 2, Knight Academy layer 2) and the night statue (F008r layer 1, whose two chests are no ssrando check); what those set already arrived with the sword (3, 38, 40, Sailcloth). `world_test` "Layer-selecting flags audit", `test_story_policy.py` `LAYER_HOLDS`. Held log (engine 0147): `story 36 held until 39 is set here`. Also released once 17 or 22 is set here (ceremony layer gone; late-joiner deadlock audit). Not seen live. |
-| 5 | F211: 1, B200: 2, F200 and Eldin stages: 1 (until 48/677/19), F100/F101: 2, B100/B100_1: 2 | B100_1 room 0 EVNT 1 (spring; its `EvntTag` is on spring layer 1, which 83 selects) | Personal by policy. A receiver who never beat Ghirahim has no 5: Eldin Volcano loads its base layer only (layer 1 holds the Mogmas, event tags and enemies) until 48, 677 or 19, and Thrill Digger (F211) stays on 0. Once 206 (granted to all) arrives, B100 and B100_1 load layer 3, without Ghirahim (`BGh`, layers 1/5) or the spring tag. | Live check under risk item 5 (skipped boss): copy of a save after Skyview's shared flags but without 5, walk Eldin. Recovery: fight Ghirahim before the Faron trial. No change: 5 is pinned never shared. |
+| 5 | F211: 1, B200: 2, F200 and Eldin stages: 1 (until 48/677/19), F100/F101: 2, B100/B100_1: 2 | B100_1 room 0 EVNT 1 (spring; entrance 1, reached through SCEN 2 from the crest, see "Boss-skip audit") | Personal by policy. A receiver who never beat Ghirahim has no 5: Eldin Volcano loads its base layer only (layer 1 holds the Mogmas, event tags and enemies) until 48, 677 or 19, and Thrill Digger (F211) stays on 0. Once 206 (granted to all) arrives, B100 and B100_1 load layer 3, without Ghirahim (`BGh`, layers 1/5); the intro and the crest most likely still lead to the fight and to EVNT 1 (inferred, see "Boss-skip audit"). | Live check under risk item 5 (skipped boss): copy of a save after Skyview's shared flags but without 5, walk Eldin. Recovery: beat Ghirahim 1 and strike the spring crest, most likely also after 206 (Boss-skip audit, live check 1). No change: 5 is pinned never shared. |
 | 9 | F300: 2, F300_1-4: 2, F400: 3 | F300_4 room 0 EVNT 20 | Trigger not identified (no event tag in F300_4 tied to it). The harp (item 16), 140 and 141 are shared. | Live check. Without 9: Lanayru Desert on 1 (an `EvntTag`, other enemies) and Temple of Time on 1; no required actor found only on layer 2. F400 is masked by 13/200/133/16. |
 | 138 | F402: 1 | F401 room 1 EVNT 2 | Trigger not identified; 137 (EVNT 7, Fi's intro on arrival) is shared. | Live check. Without 138 and 140 the Sealed Temple loads its base layer only (layer 1 adds Impa's doors, 4 exits, a map mark). 140 (shared) masks it. |
 | 4 | D100: 1 | F101 room 0 EVNT 3 | Trigger not identified. | Live check. Without 4 and 206 Skyview has no layer 1 (its enemies and gates). 206 masks it. |
@@ -663,25 +663,32 @@ Code facts (read): every `B*` stage is a boss stage (`sst_world_boss_stage`), so
 rises from a boss room or spring (heart container pickups, boss doors, spring doors stay
 personal). Story flags set there still travel if shared. Boss flags 5, 7, 11, 13, 15 are encounter
 IDs. Flame swords travel as checked sword tiers, tablets as items. 206 reaches every player
-through the trial grant (engine), not the story table, so no `sst_world_held_until` row can hold it.
+through the trial grant (engine); the story path refuses 206-210 (`sst_chest_trial_reserved` in
+`sst_world_flag_allowed`), so no `sst_world_held_until` row can hold it.
+
+Triggers (read: PLY, SCEN, EVNT and object params; inferred: what the params mean). A PLY's cutscene
+byte names the EVNT its entrance plays, a `ScChang`/`SngGS` byte names a SCEN, an `EvntTag` low byte
+an EVNT. B100 `TgDefea` p1 `..65` (boss-defeat flag 0x65) matches `HeartCo` p1 `6665`, so a heart
+container's low byte is its appear flag and the next byte its collected flag (0x66).
 
 | Boss | Receivable flags in its boss/spring LYSE | Fight, heart container, scene | Result |
 | --- | --- | --- | --- |
-| Ghirahim 1 (B100, spring B100_1) | 206 (trial grant): B100 3, B100_1 3. 65 (shared): B100_1 4. | `BGh` only on B100 1 (83) and 5 (boss rush). The first fight is forced: B100 EVNT 0 (sets 466, local) exits by SCEN 2 to B100 layer 1, whatever LYSE says; whether EVNT 0 still fires with 206 is not readable (inferred: yes, it hangs on 466). The heart container is also on B100 layer 3 (the Skyview 2 Stalfos) with p1 `66df`: same high byte 0x66 as layers 1/2/4 (`6665`), low byte = that layer's `DieTag` flag 0xdf, so it is most likely re-offered after the Stalfos (inferred). Spring: EVNT 1 sets 5; its trigger is not on layer 3/4 (read for the tags, inferred for the trigger). | Fight probably kept, container probably kept. 5 (Ruby Tablet scene) can be lost once 206 lands. Live check below. |
-| Scaldera (B200, spring B210) | none. LYSE is `7->1 5->2`, no default, so without 5 the room loads layer 0 only. | Layer 0 (read): `RkDrgn`, bomb flowers, boss door; no `RolRock`/`EvntTag` (the boulder that becomes Scaldera, EVNT 0), no `HeartCo`, no `SldDoor` to the spring. ssrando replaces this table with default layer 2 so the temple works before Skyview (read). | **Lost if 5 is lost.** A player without 5 gets no fight, no heart container, no spring (7, 463 scene) until they set 5. Before 206 they can (beat Ghirahim 1 first); after 206 likely never. 7 is read only by Skyloft NPC flows, but Pumm (117 node 78) offers job 2 only with 7, so his heart piece (296) goes too. No main-quest block: Amber Tablet 179 is an item. |
+| Ghirahim 1 (B100, spring B100_1) | 206 (trial grant): B100 3, B100_1 3. 65 (shared): B100_1 4. | `BGh` only on B100 1 (83) and 5 (boss rush). Entrance 0 (from Skyview) plays EVNT 0 (intro, sets 466), which exits by SCEN 2 to B100 layer 1 whatever LYSE says (read); that PLY's story field is `0xF805`, low 11 bits = 5, so the intro is most likely skipped only once 5 is set (inferred). Spring: EVNT 1 (sets 5) is played by entrance 1, reached only by SCEN 2 (B100_1 layer 13), which the crest `SngGS` (p1 `..0269`) names; the crest is on layer 0, loaded on every layer (read; trigger meaning inferred). The container is also on B100 layer 3 (Skyview 2 Stalfos) as `66df`: same collected flag, appear flag = that layer's `DieTag` 0xdf, so it is re-offered after the Stalfos (inferred). | Most likely nothing lost after 206: intro, fight, container and 5 stay reachable. Live check 1. |
+| Scaldera (B200, spring B210) | none. LYSE is `7->1 5->2`, no default, so without 5 the room loads layer 0 only. | Layer 0 (read): `RkDrgn`, bomb flowers, boss door `DoorBs`, two `ScChang` to the spring (SCEN 0/1); no `RolRock` or fight `EvntTag` (EVNT 0/1, the boulder that becomes Scaldera), no `HeartCo`, no `SldDoor`. ssrando replaces this table with default layer 2 so the temple works before Skyview (read). D200 room 4 also has a SCEN forcing B200 layer 1 (post-fight); which exit uses it was not resolved. | **Delayed, not lost.** Without its own 5 a player finds an empty room: no fight, container or spring (7, 463 scene) until 5 is set, which stays possible (Ghirahim 1 row). Leaving: the boss door is on layer 0 (inferred usable); Teleport anywhere is available to every player. If 5 ever proved unreachable, the cost would be this container and Pumm's heart piece (117 node 78 offers job 2 only with 7; 296 is local); no main-quest block (Amber Tablet 179 is an item). |
 | Koloktos (B101, flame B101_1) | none (648 personal) | Kept (read). Flame EVNT 1 sets 582 (local) and 11. | No risk. |
 | Moldarach (B300) | none (812 personal) | Kept (read). | No risk. |
 | Tentalus (B301) | none | Kept (read). The same `HeartCo` (p1 `5552`) is also on Sandship D301 room 0 layers 9/10 (entered from the Sand Sea; ssrando moves it to layer 1). D301 is not a boss stage: a teammate who skips the container in B301 and picks it up on the deck would share its collected switch (inferred: table 18 bit 0x55), and the receiver's container would not appear. Nayru's flame EVNT 1 sets 583 (shared) and 15. | Edge case, live check. |
 | Ghirahim 2 (B201, flame B201_1) | none (84, 13 personal) | Kept (read). FS entrance F201_3 picks 13 (personal). | No risk. The deadlock test already assumes each player beats this one. |
 | Imprisoned 1-3 (F401) | 141 (shared) selects layer 2, where `BBigBos` stands; 13 (3, `BBigBo2`) and 200 (4, `BBigBo3`, held until 132+341) rank above it. | No heart container or item (read). 131/133/134 personal. Skipping Imprisoned 1 (receiver beats G2 before it) costs nothing; Imprisoned 2/3 are covered by "Gate of Time" and the Levias pair. | No new risk. |
 
-Root: 206 (trial grant) before the receiver's own 5. A hold is not a clean fix here: 206 travels
-in the engine trial path (out of scope), and holding Faron's trial behind Skyview is the
-progress-block trade risk item 5 already refused. Policy unchanged; `test_story_policy.py`
-`test_boss_layer_and_event_flags_are_never_shared` pins the boss-layer and boss-event flags local.
-Accepted cost, worst case: one heart container (Scaldera) and Pumm's heart piece for a player who
-did neither Skyview nor the Earth Temple before a teammate finished the Faron trial (any late
-joiner to such a team). Advice for players: beat Ghirahim 1 before the Faron trial is finished.
+Result: statically, no shared flag removes a boss fight, heart container or flame for good (the
+Ghirahim 1 part rests on inferred triggers, live check 1). The one ordering trap is read: Scaldera
+needs the player's own 5 (Skyview spring crest). No hold: the only
+receivable boss-layer flags are 206 (trial grant, engine path, out of scope) and 65, and holding
+progress behind a personal boss flag is the trade item 5 refused. Policy unchanged;
+`test_story_policy.py` `test_boss_layer_and_event_flags_are_never_shared` pins the boss-layer and
+boss-event flags local. Advice for players: finish Skyview (strike the spring crest) before the
+Earth Temple boss.
 
 Open (EVNT reader not decompiled): if a room event skips itself when its first story flag is
 already set, two shared flags would suppress a receiver's own scene: 463 (B210 EVNT 1, Earth Temple
@@ -691,11 +698,12 @@ ssrando treats those fields as setters (B301 patch), so this is unproven.
 Live checks (save copies, `SST_TRACE=1`, `storyflag` test command):
 
 1. **206 before Ghirahim 1.** Save before the Skyview boss door, no 5. `storyflag 206 1`, open the
-   boss door. Note the layer (Ghirahim or three Stalfos), whether a heart container is gained, then
-   whether the spring sets 5 (`storyflag` read or Eldin's Mogmas). Pass: fight, container and 5.
-   Fail on 5 only: Scaldera loss above is confirmed.
-2. **Earth Temple without 5.** Save at the Earth Temple boss door with 5 clear. Pass expected to
-   fail: empty room, no exit to the spring. Confirms the B200 row.
+   boss door. Note whether the intro and Ghirahim (not the three Stalfos) appear, whether a heart
+   container is gained, then strike the spring crest and check 5 (Eldin's Mogmas). Pass: fight,
+   container and 5. Fail: 206 does cost Ghirahim 1 or 5, and Scaldera with it; report which.
+2. **Earth Temple without 5.** Save at the Earth Temple boss door with 5 clear. Expected: empty
+   room, no exit to the spring, the boss door leads back. Then beat Ghirahim 1 and strike the
+   crest; pass: Scaldera is there on return.
 3. **463/583 pre-set.** Before Scaldera: `storyflag 463 1`, win. Before Tentalus: `storyflag 583 1`,
    win. Pass: the spring scene plays and 7 is set; Nayru's flame plays and 15 is set.
 4. **Tentalus container on the deck.** A beats Tentalus, leaves the container, takes it on the
