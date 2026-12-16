@@ -171,7 +171,7 @@ id	description	policy	reason
 363	Prof Owlan explains Spiral Charge on Skyloft	shared	
 364	Spiral Charge Ability	shared	
 367	conected to a disapearence of a npc in lumpy pumpkin	shared	
-368	Pumpkin Soup delivered on Rainbow Island	local	local: second soup-delivery completion of the 292 chain; sharing alone could finish the receiver's delivery without its event; held with 292
+368	Pumpkin Soup delivered on Rainbow Island	local	local: Levias' soup delivered, the Bilocyte fight start (decomp LEVIAS_FIGHT_STARTED, 120-Nushi node 23 with 288); the island fights while 368 is set and 200 clear, and 200 is unreviewed, so never share 368 without 200
 369	Learn Song of the Hero (Waterfall Cave layer 1)	shared	
 370	Talking to past Impa after meeting Batreaux or Meeting Batreaux after talking to past Impa  (Bazaar layer 2)	shared	
 371	Accepting the Fortune Teller Crystal Sidequest	shared	

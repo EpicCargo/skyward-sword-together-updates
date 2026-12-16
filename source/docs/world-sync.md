@@ -239,7 +239,7 @@ Policy `local` (reason must start with `local:`; `scripts/update-story-policy.py
 | --- | --- | --- |
 | 511 | a | Thunder Dragon Lightning Round heart piece proof; no reward transaction. |
 | 292, 293, 294, 296 | a | Pumm/Kina completion steps may own personal NPC payouts; held until checked live. 293 (job 2 taken) stays local with them so the chain keeps its order. |
-| 368 | a | Second soup-delivery completion of the 292 chain; held with 292. |
+| 368 | b | Levias' soup delivered (decompilation name `LEVIAS_FIGHT_STARTED`); not part of Pumm's 292 chain. Sharing it without 200 would put a receiver's island into the Bilocyte fight state. See "Quest flows read 2026-12-16". |
 | 688 | b | After-completion chandelier state of Pumm's 3rd quest; 296 is local. |
 | 399 | a | One-time free diving-game attempt. |
 | 581 | a | Mallara's 20-rupee step; her 575 pack shares the crystals, the rupees stay with the collector. |
@@ -300,7 +300,7 @@ simulates "this flag was shared" without changing the policy. Use copies of save
 
 | ID | What it gates (from names and code) | Recommendation | Live check |
 | --- | --- | --- | --- |
-| 292 (+368) | Pumm's first job, hot soup delivered. No reward is known for this step. 291 is shared. 293 (job 2 taken) is local since 2026-12-12, so each player runs the chain in order. | Share 292, 293 and 368 together if the check passes. Otherwise leave all three local. | Host delivers the soup; note the host's rupees and pouch before and after. If nothing is paid: on the joiner run `storyflag 292 1` and `storyflag 368 1`, talk to Pumm. Pass: he offers or continues the pumpkin job, nothing repeats. Repeat once while the joiner carries hot soup. |
+| 292 | Pumm's first job, hot soup delivered. No reward is known for this step. 291 is shared. 293 (job 2 taken) is local since 2026-12-12, so each player runs the chain in order. | Share 292 and 293 together if the check passes. Otherwise leave both local. 368 is not part of this chain (Levias, see "Quest flows read 2026-12-16"). | Host delivers the soup; note the host's rupees and pouch before and after. If nothing is paid: on the joiner run `storyflag 292 1`, talk to Pumm. Pass: he offers or continues the pumpkin job, nothing repeats. Repeat once while the joiner carries hot soup. |
 | 294 | Pumm's second job, pumpkins carried for Kina. No item reward is known. | Same as 292: share only if the host is paid nothing. | Host finishes the carry; note rupees and pouch. Joiner: `storyflag 294 1`, talk to Pumm and Kina. Pass: the harp job is offered and the barn is in a sane state. |
 | 296 (+688) | Pumm's last job, the harp performance. Vanilla pays a Piece of Heart, and there is no reward transaction for it. | Keep local for good, like 511. Sharing needs a heart-piece transaction first. | Host finishes the performance. Pass: no `applied kind=0 id=296` on the joiner, and the joiner (who has 291 but not 292/293/294) can still walk the chain and earn their own heart piece. |
 | 399 | The one free dive Dodoh gives after his party wheel comes back. A per-player allowance worth 20 rupees. Nothing else reads it as far as the names show. | Keep local for good. No live check needed. | None. |
@@ -378,8 +378,8 @@ the pickups' scene flags, so no item is granted on a receiver. Two groups:
 | --- | --- | --- | --- |
 | 476, then 477 | 476 = cage collected. 477 = handed to Beedle, a reserved personal pack (5 crystals) that reaches teammates only when the holder finishes. | Possible lost reward: holder leaves for good, teammates have 476, no cage and no pack. | Hold, opt-in. |
 | 324, then 325/661 | 324 = Scrapper picked the propeller up. Scrapper carries it, not the player. | Probably the same state as a vanilla save after the pickup. Unproven. | Hold exists; use only if recipe 2 fails. |
-| 677, then 187 | 677 = basin collected; Scrapper carries it (escort flags 743/744 are shared). The TSV row says 677 selects layer 3 of Eldin Volcano, Digging Mitts Cave, FS Entrance and Volcano Summit Waterfall. | Probably the same state as a vanilla reload mid-escort. Unproven. | Hold exists; use only if recipe 3 fails. |
-| 64, then 65/85 | 64 = the Water Dragon asks. It is the quest start; no flag marks the scoop, and the water is personal bottle content. | No lock from flags: a teammate is in the vanilla "asked" state. A hold would hide the quest. | None. |
+| 677, then 187 | 677 = basin lent; it only selects Eldin layer 3 (LYSE of F200, F201_1/3/4, F202_3/4, F210), where the escort Scrapper (`NpcSlb2`) stands. "Scrapper carries it" is 186, which has no TSV row and is never sent. | Static (2026-12-16): no lock. A receiver has 677 without 186, a state vanilla reaches too (any other Scrapper pickup clears 186, nothing clears 677), and the Water Dragon lends the basin again. Worst case a repeat. | Hold exists; not needed by the flows. Use only if recipe 3's re-borrow fails. |
+| 64, then 65/85 | 64 = the Water Dragon asks. It is the quest start; no flag marks the scoop, and the water is personal bottle content. | No lock (static, 2026-12-16): the dragon reads 64 and the Sacred Water in the pouch, nothing else; the scoop is not story-gated. A teammate scoops their own. A hold would hide the quest. | None. |
 | 750, 794, then 21/462 | 750 = robot text after the dig, 794 = tree-grown cutscene (after the planting by order; when it fires is noted in recipe 5). Seedling and fruit are personal items. | The most serious. Hold off: a holder who quits after the dig or the planting leaves teammates with 750 (and 794) and no seedling or fruit; whether they can dig or pick their own depends on scene switches (recipe 5). | Hold, opt-in: `750,794`, both released by 21 or 462 (2026-12-16). |
 
 **The hold (`SST_QUEST_HOLD`, engine 0118, off by default).** `SST_QUEST_HOLD=476`, a list such
@@ -424,12 +424,19 @@ Live checks (two clients, `SST_TRACE=1`, copies of saves). Run each twice: hold 
 2. **Propeller.** Host has Scrapper pick it up, then quits. Joiner (has 324) goes to Skyloft and
    talks to Jakamar. Pass: 325/661 play and the windmill turns. Fail: Scrapper or the propeller
    is missing; then repeat with `SST_QUEST_HOLD=324` and check the joiner can do the pickup.
-3. **Water basin.** Host collects the basin, starts the escort, quits half way. Joiner enters
-   Eldin Volcano. Pass: Scrapper waits at the escort start with the basin and the escort can be
-   finished (187). Fail: no Scrapper, or the summit frog cannot be watered; then repeat with
-   `SST_QUEST_HOLD=677` and check the joiner can collect the basin.
-4. **Sacred Water.** Host scoops the water, quits. Joiner with an empty bottle enters Skyview
-   Spring. Pass: the water can be scooped and the dragon healed (65/85). Fail: no water.
+3. **Water basin.** Host collects the basin, starts the escort, quits half way. The flows predict
+   the joiner (677, 743, 744; no 186) finds no basin on Scrapper in Eldin: the carried copy of a
+   Scrapper item is removed when the local save has no pickup flag (see "Quest flows read
+   2026-12-16"). So: (a) joiner enters Eldin Volcano and notes whether Scrapper stands at the
+   escort start and whether he holds the basin. (b) If not, the joiner goes to the Water Dragon in
+   her lair and talks to her. Pass: she lends the basin again (the "once again" or the first-time
+   line), Fi calls Scrapper, Scrapper loads it, and the escort then ends with the frog watered (187
+   on the host). Fail: she gives no basin line or the basin is missing in the lair; only then
+   repeat with `SST_QUEST_HOLD=677` and check that the joiner can collect the basin.
+4. **Sacred Water.** Settled statically (2026-12-16): the dragon checks 64 and the Sacred Water
+   in the pouch only, and the scoop is not story-gated, so a teammate scoops their own. One look
+   is left: host scoops, quits; joiner with an empty bottle scoops at Skyview Spring and heals the
+   dragon. Pass: water in the bottle, 85 set, `sent kind=0 id=85`. No hold either way.
 5. **Life Tree.** One run, both clients `SST_TRACE=1`, no `SST_QUEST_HOLD`. (a) Host digs
    the seedling in Lanayru Gorge. Expect on the joiner within about 5 s `[sst-world] applied
    kind=0 id=750`. Note every `[sst-world] sent kind=2 id=N table=T bit=B` the host logs within
@@ -480,6 +487,63 @@ other's group (the count rises). Fail: the other client applied N and that group
 its count did not rise; report N, the stage and the layer so the switch can be excluded from
 scene sharing. Neither client should log `applied kind=0 id=18` until one of them has the full
 count. Keep the "one collector" rule until this passes.
+
+**Quest flows read 2026-12-16 (basin, Sacred Water, Levias' soup, trial gates).** Same method as
+the Tadtones recipe, read-only: the en_US_hd event flows, stage layer tables (LYSE) and room object
+lists of lepelog/skywardsword-tools 3567e74, decoded in a scratch directory only (every node cited
+here is identical in en_US); zeldaret/ss e272dd7 `src/toBeSorted/salvage_mgr.cpp`,
+`src/d/a/d_a_salbage_obj.cpp`, `src/REL/d/a/obj/d_a_obj_island_nusi.cpp`, `src/d/d_message.cpp`,
+`include/d/flag/storyflag_map.h`; ssrando 6ccbac7 `asm/patches/ss_necessary.asm`,
+`eventpatches.yaml`, `logic/requirements/Skyview.yaml`. Story-flag sync is set-only and IDs without
+a TSV row (186, 200, 169, 365, 366, 781 below) are never sent (`sst_world_flag_allowed`,
+`sst_world_receive`).
+
+- **Water basin (recipe 3).** Scrapper's cargo is a table in `salvage_mgr.cpp` (quest started,
+  picked up, delivered): basin 467/186/187, propeller 323/324/325, Levias' soup 364/365/368. The
+  current cargo is the item whose pickup flag is set and delivery flag clear. A carried copy is
+  removed when it is not the current cargo; the standing basin (`WtrJar`, F102_2 room 0, layer 0)
+  stays unless it is the cargo or delivered (`d_a_salbage_obj.cpp`). Fi's flow 203-ForestF2 entry
+  203_57 sets 186 (node 166), then 677 (206), and clears 366 and the other pickup flags. No flow
+  branches on 677; it only picks Eldin layer 3, where `NpcSlb2` stands. The dragon (203_92, with
+  16 clear) branches on 186: set, she asks for it back later (170); clear with 467 set, she lends
+  it again (175, or 169 the first time, by scene flag 127). Scrapper's escort start (303_36, node
+  213) branches only on 744 (short or long intro), then sets 743. A receiver has 677 without 186,
+  which vanilla also reaches (other Scrapper jobs clear 186, nothing clears 677), so the remedy is
+  borrowing again: a repeat, no hold. Do not share 186: when a new pickup flag appears, the manager
+  clears every other undelivered one (`setPickupIndex`), so it would empty a teammate's Scrapper.
+  For the same reason a shared side-quest pickup (372 crystal ball, 397 party wheel) that arrives
+  during a player's escort drops that player's basin (borrow again).
+- **Sacred Water (recipe 4).** The dragon (203_91) branches on 64 (node 51), then on Sacred Water in
+  the pouch (node 70, branch type 19 case 7): with it she is healed (85, node 351), without it she
+  repeats the request (69). The item-get flow (003-ItemGet 003_074, nodes 676 and 514) only picks
+  the text by 65 and 64, so the water can be scooped before 64 and after 65; ssrando lists it as
+  bottle plus dungeon access. Skyview Spring (B100_1: 65->4, 206->3, 5->2) is on the same layer for
+  both players until 65. No lock, no hold.
+- **Levias' soup (segment 8).** 368 is set only by 120-Nushi node 23, with 288 (Bilocyte fight
+  trigger, node 24), when Scrapper leaves the soup (120_21). The decompilation names 368
+  `LEVIAS_FIGHT_STARTED` and 200 `LEVIAS_FIGHT_DEFEATED`; the island is in its fight state while
+  368 is set and 200 clear (`isInLeviasFight`). 200 is set only by Levias' first talk (node 22, then
+  169 and 781), reached from 120_01 only when 17, 22, 369 and 19 are all clear (nodes 32, 31, 15,
+  10, 21). Readers of 368: Pumm (117_11 node 211: while it is clear he offers only Levias' soup,
+  which ssrando's comment on that node says locks the normal Lumpy Pumpkin quest; 117_20 nodes 489
+  and 491), Fi's hints (006-2KenseiNormal 56, 006-9KenseiNormal 39) and Scrapper's soup cargo. The
+  song and trial path does not read it: with 369 Levias points to the trial (node 16). A receiver
+  with 369 is not blocked. Missing 200 only keeps some layers early: Thunderhead F023 on 1 (2 with
+  200), Lanayru Gorge F302 on 0 (1 with 200, where the Thunder Dragon can appear), Bokoblin Base
+  F202/F202_1 on 0; elsewhere 16, 19, 21 or 80 come first (F102_2, F103, F103_1, F303, F400). The
+  risk is a late delivery: a player who delivers the soup after 19 or 369 arrived gets 368 and the
+  fight, but Levias' talk can no longer reach node 22, so 200 stays clear and the island stays in
+  its fight state. Rule: one player delivers Levias' soup; nobody else does once the team has the
+  Eldin part. 368 stays local; sharing it needs 200 with it (and a look at 169), never alone
+  (`test_story_policy.py` pins this).
+- **Trial gates.** The overworld gate is a `WarpObj` (F100 room 0 layers 3 and 4, F000 room 0
+  layers 4 and 5, F200 room 2 layer 2, F300 room 0 layer 0). F100 layer 4 is 206 (16->5, 206->4,
+  71->3), so a receiver granted 206 still loads it. Its code is not decompiled; ssrando makes trials
+  re-enterable by disabling four story-flag checks in the gate's init, four in its open state and
+  the routine that removes the gate when its story flag is set. Inferred, not read: vanilla removes
+  a finished trial's gate, most likely by the completion flag (206-209), which `grant_trial` sets on
+  every player. So a receiver probably cannot re-enter, needs nothing inside (reward and completion
+  are granted) and no hold is needed.
 
 **Skipped boss recipe.** One client, copy of a save from before Ghirahim in Skyview. Run
 `storyflag 52 1`, `storyflag 69 1`, `storyflag 64 1`, `storyflag 65 1`, then walk to the boss
