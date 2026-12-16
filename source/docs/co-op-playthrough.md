@@ -187,14 +187,18 @@ validation/windows-live-20261212.json build_317605a (pending item 25); TSV 349, 
   them**; the others wait.
 - Risk (Life Tree): the seedling and fruit are personal items and the dig spot may be used up for
   everyone. **The player who digs the seedling also plants it, picks the fruit and takes it to
-  the Thunder Dragon**, without quitting in between. Others should not dig.
+  the Thunder Dragon**, without quitting in between. Others should not dig. An optional guard,
+  `SST_QUEST_HOLD=750,794` on every player, keeps the dig and the grown tree from reaching
+  teammates until the dragon is healed; it is off by default and only for recipe 5.
 - Risk (Bokoblin Base): while your items are taken away, a teammate's story steps are held and
   arrive when you have your gear back. This hold has not been seen live; to be careful, teammates
   wait with other big steps until you are out.
 - Thunder Dragon's Lightning Round: its heart piece is per player. The Hylian Shield is covered by
   the shared first-shield reward; that route has not been seen live.
-- Checked: *code*. Tadtones split between players, the Life Tree hand-over and the Bokoblin Base
-  hold are *open*.
+- Checked: *code*. With `SST_QUEST_HOLD=750,794` the flag order is *code* (`world_test`: nothing
+  of the chain is sent before 21/462; then 21, 462, 750, 794 in that order). Tadtones split
+  between players, the Life Tree hand-over (dig spot and fruit) and the Bokoblin Base hold are
+  *open*.
 
 <!-- Sources: docs/world-sync.md "Main quest walk" risks 2 and 4, "Tadtones recipe", "Carried quest
 items: per case" (750/794) and live check 5; TSV 16, 18, 19, 21, 80, 81, 170, 368 (local), 369,
@@ -279,7 +283,7 @@ is played twice or a per-player reward may be lost.
 | 6 | Entering a trial a teammate already finished | b | repeat | Save copy; host finishes the Faron trial, joiner (gets `[sst-trial] granted`) plays Farore's Courage at the trial gate. Note whether the trial opens. The completion counts either way. |
 | 6 | Full song-teaching routes | b | repeat | In normal play, each receiving player notes whether the song's teaching scene plays once, is skipped, or hangs ([song ownership](world-sync.md#permanent-song-ownership-protocol-41)). |
 | 8 | Tadtones split between players | b | block? | [Tadtones recipe](world-sync.md#carried-quest-items-per-case) (E2); until then one collector |
-| 8 | Life Tree seedling and fruit | b | block? | Recipe 5 (E4); the most serious carried item |
+| 8 | Life Tree seedling and fruit | b | block? | Recipe 5 (E4), one run with expected lines; hold `750,794` if it fails; the most serious carried item |
 | 8 | Bokoblin Base hold | b | block? | [Risk 2](world-sync.md#main-quest-walk-risks) |
 | 8 | Soup for the rainbow island after the song arrived | b | repeat | Save copy; joiner who received 369 but never delivered the soup flies to that island. Pass: nothing later in the sky needs the delivery. |
 | 8 | Hylian Shield via the Lightning Round | b | side | Host finishes it; joiner logs the shield receipt and keeps its own heart piece (511 local). |

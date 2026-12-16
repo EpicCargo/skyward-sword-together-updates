@@ -17,9 +17,10 @@ bool sst_world_apply_held(unsigned kind, bool normal_inventory);
 // the same list on every client). Reward-reserved and encounter IDs are refused. A bad list
 // shares nothing extra. Returns the number of IDs admitted. Call before flags are exchanged.
 unsigned sst_world_story_trial(const char *list);
-// Opt-in, off by default (SST_QUEST_HOLD="476", "324,677" or "all"; docs/world-sync.md): the
-// "collected" story flag of a carried quest item (324 propeller, 476 Beedle's cage, 677 water
-// basin) is neither sent nor applied until one of its completion flags is set locally. A holder
+// Opt-in, off by default (SST_QUEST_HOLD="476", "324,677", "750,794" or "all"; docs/world-sync.md):
+// the "collected" story flag of a carried quest item (324 propeller, 476 Beedle's cage, 677 water
+// basin, 750/794 Life Tree seedling and fruit, both released by 21/462) is neither sent nor applied
+// until one of its completion flags is set locally. A holder
 // who leaves mid-step then leaves teammates on the uncollected state, not on a flag without the
 // item. A bad list holds nothing. Returns the number of holds enabled.
 #define SST_QUEST_HOLD_DONE 2

@@ -36,6 +36,8 @@ static const struct { uint16_t collected, done[SST_QUEST_HOLD_DONE]; } quest_hol
     {324, {325, 661}}, // windmill propeller -> windmill repaired
     {476, {477, 0}},   // Beedle's insect cage -> cage handed over (personal crystal pack)
     {677, {187, 0}},   // water basin -> big frog watered
+    {750, {21, 462}},  // Life Tree seedling dug -> Thunder Dragon healed with the fruit
+    {794, {21, 462}},  // Life Tree grown (seedling planted, fruit to pick) -> the same dragon step
 };
 static uint8_t quest_hold_on; // bit per quest_holds row; zero (off) by default
 static uint8_t quest_held;    // bit per quest_holds row waiting for completion now; guarded by mu
