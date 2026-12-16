@@ -25,8 +25,10 @@
 // - A3 Playing the Ballad at the pedestal raises the gate (340 + 796) for a receiver of 141. If the
 //   raise is instead part of Impa's 141 event (Gate of Time live check step 2), a receiver of 141
 //   cannot raise it under the default policy and only SST_SHARE_GATE=1 opens its gate.
-// - A4 The receiver can reach and beat its own Fire Sanctuary boss (13); dungeon layers after shared
-//   post-boss flags are the separate "skipped boss" risk 5.
+// - A4 The receiver can reach and beat its own Fire Sanctuary boss (13) and its own Tentalus, whose
+//   Nayru's flame scene sets 15 (B301's loadzone to it is disabled by 583, so a teammate's 583 waits
+//   for 15, docs/world-sync.md "Event self-skip audit"); dungeon layers after shared post-boss flags
+//   are the separate "skipped boss" risk 5.
 // - A5 Late joiners get the personal transactions: Hylia trial grant (209 + item 180, releases 22;
 //   grant_trial) and the 477 crystal pack (releases 476 under SST_QUEST_HOLD). The key-piece counter
 //   (releases 120) is taken as full: pieces are shared by receipt, but whether a late joiner's
@@ -71,6 +73,7 @@ static bool can_ceremony(const bool *w) { return SKYLOFT(w) == 3 && w[31] && SKY
 static bool can_dive(const bool *w) { return w[27] && (SKY(w) == 2 || SKYLOFT(w) == 4); }
 static bool can_raise(const bool *w) { return w[198] && TEMPLE(w) == 2; }
 static bool can_fire_sanctuary(const bool *w) { return w[198]; }
+static bool can_nayru_flame(const bool *w) { return w[198] && !w[583]; } // B301 ScChang 0xFC12
 static bool can_imprisoned2(const bool *w) { return w[796] && GROUNDS(w) == 3; }
 static bool can_open_gate(const bool *w) { return w[132] && TEMPLE(w) == 4; }
 static bool can_ending(const bool *w) { return w[198] && w[17] && w[341] && w[342] && TEMPLE(w) == 7; }
@@ -79,6 +82,7 @@ static const Step steps[] = {
     {"Wing Ceremony", {39, -1}, can_ceremony},
     {"first dive", {198, -1}, can_dive},
     {"gate raise", {340, 796}, can_raise},
+    {"Nayru's flame", {15, 583}, can_nayru_flame},
     {"Fire Sanctuary boss", {13, -1}, can_fire_sanctuary},
     {"Imprisoned 2", {132, -1}, can_imprisoned2},
     {"gate opened", {341, -1}, can_open_gate},
@@ -172,7 +176,8 @@ static void run(enum Stage stage, bool share_gate, bool quest_hold) {
     if (stage == PAST_FS && !wrote[39]) { fprintf(stderr, "[%s] Wing Ceremony (39) not playable\n", label); ok = false; }
     if (stage == FINISHED && !wrote[END]) { fprintf(stderr, "[%s] ending not reachable\n", label); ok = false; }
     // The receiver's own Wing Ceremony and Imprisoned 2 are skipped only when nothing could start them.
-    if (wrote[39] != played[1] || (!share_gate && !played[5])) { fprintf(stderr, "[%s] local step set by a teammate\n", label); ok = false; }
+    if (!played[4]) { fprintf(stderr, "[%s] Nayru's flame (15) not playable\n", label); ok = false; }
+    if (wrote[39] != played[1] || (!share_gate && !played[6])) { fprintf(stderr, "[%s] local step set by a teammate\n", label); ok = false; }
     printf("%s: %s\n", label, ok ? "ok" : "DEADLOCK");
     failures += !ok;
 }

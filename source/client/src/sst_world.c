@@ -109,6 +109,10 @@ static bool temple_pair(unsigned b) { return b == 342 || b == 345; }
 // pedestal reads 3, so a receiver of 3 never plays it. It waits for the receiver's own Wing
 // Ceremony (39), so a player still before the ceremony keeps the race layers.
 static unsigned layer_hold(unsigned b) { return b == 36 ? 39 : 0; }
+// Event self-skip audit (docs/world-sync.md, 2026-12-16), always shared: B301's only loadzone to
+// Nayru's flame (ScChang 0xFC12) is disabled by 583, and that scene alone sets 15 (Beat Sandship).
+// A teammate's 583 waits for the receiver's own 15; the White Sword travels as a sword tier.
+static unsigned scene_hold(unsigned b) { return b == 583 ? 15 : 0; }
 // A shared story flag set in this save: known (learned or received) and no longer pending.
 static bool set_here(const SstWorld *w, unsigned b) {
     return world_known(w, b) && !(w->pending[SST_WORLD_STORY][b / 8] & (1u << (b % 8)));
@@ -128,6 +132,7 @@ unsigned sst_world_held_until(unsigned k, unsigned b) {
     if (temple_pair(b) || b == 200) return 341;
     if (b == 368) return 200;
     if (layer_hold(b)) return layer_hold(b);
+    if (scene_hold(b)) return scene_hold(b);
     return b == 340 || b == 341 ? 132 : 0;
 }
 unsigned sst_world_held_also(unsigned k, unsigned b) {
@@ -138,6 +143,7 @@ bool sst_world_gate_held(const SstWorld *w, unsigned k, unsigned b, bool own_pre
     if (k == SST_WORLD_STORY && layer_hold(b)) return !own_prereq && !ceremony_gone(w); // done, or unplayable
     if (k == SST_WORLD_STORY && b == 200) return !own_prereq || !(world_known(w, 19) || world_known(w, 369));
     if (k == SST_WORLD_STORY && b == 368) return !own_prereq;
+    if (k == SST_WORLD_STORY && scene_hold(b)) return !own_prereq; // the flame scene is done here
     if (k != SST_WORLD_STORY || b >= 1202 || !(story_gate[b / 8] & (1u << (b % 8)))) return false;
     if (!world_known(w, 340)) return true;  // nothing lands before the raise is known
     return b != 132 && !own_prereq;        // 340 and 341 follow 132 into this save

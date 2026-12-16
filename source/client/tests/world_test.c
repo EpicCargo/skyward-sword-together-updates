@@ -892,6 +892,37 @@ int main(void) {
         FI_PASS(late); assert(wrote[17] && wrote[36]); // 17 is written first (ascending), then 36
 #undef FI_PASS
     }
+    {   // Event self-skip audit (docs/world-sync.md, 2026-12-16): B301's only loadzone to Nayru's flame
+        // (ScChang 0xFC12, SCEN 3, EVNT 1: sets 583 and 15, gives the White Sword) is disabled by story
+        // 583 (dTgSceneChange_c::checkDisabled). A receiver of 583 before its own Tentalus would never
+        // play the flame and never set 15 (Beat Sandship, Sand Sea layer 3). 583 travels, and a
+        // teammate's copy is written once 15 (local) is set in this save; the sword tier travels apart.
+        bool wrote[1202];
+#define FLAME_PASS(world) for (unsigned id = 0; id < 1202; id++) { unsigned need = sst_world_held_until(SST_WORLD_STORY, id); \
+            if (sst_world_pending(&(world), SST_WORLD_STORY, id) && !sst_world_gate_held(&(world), SST_WORLD_STORY, id, need && wrote[need])) \
+                { sst_world_applied(&(world), SST_WORLD_STORY, id); wrote[id] = true; } }
+        assert(sst_world_flag_allowed(SST_WORLD_STORY, 583) && !sst_world_flag_allowed(SST_WORLD_STORY, 15));
+        assert(sst_world_held_until(SST_WORLD_STORY, 583) == 15 && !sst_world_held_until(SST_WORLD_ITEM, 583) &&
+               !sst_world_held_until(SST_WORLD_STORY, 15) && !sst_world_held_until(SST_WORLD_STORY, 463) &&
+               !sst_world_held_until(SST_WORLD_STORY, 582) && !sst_world_held_until(SST_WORLD_STORY, 350));
+        assert(!sst_world_gate_held(&(SstWorld){0}, SST_WORLD_SCENE, 583, false) &&
+               !sst_world_gate_held(&(SstWorld){0}, SST_WORLD_ITEM, 583, false));
+        // Before its own Tentalus: the Sandship flags land, 583 stays pending across passes, never lost.
+        SstWorld rx = {0}; memset(wrote, 0, sizeof wrote);
+        static const unsigned sandship[] = {272, 583};
+        for (unsigned i = 0; i < 2; i++) assert(sst_world_receive(&rx, SST_WORLD_STORY, sandship[i], 1));
+        for (int pass = 0; pass < 3; pass++) { FLAME_PASS(rx); }
+        assert(wrote[272] && !wrote[583] && sst_world_pending(&rx, SST_WORLD_STORY, 583));
+        wrote[15] = true; // the receiver plays its own flame scene
+        FLAME_PASS(rx); assert(wrote[583] && !sst_world_pending(&rx, SST_WORLD_STORY, 583));
+        // Sandship already beaten here (the usual case): taken at once.
+        SstWorld done = {0}; memset(wrote, 0, sizeof wrote); wrote[15] = true;
+        assert(sst_world_receive(&done, SST_WORLD_STORY, 583, 1)); FLAME_PASS(done); assert(wrote[583]);
+        // The holder still announces its own 583 (the hold is on the receiving side only).
+        SstWorld tx = {0};
+        assert(sst_world_learn(&tx, SST_WORLD_STORY, 583) && !sst_world_pending(&tx, SST_WORLD_STORY, 583));
+#undef FLAME_PASS
+    }
     {   // Levias pair (docs/world-sync.md "Levias' first talk (200)"): 200 is set only by Levias' first
         // talk, which 120_01 reaches only while 17, 22, 369 and 19 are clear. Without it the Thunder
         // Dragon (F302 layer 1) and Imprisoned 3 (F401 layer 4) are never loaded. A teammate's 200 is
