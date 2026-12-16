@@ -193,5 +193,25 @@
       "gate_harp_switch": "finding: host sceneflag table=10 bit=21 id=1301 read back 1; guest held it while in the arrival dialogue (no applied line). Engine 0142 traces, rerun on 6f89342"
     },
     "summary": "items 1-13, 16, 17, 19, 20, 22, 24 pass; 21, 25-28 research findings; 23 harness flake"
+  },
+  "build_4d9ab67": {
+    "build": "4d9ab67 (engine 0001-0148; CI source-tests, linux-deps, linux-runtime, windows-runtime green), ARTIFACT-SHA256 verified (23 files); item 20 ran on 4d9ab67 as well",
+    "date": "2026-12-16",
+    "runs": [
+      "live-queue-results/20261216T153922",
+      "live-queue-results/20261216T160611"
+    ],
+    "results": {
+      "story_hold_36": "pass: 36 is not applied on the guest until its own 39, then applied",
+      "story_hold_342": "pass: 342/345 held until the guest's own 341, then applied",
+      "story_hold_levias": "pass: 200 and 368 held until their local prerequisites, then applied",
+      "carry_pause": "pass (SST_CARRY_PAUSE_KEY menu while carrying)",
+      "throw_quit": "fail: after the guest quit with the pot (prop 119) mid-flight, the host kept owner=2 and never parked the pot; under investigation",
+      "storydump_696": "finding: dev warp 256 into D003_2 sets 693 and 696 on arrival (set list 28 842 -> 28 693 696 842); 696 stays set after the walk",
+      "gate_harp_switch": "finding: host set scene 1301 (table 10 bit 21, read back 1); the guest did not apply it (Gate of Time sharing is still the owner's decision)",
+      "story_gate_340": "finding: 141/349/350/798/484/140/340 all applied on the guest; the sweep left the gate scene, so the gate was not judged from the screenshots",
+      "zone_carry": "finding: the room leg crossed no area boundary and the walk-through exit leg had no route (hall exits are doors); no verdict",
+      "voidout_carry": "finding: the out-of-bounds place did not run (place-not-run); the same-area reload fallback passed"
+    }
   }
 }
