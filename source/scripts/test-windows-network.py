@@ -66,6 +66,43 @@ def tail(path, lines=60):
         return "(no log)"
 
 
+def wine_infrastructure_failure(log_text):
+    """True when Wine's loader itself lost wineserver ("wine client error:<tid>: recvmsg: ...").
+
+    ntdll prints this before the test's main() can run; it is a Wine setup failure, never a
+    result of the Windows code under test (whose own errors are not prefixed "wine client error").
+    """
+    return "wine client error:" in log_text
+
+
+def run_test(label, command, *, out, env, cwd, timeout, expected=0, expect_text=None):
+    """Run one bounded test into out/<label>.log; retry once only if Wine lost its server."""
+    log_path = out / (label + ".log")
+    for attempt in (1, 2):
+        with log_path.open("w") as log:
+            # Own session so a timeout also stops Wine children started by Python harnesses.
+            process = subprocess.Popen(command, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT,
+                                       start_new_session=True)
+            try:
+                code = process.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+                code = None
+        text = log_path.read_text(errors="replace")
+        if code == expected and (not expect_text or expect_text in text):
+            return
+        if attempt == 1 and wine_infrastructure_failure(text):
+            print(f"{label}: Wine lost its wineserver connection; retrying once:\n{tail(log_path, 5)}",
+                  file=sys.stderr, flush=True)
+            continue
+        why = "timed out" if code is None else f"exit {code}, expected {expected}"
+        if code == expected:
+            why = f"output lacks {expect_text!r}"
+        print(f"--- {label} log tail ---\n{tail(log_path)}\n---", file=sys.stderr, flush=True)
+        raise RuntimeError(f"{label}: {why}; see {log_path}")
+
+
 def main(argv=None):
     args = parse_args(argv)
     if args.list:
@@ -91,23 +128,8 @@ def main(argv=None):
         return [wine, str(out / (name + ".exe"))]
 
     def run(label, command, overrides=None, expected=0, cwd=ROOT, timeout=None, expect_text=None):
-        log_path = out / (label + ".log")
-        with log_path.open("w") as log:
-            # Own session so a timeout also stops Wine children started by Python harnesses.
-            process = subprocess.Popen(command, cwd=cwd, env=env | (overrides or {}), stdout=log,
-                                       stderr=subprocess.STDOUT, start_new_session=True)
-            try:
-                code = process.wait(timeout=timeout or args.timeout)
-            except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.wait()
-                code = None
-        if code != expected or (expect_text and expect_text not in log_path.read_text(errors="replace")):
-            why = "timed out" if code is None else f"exit {code}, expected {expected}"
-            if code == expected:
-                why = f"output lacks {expect_text!r}"
-            print(f"--- {label} log tail ---\n{tail(log_path)}\n---", file=sys.stderr, flush=True)
-            raise RuntimeError(f"{label}: {why}; see {log_path}")
+        run_test(label, command, out=out, env=env | (overrides or {}), cwd=cwd, timeout=timeout or args.timeout,
+                 expected=expected, expect_text=expect_text)
         summary.append(label)
         print(label, "PASS", flush=True)
 
