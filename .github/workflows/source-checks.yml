@@ -283,14 +283,73 @@ jobs:
       - name: Verify source files remain unchanged
         run: python3 scripts/verify-source.py
 
-  # Asset-free Linux x86-64 runtime, built on every non-PR run of this workflow (push to main and
-  # the usual workflow_dispatch of wip branches). Same build as linux-runtime-validation.yml, which
-  # additionally runs the ASan/lavapipe queue checks. No SDL3/FFmpeg/shaderc packages are needed
-  # (only the system Vulkan loader, libvulkan-dev):
-  # it compiles against the frozen headers in third_party/windows-build-headers-v202 and links
-  # trap-bodied versioned ELF interfaces generated from third_party/linux-link-interfaces-v202.json.
+  # The Linux runtime's real shared libraries (stock Ubuntu 24.04 has no SDL3, FFmpeg 9 or shaderc 2026):
+  # the restored engine's pinned tools/linux/build_deps.sh (SDL 3.4.16, LGPL-only FFmpeg 9.0.2, shaderc 2026.3,
+  # by URL + SHA256; shaderc's glslang/SPIRV sources by pinned commit), the script that built the v2.0.2
+  # AppImage libraries. Each library is checked against the frozen link interfaces, the FFmpeg licence and
+  # SDL's backends. Runs beside source-tests; linux-runtime bundles the result in lib/.
+  linux-deps:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    defaults:
+      run:
+        working-directory: source
+        shell: bash
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      MAKEFLAGS: ''
+      MFLAGS: ''
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      # SDL3 loads X11/Wayland/PulseAudio/PipeWire/ALSA at run time; it only supports what it was built with
+      # headers for (engine tools/linux/Containerfile lists the same packages).
+      - name: Install the compiler, build tools and SDL3 backend headers
+        timeout-minutes: 10
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+          sudo apt-get -o Acquire::Retries=3 update -q
+          sudo apt-get -o Acquire::Retries=3 install -y -q --no-install-recommends clang lld g++ make binutils patchelf \
+            cmake ninja-build nasm pkg-config git curl xz-utils python3 \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxfixes-dev libxtst-dev \
+            libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libgl-dev libdrm-dev libgbm-dev \
+            libpulse-dev libasound2-dev libpipewire-0.3-dev libdbus-1-dev libudev-dev libibus-1.0-dev libvulkan-dev
+      - name: Verify sources and reconstruct the pinned engine
+        run: |
+          python3 scripts/verify-source.py
+          python3 scripts/restore-engine.py
+      # Two cores (build_deps.sh compiles with nproc jobs) under the 4096 MiB owned-group cap.
+      - name: Build SDL3, FFmpeg and shaderc from pinned sources
+        run: |
+          taskset -c 0,1 python3 scripts/resource_runner.py --rss-mib 4096 --available-mib 6144 --seconds 3900 \
+            --nice 10 --lock build/linux-deps.lock -- python3 scripts/build-linux-deps-ci.py --out build/linux-deps
+          cat build/linux-deps/DEPS-RECEIPT.json
+      - name: Show the dependency build log on failure
+        if: failure()
+        run: tail -n 200 build/linux-deps.log || echo 'build/linux-deps.log was not created'
+      - name: Refuse game data, keys, saves and personal paths in the libraries
+        run: python3 scripts/package_guard.py build/linux-deps/
+      - name: Preserve the Linux runtime libraries
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-deps-${{ github.sha }}
+          path: source/build/linux-deps/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Linux x86-64 runtime ZIP contents, built on every non-PR run of this workflow (push to main and
+  # the usual workflow_dispatch of wip branches). Compiles like linux-runtime-validation.yml (which
+  # additionally runs the ASan/lavapipe queue checks): against the frozen headers in
+  # third_party/windows-build-headers-v202, linking trap-bodied versioned ELF interfaces generated from
+  # third_party/linux-link-interfaces-v202.json (only the system Vulkan loader, libvulkan-dev, is
+  # installed). The artifact then gets the real libraries from linux-deps in lib/ and RUNPATH $ORIGIN/lib,
+  # so launcher/publish.py can ship a self-contained ZIP, like the Windows one with its DLLs.
   linux-runtime:
-    needs: source-tests
+    needs: [source-tests, linux-deps]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -313,7 +372,7 @@ jobs:
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
           sudo apt-get -o Acquire::Retries=3 update -q
-          sudo apt-get -o Acquire::Retries=3 install -y -q --no-install-recommends clang lld make binutils libvulkan-dev python3-venv
+          sudo apt-get -o Acquire::Retries=3 install -y -q --no-install-recommends clang lld make binutils patchelf libvulkan-dev python3-venv
           clang --version | head -n 1
           ld.lld --version
           readelf --version | head -n 1
@@ -351,13 +410,19 @@ jobs:
           python3 scripts/resource_runner.py --rss-mib 512 --available-mib 6144 --nice 10 --seconds 180 \
             --lock build/linux-interface-check.lock -- \
             python3 -m unittest discover -s scripts/tests -p test_linux_runtime_ci.py -v
+      - name: Fetch the Linux runtime libraries built by linux-deps
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-deps-${{ github.sha }}
+          path: source/build/linux-deps
       # Also builds sst-session-host and sst-network-check (client/Makefile, Windows job's flags) into the
-      # artifact, its ARTIFACT-SHA256.json and BUILD-RECEIPT.json, mirroring the Windows artifact.
+      # artifact, its ARTIFACT-SHA256.json and BUILD-RECEIPT.json, mirroring the Windows artifact; bundles
+      # build/linux-deps/lib (re-checked against the frozen interfaces and DEPS-RECEIPT.json) as lib/.
       - name: Build only the Linux runtime and network helpers with one compiler
         run: |
           python3 scripts/resource_runner.py --rss-mib 4096 --available-mib 6144 --seconds 1800 \
             --nice 10 --lock build/developer-build.lock -- \
-            python3 scripts/build-linux-runtime-ci.py
+            python3 scripts/build-linux-runtime-ci.py --deps build/linux-deps
           python3 scripts/verify-source.py
       - name: Show build and interface logs on failure
         if: failure()

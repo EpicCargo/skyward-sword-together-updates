@@ -101,6 +101,36 @@ def linux_generator(project:Path)->dict:
     files['skygen/skygen']=LINUX_GENERATOR_WRAPPER
     return files
 
+# The Linux runtime ZIP is self-contained like the Windows one: the CI artifact (scripts/build-linux-runtime-ci.py)
+# ships skyrecomp with RUNPATH $ORIGIN/lib, these real libraries in lib/ and their licences in licenses/.
+LINUX_LIBRARIES=('libSDL3.so.0','libavformat.so.63','libavcodec.so.63','libavutil.so.61','libswscale.so.10','libshaderc_shared.so.1')
+LINUX_RUNPATH='$ORIGIN/lib'
+
+def linux_bundle(binary:Path)->dict:
+    """lib/ and licenses/ of the CI artifact beside binary, checked against its BUILD-RECEIPT.json."""
+    folder=Path(binary).parent;missing='The Linux runtime must come from the CI linux-runtime artifact (skyrecomp, lib/, licenses/, BUILD-RECEIPT.json)'
+    try:receipt=json.loads((folder/'BUILD-RECEIPT.json').read_text())
+    except (OSError,ValueError):raise UpdateError(missing+'; BUILD-RECEIPT.json is missing.') from None
+    if receipt.get('runtime_search_path')!=LINUX_RUNPATH or receipt.get('binary_sha256')!=digest(binary):
+        raise UpdateError(missing+'; this skyrecomp is not the one its receipt describes.')
+    if not isinstance(receipt.get('bundled_libraries'),dict) or sorted(receipt['bundled_libraries'])!=sorted(LINUX_LIBRARIES):
+        raise UpdateError(missing+'; the receipt does not list the six bundled libraries.')
+    files={}
+    for name in LINUX_LIBRARIES:
+        path=folder/'lib'/name
+        if path.is_symlink() or not path.is_file() or digest(path)!=receipt['bundled_libraries'][name]:
+            raise UpdateError(f'The bundled library lib/{name} is missing or differs from BUILD-RECEIPT.json.')
+        files['lib/'+name]=path
+    extra=sorted({p.name for p in (folder/'lib').iterdir()}-set(LINUX_LIBRARIES))
+    if extra:raise UpdateError('Unexpected file in the Linux lib/ folder: '+extra[0])
+    licenses=folder/'licenses'
+    for required in ('linux-third-party.txt','linux-libraries/FFmpeg/COPYING.LGPLv2.1','linux-libraries/SDL3/LICENSE.txt','linux-libraries/shaderc/LICENSE'):
+        if not (licenses/required).is_file():raise UpdateError(f'The licence notice licenses/{required} is missing.')
+    for path in sorted(licenses.rglob('*')):
+        if path.is_symlink():raise UpdateError('Licence notices must be regular files.')
+        if path.is_file():files['licenses/'+path.relative_to(licenses).as_posix()]=path
+    return files
+
 def linux_release(binary:Path,out:Path,rid:str,project:Path):
     platform='linux-x86_64';archive=out/f'SST-runtime-{platform}-{rid}.zip'
     mn=f'sst-manifest-{platform}-{rid}.json'
@@ -111,7 +141,7 @@ def linux_release(binary:Path,out:Path,rid:str,project:Path):
         online['online/'+name]=project/'launcher'/source
     if any(path.is_symlink() or not path.is_file() for path in online.values()):
         raise UpdateError('The Linux online helper and all three companion modules are required regular files.')
-    mapping={'skyrecomp':binary,**online}
+    mapping={'skyrecomp':binary,**online,**linux_bundle(binary)}
     # Optional: the launcher's Test connection button runs this checksum-verified checker.
     # `make build/sst-network-check` and the test build's `network_check` come from the same source.
     for checker in (project/'client/build/sst-network-check',project/'client/build/network_check'):

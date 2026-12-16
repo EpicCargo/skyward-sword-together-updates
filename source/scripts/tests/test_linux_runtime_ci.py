@@ -8,10 +8,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
-from linux_link_interfaces import build_interfaces, inspect_elf, load_interfaces, validate_library
+import linux_link_interfaces
+from linux_link_interfaces import (RUNTIME_RUNPATH, SDL_BACKENDS, SYSTEM_LIBRARY, build_interfaces, bundle_libraries,
+                                   inspect_elf, load_interfaces, validate_bundled_library, validate_library,
+                                   validate_runtime)
 
 CONFIG = SCRIPTS.parent / 'third_party/linux-link-interfaces-v202.json'
 
@@ -64,6 +68,30 @@ class MetadataContracts(unittest.TestCase):
             path.write_bytes(b'\x7fELF\x01\x01' + bytes(58))
             with self.assertRaises(ValueError):
                 inspect_elf(path)
+
+class PackagedSearchPath(unittest.TestCase):
+    """The linked runtime has no search path; the packaged one searches exactly $ORIGIN/lib."""
+    def check(self, search_path, allowed):
+        config = load_interfaces(CONFIG)
+        needed = [r['soname'] for r in config['libraries']]
+        elf = dict(needed=needed, imports=[], search_path=search_path, has_runtime_search_path=bool(search_path))
+        with mock.patch.object(linux_link_interfaces, 'inspect_elf', return_value=elf):
+            return validate_runtime('skyrecomp', config, search_path=allowed)
+
+    def test_only_the_bundle_folder_is_searched(self):
+        self.check([], None)
+        self.check([RUNTIME_RUNPATH], RUNTIME_RUNPATH)
+        for search_path, allowed in (([RUNTIME_RUNPATH], None), (['/runner/link-prefix/lib'], None),
+                                     (['/runner/link-prefix/lib'], RUNTIME_RUNPATH), ([], RUNTIME_RUNPATH),
+                                     ([RUNTIME_RUNPATH + ':/usr/lib'], RUNTIME_RUNPATH)):
+            with self.subTest(search_path=search_path, allowed=allowed), self.assertRaises(ValueError):
+                self.check(search_path, allowed)
+
+    def test_bundled_libraries_may_need_only_base_system_libraries(self):
+        for name in ('libc.so.6', 'libm.so.6', 'libstdc++.so.6', 'libgcc_s.so.1', 'ld-linux-x86-64.so.2', 'libvulkan.so.1'):
+            self.assertTrue(SYSTEM_LIBRARY.fullmatch(name), name)
+        for name in ('libpostproc.so.59', 'libx264.so.164', 'libvulkan.so', 'libSDL3.so.0', 'libz.so.1'):
+            self.assertFalse(SYSTEM_LIBRARY.fullmatch(name), name)
 
 def runtime_ci():
     import importlib.util
@@ -129,6 +157,82 @@ class RealElfContracts(unittest.TestCase):
         text = subprocess.check_output(['readelf', '-x', '.text', str(self.lib / 'libSDL3.so.0')], text=True)
         self.assertIn('cc', text.lower())
         self.assertIn('trap bodies', (self.lib / 'libSDL3.so.0.S').read_text())
+
+IMPLEMENTATION = """
+const char sdl_backends[] = "%s";
+int SDL_LinkContract(void) { return 7; }
+unsigned char SDL_LinkData[%d] = {7};
+__attribute__((weak)) void SDL_LinkWeak(void) {}
+"""
+
+@unittest.skipUnless(os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('SST_RESOURCE_RUNNER_PID'),
+                     'Real ELF compiler fixture runs inside the guarded Linux CI job')
+class BundledLibraryContracts(unittest.TestCase):
+    """A real library for lib/ must provide the frozen interface; the packaged runtime loads it from $ORIGIN/lib."""
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.log = (self.root / 'build.log').open('w')
+        self.addCleanup(self.log.close)
+
+    def real_library(self, folder, backends=b'\\0'.join(SDL_BACKENDS).decode(), data_size=16, extra=(), drop=None):
+        """libSDL3.so.0 with real bodies, versioned like the fixture interface."""
+        folder = self.root / folder
+        folder.mkdir()
+        source = IMPLEMENTATION % (backends, data_size)
+        if drop:
+            source = source.replace(drop, 'static_' + drop)
+        (folder / 'impl.c').write_text(source)
+        (folder / 'impl.map').write_text('SDL3_0.0.0 { global: SDL_LinkContract; SDL_LinkData; SDL_LinkWeak; local: *; };\n')
+        subprocess.run(['clang', '-shared', '-fPIC', '-fuse-ld=lld', '-Wl,-soname,libSDL3.so.0',
+                        '-Wl,--undefined-version', '-Wl,--version-script=' + str(folder / 'impl.map'), str(folder / 'impl.c'), *extra,
+                        '-o', str(folder / 'libSDL3.so.0')], stdout=self.log, stderr=subprocess.STDOUT, check=True, timeout=60)
+        return folder
+
+    def test_complete_library_is_bundled_with_its_own_search_path(self):
+        built = self.real_library('built')
+        digests = bundle_libraries(built, self.root / 'lib', dict(libraries=[fixture()]))
+        self.assertEqual(list(digests), ['libSDL3.so.0'])
+        self.assertEqual(inspect_elf(self.root / 'lib/libSDL3.so.0')['search_path'], ['$ORIGIN'])
+        self.assertFalse((self.root / 'lib/libSDL3.so.0').is_symlink())
+
+    def test_incomplete_or_different_library_is_refused(self):
+        cases = {'missing': (dict(drop='SDL_LinkContract'), 'frozen symbol SDL_LinkContract'),
+                 'size': (dict(data_size=8), 'frozen symbol SDL_LinkData'),
+                 'backends': (dict(backends='libX11.so.6'), 'backends')}
+        for name, (change, reason) in cases.items():
+            with self.subTest(name):
+                built = self.real_library(name, **change)
+                with self.assertRaisesRegex(ValueError, reason):
+                    validate_bundled_library(built / 'libSDL3.so.0', fixture())
+
+    def test_library_needing_an_unbundled_library_is_refused(self):
+        extra = self.root / 'extra'
+        extra.mkdir()
+        (extra / 'x.c').write_text('int extra_value(void) { return 1; }\n')
+        subprocess.run(['clang', '-shared', '-fPIC', '-fuse-ld=lld', '-Wl,-soname,libextra.so.1', str(extra / 'x.c'),
+                        '-o', str(extra / 'libextra.so.1')], stdout=self.log, stderr=subprocess.STDOUT, check=True, timeout=60)
+        built = self.real_library('needs', extra=['-Wl,--no-as-needed', str(extra / 'libextra.so.1')])
+        with self.assertRaisesRegex(ValueError, 'libextra'):
+            validate_bundled_library(built / 'libSDL3.so.0', fixture())
+
+    def test_packaged_consumer_loads_lib_beside_it_without_environment(self):
+        interfaces = build_interfaces(dict(libraries=[fixture()]), self.root / 'link-only', self.log)
+        (self.root / 'consumer.c').write_text('extern int SDL_LinkContract(void);\nextern unsigned char SDL_LinkData[16];\n'
+                                              'int main(void) { return SDL_LinkContract() * 10 + SDL_LinkData[0]; }\n')
+        package = self.root / 'package'
+        package.mkdir()
+        subprocess.run(['clang', '-fuse-ld=lld', str(self.root / 'consumer.c'), '-L' + str(interfaces), '-lSDL3',
+                        '-o', str(package / 'consumer')], stdout=self.log, stderr=subprocess.STDOUT, check=True, timeout=60)
+        self.assertEqual(inspect_elf(package / 'consumer')['search_path'], [])
+        subprocess.run(['patchelf', '--set-rpath', RUNTIME_RUNPATH, str(package / 'consumer')], check=True, timeout=60)
+        bundle_libraries(self.real_library('built'), package / 'lib', dict(libraries=[fixture()]))
+        moved = self.root / 'elsewhere'
+        package.rename(moved)  # ($ORIGIN: wherever the folder is installed)
+        env = {k: v for k, v in os.environ.items() if k != 'LD_LIBRARY_PATH'}
+        done = subprocess.run([str(moved / 'consumer')], env=env, cwd=self.root, timeout=30)
+        self.assertEqual(done.returncode, 77)
 
 if __name__ == '__main__':
     unittest.main()

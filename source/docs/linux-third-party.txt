@@ -1,0 +1,42 @@
+Linux runtime third-party components
+
+The runtime (skyrecomp) is MIT, including the separate LASRecomp notice; its
+ImGui, SMAA and xxHash notices are in licenses/engine-third-party. The modified
+runtime sources are reproducible from the co-op source patch series and its
+pinned engine-patches/base.txt upstream commit.
+
+lib/ holds shared libraries built by scripts/build-linux-deps-ci.py with the
+engine's tools/linux/build_deps.sh (the script that built the SkyRecomp v2.0.2
+AppImage libraries). skyrecomp loads them from $ORIGIN/lib. Each may be
+replaced by a compatible build with the same SONAME. Their notices are in
+licenses/linux-libraries; their versions and source hashes are below.
+
+SDL3 3.4.16 (libSDL3.so.0): zlib license; https://github.com/libsdl-org/SDL
+https://github.com/libsdl-org/SDL/releases/download/release-3.4.16/SDL3-3.4.16.tar.gz
+SHA256 7322236cd12090c3eb40b9728be4d49c76f66ad17d04369584d4ecad5cf77c68
+
+FFmpeg 9.0.2 (libavformat.so.63, libavcodec.so.63, libavutil.so.61,
+libswscale.so.10): LGPL-2.1-or-later shared libraries, no GPL, version3 or
+nonfree parts. Configured with only the file protocol, the matroska/mov
+demuxers and the vp9/vp8/vorbis/opus/h264/aac decoders and parsers
+(--disable-autodetect --disable-everything; the exact configure line is
+embedded in each library). Corresponding source:
+https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz
+SHA256 8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e
+
+shaderc 2026.3 (libshaderc_shared.so.1, with glslang, SPIRV-Tools and
+SPIRV-Headers built in at the commits pinned by its DEPS file): Apache-2.0;
+glslang BSD-3-Clause and the other licences in its LICENSE.txt; SPIRV-Tools
+Apache-2.0; SPIRV-Headers MIT. https://github.com/google/shaderc
+https://github.com/google/shaderc/archive/refs/tags/v2026.3.tar.gz
+SHA256 ee493ccf1b3038b4ef2fe024664c5eb2dc4bcc1f6b05b33e3909de0e19c81024
+
+glibc, libstdc++, libgcc_s and the Vulkan loader are the system's and are not
+included (the loader must find the system's GPU drivers). The runtime and
+these libraries are built on Ubuntu 24.04 (glibc 2.39); older systems are
+untested.
+
+skygen/ is the engine base tree's Python game code generator, run with the
+player's Python and the capstone (BSD), unicorn (GPL-2.0) and lz4 (BSD)
+packages the launcher installs. No game files, game code, keys or saves are
+included.

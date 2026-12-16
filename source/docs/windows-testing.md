@@ -141,7 +141,9 @@ file is on the repository's default branch: merge it there first, then dispatch 
 5. Take the Linux runtime and helpers from the same commit's CI `linux-runtime-<commit>` artifact
    (`skyrecomp`, `sst-session-host`, `sst-network-check`; jobs before 2026-12-15 lack the helpers),
    check them against its `ARTIFACT-SHA256.json`, and copy them to `engine/build/skyrecomp` and
-   `client/build/` (where `release.py` and `build_bundle.py` read them). Copy the Windows
+   `client/build/` (where `release.py` and `build_bundle.py` read them). Copy its `lib/`, `licenses/`
+   and `BUILD-RECEIPT.json` to `engine/build/` too: the Linux ZIP ships those libraries, and
+   `publish.py` refuses a runtime without them (jobs before engine patch 0150 lack them). Copy the Windows
    artifact's `SST-Update-and-Play.exe` to `build/SST-Update-and-Play.exe`.
 6. Write the verification folder: `python3 scripts/make-verification.py --artifact <artifact>
    --live-summary <summary.json> --package build/dist/<new>.zip --out build/verification/<batch>`.
