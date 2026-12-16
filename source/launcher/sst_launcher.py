@@ -136,6 +136,18 @@ GAME_START_FAILURES = {
 def game_exit_message(code):
     return GAME_START_FAILURES.get(code&0xFFFFFFFF,'') if type(code) is int else ''
 
+# The Linux runtime loads SDL3, FFmpeg, shaderc and Vulkan from the system; ld.so exits 127 before main without one.
+LINUX_LIBRARY_PROVIDERS=(('libSDL3','SDL3'),('libav','FFmpeg'),('libswscale','FFmpeg'),('libshaderc','shaderc'),('libvulkan','the Vulkan loader'))
+
+def linux_loader_message(code,log_tail:bytes)->str:
+    """One sentence for a Linux runtime the dynamic loader could not start (exit 127), naming the missing library."""
+    if code!=127:return ''
+    found=re.findall(rb'error while loading shared libraries: ([^\s:]+): cannot open shared object file',log_tail or b'')
+    if not found:return ''
+    name=found[-1].decode('utf-8','replace');what=next((p for prefix,p in LINUX_LIBRARY_PROVIDERS if name.startswith(prefix)),'')
+    return (f'SST closed right away because the system library {name}{" ("+what+")" if what else ""} is missing. '
+            'Install it with your package manager, then click Update & Play again.')
+
 EXEFS_MODULES = ('main','sdk','subsdk0','subsdk1')  # the game code builder generates all four (engine gamebuild.c)
 
 def game_folder_problem(folder: Path) -> str:
@@ -756,7 +768,7 @@ class Launcher:
         self.status={'busy':False,'message':' '.join(notes) or 'Ready to check for updates.','progress':0,'error':' '.join(notes) or None}
         if self.platform.startswith('windows') and in_onedrive(self.root):
             self.status['message']+=' SST is inside a OneDrive folder; if an update or the game reports locked or missing files, move the SST folder outside OneDrive (for example C:\\Games\\SST).'
-        self.mutex=threading.Lock();self.operation=threading.Lock();self.game=None;self.feed=None;self._game_exit_noted=True
+        self.mutex=threading.Lock();self.operation=threading.Lock();self.game=None;self.feed=None;self._game_exit_noted=True;self._game_log_start=0
         self.online=None;self._game_dir_checked=None;self._game_dir_lock=threading.Lock()
         self._online_lock=threading.RLock();self._online_epoch=0;self._closing=False
         self.config['recent']=clean_recent(self.config.get('recent'));self.config['ui_open']=clean_ui_open(self.config.get('ui_open'))
@@ -799,6 +811,11 @@ class Launcher:
         code=game.poll()
         if code is None:return
         self._game_exit_noted=True;why=game_exit_message(code)
+        if not why and self.platform.startswith('linux'):
+            try:
+                with (self.root/'game-launch.log').open('rb') as log:
+                    log.seek(max(self._game_log_start,log.seek(0,os.SEEK_END)-65536));why=linux_loader_message(code,log.read())
+            except OSError:pass
         if why:
             with self.mutex:self.status.update(error=why,message=why)
             self.log_event(f'Game could not start (exit code 0x{code&0xFFFFFFFF:08X})')
@@ -1275,7 +1292,7 @@ class Launcher:
         with self._online_lock:
             if self._closing:raise UpdateError('The launcher is closing.')
             try:
-                with (self.root/'game-launch.log').open('ab') as log:self.game=subprocess.Popen(args,cwd=executable.parent,env=env,stdout=log,stderr=subprocess.STDOUT)
+                with (self.root/'game-launch.log').open('ab') as log:self._game_log_start=log.tell();self.game=subprocess.Popen(args,cwd=executable.parent,env=env,stdout=log,stderr=subprocess.STDOUT)
             except OSError as exc:
                 if _winerror(exc)==193 or exc.errno==errno.ENOEXEC:raise UpdateError('The installed SST program is damaged or not a 64-bit Windows program. Click Update & Play to repair it.') from exc
                 raise UpdateError(f'SST could not be started. {explain_os_error(exc)}') from exc

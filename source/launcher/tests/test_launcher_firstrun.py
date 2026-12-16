@@ -306,6 +306,18 @@ class MissingRuntime(Fixture):
         self.release();self.app.run('update')
         with mock.patch.object(m.subprocess,'Popen',return_value=self.Exited(0xC0000135)):self.app.run('play')
         self.assertIn('Visual C++',self.app.snapshot()['error'])
+    @unittest.skipIf(os.name=='nt','Linux dynamic loader exit')
+    def test_linux_missing_shared_library_names_it(self):
+        # The Linux runtime needs SDL3, FFmpeg and shaderc from the system. Without one, ld.so prints this line and
+        # exits 127 before main (seen with the real CI runtime on a WSL Ubuntu 24.04 without SDL3): not a silent exit.
+        loader=b'skyrecomp: error while loading shared libraries: libSDL3.so.0: cannot open shared object file: No such file or directory'
+        (self.app.root).mkdir(parents=True,exist_ok=True);(self.app.root/'game-launch.log').write_bytes(b'an earlier run: libold.so.1: cannot open shared object file\n')
+        self.release(files={'skyrecomp':b"#!/bin/sh\necho '"+loader+b"' >&2\nexit 127\n"});self.app.run('update');self.app.run('play')
+        self.app.game.wait(timeout=30);error=self.app.snapshot()['error'] or ''
+        self.assertIn('libSDL3.so.0',error);self.assertIn('SDL3',error);self.assertNotIn('libold',error);self.no_traceback(error)
+        self.app.status.update(error=None,message='later')
+        self.app.game=self.Exited(127);self.app._game_exit_noted=False;self.app.platform='windows-x86_64'
+        self.assertIsNone(self.app.snapshot()['error'])  # (127 means nothing special for the Windows runtime)
     def test_bad_executable_format(self):
         self.release();self.app.run('update')
         with mock.patch.object(m.subprocess,'Popen',side_effect=win_error(OSError,193,'%1 is not a valid Win32 application')),self.assertRaises(m.UpdateError) as caught:self.app.run('play')
