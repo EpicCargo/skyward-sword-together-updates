@@ -362,7 +362,7 @@ static void diverging_guests(void) {
 // 4. 'local' and 'reserved-reward' story IDs never travel, before or after a restart, and a
 // reserved ID's reward still arrives exactly once through its own transaction.
 static void policy_local_and_reserved(void) {
-    static const unsigned local[] = {292, 294, 296, 368, 399};
+    static const unsigned local[] = {292, 294, 296, 399, 511};
     static const unsigned reserved[] = {35, 326, 360, 553, 561, 636};
     for (unsigned i = 0; i < sizeof local / sizeof *local; i++) assert(!sst_world_flag_allowed(SST_WORLD_STORY, local[i]));
     for (unsigned i = 0; i < sizeof reserved / sizeof *reserved; i++) assert(!sst_world_flag_allowed(SST_WORLD_STORY, reserved[i]));
