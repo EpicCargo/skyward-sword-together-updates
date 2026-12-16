@@ -210,8 +210,8 @@
       "storydump_696": "finding: dev warp 256 into D003_2 sets 693 and 696 on arrival (set list 28 842 -> 28 693 696 842); 696 stays set after the walk",
       "gate_harp_switch": "finding: host set scene 1301 (table 10 bit 21, read back 1); the guest did not apply it (Gate of Time sharing is still the owner's decision)",
       "story_gate_340": "finding: 141/349/350/798/484/140/340 all applied on the guest; the sweep left the gate scene, so the gate was not judged from the screenshots",
-      "zone_carry": "finding: the room leg crossed no area boundary and the walk-through exit leg had no route (hall exits are doors); no verdict",
-      "voidout_carry": "finding: the out-of-bounds place did not run (place-not-run); the same-area reload fallback passed"
+      "zone_carry": "pass on rerun 20261216T173520: with warp legs (3516 to F001r room 6, 1064 to F000) the guest loaded each area while carrying (area-loaded-carrying). Dev noclip is inert while carrying (action 67), so the first run crossed nothing; a seamless walk-through boundary is still untested",
+      "voidout_carry": "finding: the place runs but is clamped by the hall walls (moved-not-at-target, rerun 20261216T173520); no reachable void from the hall, so a real void-out with a carried pot is still unobserved"
     }
   }
 }
