@@ -194,6 +194,8 @@ lands in ID order through the native StoryflagManager setter, after the one-time
   host without the Stone of Trials did not reach the joiner for 10 s; 209 then completed the trial
   (joiner: `[sst-trial] granted flag=209 item=180`) and 22 applied. That run shows the sender-side
   hold; the receiver-side hold is code-read only (the predicate lives in the engine).
+- 36 waits for the receiver's own 39 (Wing Ceremony), 342/345 for its own 341
+  (`sst_world_held_until`; "Layer-selecting flags audit (2026-12-16)", segment 10).
 - The `reserved-reward` IDs travel only with their personal reward transactions.
 - The `local` IDs never travel (see the later-game audit below).
 
@@ -563,6 +565,55 @@ a TSV row (186, 200, 169, 365, 366, 781 below) are never sent (`sst_world_flag_a
 door. Note: which layer loads, whether the boss fight starts, and whether the heart container
 appears after a win. If the fight is gone, the heart container is lost for that player; the fix
 is then a heart-container transaction, not a flag hold.
+
+### Layer-selecting flags audit (2026-12-16)
+
+Question: which story flags pick a stage layer, and is one of them local while only an event sets
+it that a receiver can skip because a shared flag already moved them past it (the 342 class)?
+Method, read-only, nothing copied into the tree: every LYSE table of the 102 StageHD `stage.bzs`,
+the EVNT story1/story2 of all 247 StageHD `room.bzs`, per-layer object lists, and the set/unset
+event nodes of the en_US_hd flows (`000-Test`, `198-Test` ignored), all from
+lepelog/skywardsword-tools 3567e74; zeldaret/ss e272dd7 `src/REL/d/a/obj/d_a_obj_seat_sword.cpp`,
+`src/d/lyt/d_lyt_save_mgr.cpp`, `include/d/flag/storyflag_map.h`. Bound: actors are covered only
+through EVNT and flow setters; actor parameters were not decoded. The first matching LYSE entry
+wins (as in the F402 read below). "Local" means no TSV row or `local`.
+
+- Already shared (no risk of this class): 16, 17, 19, 21, 22, 27, 29, 65, 71, 80, 87, 137, 140,
+  141, 155, 170, 179, 190, 265, 272, 342 (held until 341), 369, 370, 375, 677, 706, 730, 1098, 1200.
+- Another channel or owned elsewhere: 206/208 (`grant_trial` sets them on every player); 200 and
+  368 (separate fix); 132/340/341 (owner decision, Gate of Time).
+- Personal fights, each player wins their own: 5, 7, 11, 13, 15, 67, 83, 84, 131, 133, 134, 347,
+  486, 648, 812. A shared flag that ranks above one of them is the skipped-boss risk (item 5).
+- Set and cleared again by vanilla (minigames, boss rush, refights, intro): 172, 213, 501, 530,
+  703-705, 726. Never share them: sync is set-only.
+
+| ID | Layers (stage: layer) | Only setter | Can a receiver skip it? | Result |
+| --- | --- | --- | --- | --- |
+| 36 | F000: 4/5, F020: 2, F001r: 3/4, F008r: 2/3, F400/F401: 1 | F008r room 0 EVNT 2. Code: Hero Mode save prompt only. | **Yes, proven statically.** The chain is pull, then the sword's item flow (003_011: node 462 sets 3, node 524 exits to F008r SCEN 7, layer 14 entrance 5), EVNT 1 (sets 38, exits to SCEN 8, entrance 6), EVNT 2. No other SCEN in any stage or room reaches entrances 5 or 6. The pedestal (`SwrdSt`, F008r room 0 layer 0, `dAcOSeatSword_c` subtype 0) starts in its taken state when 3 is set (`checkPlayerHasSword`), and 3/38 are shared, so a receiver never starts the chain (Fi's `NpcKen` there is not decompiled). Consequence: both setters of 198 (jump off the Loftwing; flow 107_50 on F020 layer 2, 107_51 on F000 layer 4) sit only on layers 36 selects before Imprisoned 1, so the receiver cannot dive to the surface; Skyloft also stays on the ceremony-day layer 3, the Sky on 1 or 3 (no island NPCs), and NPC talks in 100-Town, 104-Rival, 108-ShinkanA and 122-Town4 branch on 36. | **Fixed:** shared; a teammate's copy is written once 39 (the receiver's own Wing Ceremony, F000 room 0 EVNT 13, local) is set, so a player before the ceremony keeps the race layers. Cost: a receiver of 3/38 who finishes its ceremony skips its own Zelda flight (F020 layer 3), the night Fi chase (F000 layer 2, Knight Academy layer 2) and the night statue (F008r layer 1, whose two chests are no ssrando check); what those set already arrived with the sword (3, 38, 40, Sailcloth). `world_test` "Layer-selecting flags audit", `test_story_policy.py` `LAYER_HOLDS`. Not seen live. |
+| 5 | F211: 1, B200: 2, F200 and Eldin stages: 1 (until 48/677/19), F100/F101: 2, B100/B100_1: 2 | B100_1 room 0 EVNT 1 (spring; its `EvntTag` is on spring layer 1, which 83 selects) | Personal by policy. A receiver who never beat Ghirahim has no 5: Eldin Volcano loads its base layer only (layer 1 holds the Mogmas, event tags and enemies) until 48, 677 or 19, and Thrill Digger (F211) stays on 0. Once 206 (granted to all) arrives, B100 and B100_1 load layer 3, without Ghirahim (`BGh`, layers 1/5) or the spring tag. | Live check under risk item 5 (skipped boss): copy of a save after Skyview's shared flags but without 5, walk Eldin. Recovery: fight Ghirahim before the Faron trial. No change: 5 is pinned never shared. |
+| 9 | F300: 2, F300_1-4: 2, F400: 3 | F300_4 room 0 EVNT 20 | Trigger not identified (no event tag in F300_4 tied to it). The harp (item 16), 140 and 141 are shared. | Live check. Without 9: Lanayru Desert on 1 (an `EvntTag`, other enemies) and Temple of Time on 1; no required actor found only on layer 2. F400 is masked by 13/200/133/16. |
+| 138 | F402: 1 | F401 room 1 EVNT 2 | Trigger not identified; 137 (EVNT 7, Fi's intro on arrival) is shared. | Live check. Without 138 and 140 the Sealed Temple loads its base layer only (layer 1 adds Impa's doors, 4 exits, a map mark). 140 (shared) masks it. |
+| 4 | D100: 1 | F101 room 0 EVNT 3 | Trigger not identified. | Live check. Without 4 and 206 Skyview has no layer 1 (its enemies and gates). 206 masks it. |
+| 175 | F402: 6, F401: 3 | Set 400-Desert 264/358, 404-DesertF3 161; cleared 404-DesertF3 165 (Thunder Dragon healed) | Stale, not skipped: a receiver who heard the Goron and then got 21 shared keeps 175, so without 133 the Sealed Temple loads 6 instead of 4/5 (layer 4 has `TDoorB` and an exit). | Live check, Gate of Time area (owner decision); no change. |
+| 176 | F300_1: 3, F303: 3 | Set 500-CenterField 567; cleared 204-ForestF3 182 (sets 16) | Stale: a receiver who heard Groose and then got 16 shared keeps 176; Lanayru Mines/Caves on 3 instead of 2/1 until 21. | Live check; only NPC placement differs. |
+| 31 | F020: 1 | 108-ShinkanA node 37 (Instructor) | No shared flag closes the talk. | Not at risk (layer 1 is the race). |
+| 48 | F300_1-4: 1 | Code (pillar) | Repeat step, see item 6. | Existing row. |
+| 270, 497 | F301_7: 2/3 | 402-DesertF2 nodes 79, 66/257 (after Moldarach 2) | The fight stays on layer 1 until the receiver wins it. | Not at risk. |
+| 656 | F301_6: 1 (F301_1 masked by 272) | Code (Timeshift Orb pedestal) | Own puzzle. | Not at risk. |
+| 693 | D003_6: 2 | Code (Sky Keep door) | Sky Keep is per player. | Not at risk. |
+
+Live check for 36 (save copies, `SST_TRACE=1`, debug data): a receiver after its Wing Ceremony
+but before the statue; the host pulls the sword. Pass: the receiver logs `applied kind=0 id=` 3,
+38 and 36, and on reload Skyloft shows the shops (layer 4) and the Sky its island NPCs (layer 2).
+Then the receiver flies to the Faron pillar: Fi's 107_50 talk plays and the jump off the Loftwing works (198).
+A receiver before its ceremony: 36 stays pending (no trace line; the engine logs only the 341
+hold) until the ceremony ends, and the race still runs.
+
+<!-- Sources: lepelog/skywardsword-tools 3567e74 StageHD stage.bzs LYSE, room.bzs EVNT/SCEN/LAY
+(F008r r00 EVNT 0-2, SCEN 8; F000 r00 EVNT 13, SCEN 43; F300_4 r00 EVNT 20; F401 r01 EVNT 2, 7;
+F101 r00 EVNT 3; B100/B100_1 r00 EVNT; NpcTke entry points 0x29fe/0x29ff in F020/F000 r00), en_US_hd
+flows 003 (003_011), 107 (107_50/51 set 198), 108, 400, 402, 404, 500, 204; zeldaret/ss e272dd7
+d_a_obj_seat_sword.cpp checkPlayerHasSword/create, d_lyt_save_mgr.cpp (36 on Hero Mode). -->
 
 ### Gate of Time: what is known
 

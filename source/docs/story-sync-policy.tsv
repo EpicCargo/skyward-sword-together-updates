@@ -16,6 +16,7 @@ id	description	policy	reason
 30	Adventure Pouch unlocked	shared	
 33	Finish Talking with Pipit and Fledge near Sparring Hall	shared	
 35	Get Potion Lady Bottle	reserved-reward	sst_chest_quest_reserved: Potion Lady bottle travels with its personal pouch transaction
+36	Hero's Tunic / Fi Unlocked if you have a sword (Skyloft layers 4&5 / Sky layer 2 / Knight Academy layers 3&4); a teammate's copy waits for the receiver's own Wing Ceremony (39)	shared	
 37	Horwell Z-target tutorial	shared	
 38	Cutscene after acquiring Goddess Sword	shared	
 40	Set after landing in the circle after getting sailcloth	shared	

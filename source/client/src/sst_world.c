@@ -104,13 +104,20 @@ bool sst_world_share_gate(const char *value) {
 // Endgame temple pair (always shared): 345/342 are set by the scene after the statue falls, which a
 // receiver of 17/484 never plays; 342 picks the Sealed Temple's last layer, so it waits for 341.
 static bool temple_pair(unsigned b) { return b == 342 || b == 345; }
+// Layer-selecting flags audit (docs/world-sync.md, 2026-12-16), always shared: 36 (Fi / Hero's
+// Tunic; Skyloft layer 4, Sky layer 2) is set only by the statue scene after the sword pull, and the
+// pedestal reads 3, so a receiver of 3 never plays it. It waits for the receiver's own Wing
+// Ceremony (39), so a player still before the ceremony keeps the race layers.
+static unsigned layer_hold(unsigned b) { return b == 36 ? 39 : 0; }
 unsigned sst_world_held_until(unsigned k, unsigned b) {
     if (k != SST_WORLD_STORY) return 0;
     if (temple_pair(b)) return 341;
+    if (layer_hold(b)) return layer_hold(b);
     return b == 340 || b == 341 ? 132 : 0;
 }
 bool sst_world_gate_held(const SstWorld *w, unsigned k, unsigned b, bool own_prereq) {
     if (k == SST_WORLD_STORY && temple_pair(b)) return !own_prereq; // the gate is open in this save
+    if (k == SST_WORLD_STORY && layer_hold(b)) return !own_prereq;  // the local step is done
     if (k != SST_WORLD_STORY || b >= 1202 || !(story_gate[b / 8] & (1u << (b % 8)))) return false;
     if (!world_known(w, 340)) return true;  // nothing lands before the raise is known
     return b != 132 && !own_prereq;        // 340 and 341 follow 132 into this save

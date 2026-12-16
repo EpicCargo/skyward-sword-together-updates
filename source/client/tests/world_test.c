@@ -834,6 +834,33 @@ int main(void) {
 #undef TEMPLE_PASS
         assert(!sst_world_share_gate(NULL));
     }
+    {   // Layer-selecting flags audit (docs/world-sync.md, 2026-12-16): 36 (Fi / Hero's Tunic; Skyloft
+        // layer 4, Sky layer 2) is set only by the statue scene after the sword pull, and the
+        // pedestal reads 3, so a receiver of 3/38 never plays it. It travels, and a teammate's copy
+        // is written once the receiver's own Wing Ceremony (39, local) is done, so a player still
+        // before the ceremony keeps the race layers.
+        bool wrote[1202];
+#define FI_PASS(world) for (unsigned id = 0; id < 1202; id++) { unsigned need = sst_world_held_until(SST_WORLD_STORY, id); \
+            if (sst_world_pending(&(world), SST_WORLD_STORY, id) && !sst_world_gate_held(&(world), SST_WORLD_STORY, id, need && wrote[need])) \
+                { sst_world_applied(&(world), SST_WORLD_STORY, id); wrote[id] = true; } }
+        assert(sst_world_flag_allowed(SST_WORLD_STORY, 36) && !sst_world_flag_allowed(SST_WORLD_STORY, 39));
+        assert(sst_world_held_until(SST_WORLD_STORY, 36) == 39 && !sst_world_held_until(SST_WORLD_ITEM, 36) &&
+               !sst_world_held_until(SST_WORLD_STORY, 3) && !sst_world_held_until(SST_WORLD_STORY, 38) &&
+               !sst_world_held_until(SST_WORLD_STORY, 39));
+        assert(!sst_world_gate_held(&(SstWorld){0}, SST_WORLD_SCENE, 36, false));
+        // Before the ceremony: the sword flags land, 36 stays pending across passes, never lost.
+        SstWorld rx = {0}; memset(wrote, 0, sizeof wrote);
+        static const unsigned sword[] = {3, 36, 38};
+        for (unsigned i = 0; i < 3; i++) assert(sst_world_receive(&rx, SST_WORLD_STORY, sword[i], 1));
+        for (int pass = 0; pass < 3; pass++) { FI_PASS(rx); }
+        assert(wrote[3] && wrote[38] && !wrote[36] && sst_world_pending(&rx, SST_WORLD_STORY, 36));
+        wrote[39] = true; // the receiver finishes its own ceremony
+        FI_PASS(rx); assert(wrote[36] && !sst_world_pending(&rx, SST_WORLD_STORY, 36));
+        // Ceremony already done (the usual case): taken at once.
+        SstWorld done = {0}; memset(wrote, 0, sizeof wrote); wrote[39] = true;
+        assert(sst_world_receive(&done, SST_WORLD_STORY, 36, 1)); FI_PASS(done); assert(wrote[36]);
+#undef FI_PASS
+    }
     assert(sst_world_quest_hold(NULL) == 0 && sst_world_quest_hold("") == 0 && !sst_world_quest_release(476, 0));
     assert(!sst_world_flag_allowed(SST_WORLD_ITEM, 180)); // Stone needs its trial receipt
     assert(!sst_world_receive(&w,SST_WORLD_ITEM,180,1));

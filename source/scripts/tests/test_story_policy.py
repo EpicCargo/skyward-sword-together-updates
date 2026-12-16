@@ -31,6 +31,12 @@ ENCOUNTER = (5, 7, 11, 13, 15, 136, 288, 775)
 # with 17/484/798 so the receiver's Sealed Temple reaches layer 7; the receiver writes them only
 # after its own gate is open (341, client/tests/world_test.c "Endgame temple pair").
 ENDGAME_PAIR = (342, 345)
+# Layer-selecting flags audit (docs/world-sync.md, 2026-12-16): a flag set only by an event that a
+# shared flag closes for the receiver travels, and the receiver writes it only after its own step.
+# 36 (Fi / Hero's Tunic; Skyloft layer 4, Sky layer 2, Knight Academy 3) is set by the statue scene
+# after the sword pull (F008r room 0 EVNT 2), and the pedestal reads 3, so a receiver of 3 never
+# plays it; it waits for the receiver's own Wing Ceremony (39, F000 room 0 EVNT 13).
+LAYER_HOLDS = {36: 39}
 # A follow-up state must not travel while the completion it follows is held back.
 FOLLOWS = {293: 292, 688: 296}
 # Not shared without its partner. 368 (Levias' soup delivered) starts the Bilocyte fight and the
@@ -82,6 +88,14 @@ class StoryPolicy(unittest.TestCase):
             self.assertEqual(self.policy.get(flag), 'shared', flag)
         for flag in (17, 484, 798):
             self.assertEqual(self.policy.get(flag), 'shared', flag)
+
+    def test_layer_holds_travel_and_wait_for_the_receivers_own_step(self):
+        source = (ROOT / 'client/src/sst_world.c').read_text()
+        for flag, need in LAYER_HOLDS.items():
+            self.assertEqual(self.policy.get(flag), 'shared', flag)
+            # The release must be the receiver's own step, never a received copy.
+            self.assertNotEqual(self.policy.get(need), 'shared', f'{flag} waits for {need}')
+            self.assertIn('b == %d ? %d' % (flag, need), source)
 
     def test_held_flags_and_their_follow_ups_stay_local(self):
         for flag in HELD:

@@ -187,7 +187,7 @@ stays local. Each kind of sharing can be switched off in **ESC -> Multiplayer**.
 
 | Thing | What happens |
 | --- | --- |
-| Story progress | 357 reviewed story flags are shared. 37 flags tied to rewards travel only with that reward, so each player still gets their own. 12 are never shared: Pumm/Kina quest steps (292, 293, 294, 296, 368, 688), the free diving-game try (399), the Thunder Dragon heart piece (511), Mallara's 20 rupees (581), and menu settings or counters (840, 846, 1087). Boss completion is never shared. |
+| Story progress | 358 reviewed story flags are shared. 37 flags tied to rewards travel only with that reward, so each player still gets their own. 12 are never shared: Pumm/Kina quest steps (292, 293, 294, 296, 368, 688), the free diving-game try (399), the Thunder Dragon heart piece (511), Mallara's 20 rupees (581), and menu settings or counters (840, 846, 1087). Boss completion is never shared. |
 | Story progress | 355 reviewed story flags are shared. 37 flags tied to rewards travel only with that reward, so each player still gets their own. 12 are never shared: Pumm/Kina quest steps (292, 293, 294, 296, 688), Levias' soup delivery (368), the free diving-game try (399), the Thunder Dragon heart piece (511), Mallara's 20 rupees (581), and menu settings or counters (840, 846, 1087). Boss completion is never shared. |
 | Joining late | A fresh save joining a further-along team receives every shared story flag at once, when it is safe to apply them. Use saves from the same campaign. |
 | Chests and rewards | Supported rewards reach everyone: heart pieces, small keys, dungeon maps, boss keys, most tools and traversal items, medals, pouch upgrades, Gratitude Crystals and NPC crystal rewards. A chest never pays twice. Dungeon items arrive when you enter that dungeon. Rupees and materials from chests stay with the player who opened it; teammates only see it as opened. Boss heart containers and unsupported chests stay personal. |
@@ -206,7 +206,7 @@ Rewards wait while a menu, map, dialogue or cutscene is open, or while you are i
 Silent Realm. The Multiplayer tab shows what is waiting. If something looks stuck, use
 **Resync and reload area**, or **Sync and catch up** next to a teammate to load their area.
 
-<!-- Sources: docs/story-sync-policy.tsv (357 shared, 37 reserved-reward, 12 local rows; local IDs and
+<!-- Sources: docs/story-sync-policy.tsv (358 shared, 37 reserved-reward, 12 local rows; local IDs and
 reasons); docs/world-sync.md "Shared state" table, "Late joiner story application" (fresh save receives
 every shared story ID; applied when safe), "Later-game story policy audit" (local table), boss section
 ("Each player completes their own bosses"), "Recovery controls"; docs/hosting.md ("Use matching builds

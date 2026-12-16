@@ -116,6 +116,8 @@ void sst_world_announce(const SstWorld *w);
 // falls) stay pending until 341 (gate opened) is set in this save, so a receiver who has not
 // reached the gate keeps its temple layer. `own_prereq` is whether the save has
 // sst_world_held_until(kind, bit) set (the engine reads it; 132 for 340/341, 341 for 342/345).
+// Also always on: a teammate's 36 (Fi / Hero's Tunic) stays pending until 39 (Wing Ceremony done)
+// is set in this save (docs/world-sync.md "Layer-selecting flags audit (2026-12-16)").
 bool sst_world_gate_held(const SstWorld *w, unsigned kind, unsigned bit, bool own_prereq);
 // The story ID that must be set in this save before a teammate's copy of `bit` is written, or 0.
 unsigned sst_world_held_until(unsigned kind, unsigned bit);

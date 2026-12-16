@@ -58,9 +58,13 @@ client/src/sst_chest.c (collector-only items, sst_chest_trial_item); engine patc
 - Risk: a teammate who is still in the opening when another player rescues the Loftwing gets
   those steps set mid-sequence. Safe way: everyone finishes the opening alone and joins after
   the Goddess Sword.
+- Shared, held until your own Wing Ceremony (39): 36 (Fi and the Hero's Tunic; Skyloft and Sky
+  layers after the sword). Only the statue scene after the sword pull sets it, and a teammate who
+  received the Goddess Sword finds the pedestal empty. Without it Fi's talk that unlocks the jump
+  off the Loftwing (198) never loads (world-sync "Layer-selecting flags audit").
 - Checked: *code*. A fresh save joining a far-ahead team here is *open* (world-sync live check 1).
 
-<!-- Sources: TSV 3, 23, 25, 27, 28, 29, 30, 38, 40, 204; docs/world-sync.md "Checked sword
+<!-- Sources: TSV 3, 23, 25, 27, 28, 29, 30, 36, 38, 40, 204; docs/world-sync.md "Checked sword
 progression" (Practice Sword receipt 2/item 10), "Late joiner story application" check 1. -->
 
 ## 2. Faron Woods and Skyview Temple
@@ -249,7 +253,7 @@ story_gate_22; client/src/sst_chest.c sst_chest_key_table (table 20). -->
   the Sealed Temple, not dungeons.
 - Yours: Zelda's awakening and capture in the Sealed Temple, the gate (132/340/341 are local
   unless `SST_SHARE_GATE=1`), Hylia's Realm, Ghirahim, Demise, the ending and the credits.
-  By name, none of the 357 shared story IDs is an ending step (342/345, below, are the temple state
+  By name, none of the 358 shared story IDs is an ending step (342/345, below, are the temple state
   after Sky Keep, before the gate). Hylia's Realm (F403), the
   lowered statue (F406) and Demise's arena (B400) are boss areas: scene switches set there are
   dropped, catch-up and reload refuse them, and story flags are not read there. After B400 the
