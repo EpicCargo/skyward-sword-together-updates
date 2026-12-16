@@ -145,8 +145,9 @@ def linux_loader_message(code,log_tail:bytes)->str:
     found=re.findall(rb'error while loading shared libraries: ([^\s:]+): cannot open shared object file',log_tail or b'')
     if not found:return ''
     name=found[-1].decode('utf-8','replace');what=next((p for prefix,p in LINUX_LIBRARY_PROVIDERS if name.startswith(prefix)),'')
+    # (Not "install it with your package manager": Ubuntu 24.04, for one, ships no SDL3 and only FFmpeg 60.)
     return (f'SST closed right away because the system library {name}{" ("+what+")" if what else ""} is missing. '
-            'Install it with your package manager, then click Update & Play again.')
+            f'Install a {what or "package"} version that provides {name} if your Linux distribution has one, then click Update & Play again.')
 
 EXEFS_MODULES = ('main','sdk','subsdk0','subsdk1')  # the game code builder generates all four (engine gamebuild.c)
 
