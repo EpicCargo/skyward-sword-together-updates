@@ -37,7 +37,7 @@ static const struct { uint16_t collected, done[SST_QUEST_HOLD_DONE]; } quest_hol
     {476, {477, 0}},   // Beedle's insect cage -> cage handed over (personal crystal pack)
     {677, {187, 0}},   // water basin -> big frog watered
     {750, {21, 462}},  // Life Tree seedling dug -> Thunder Dragon healed with the fruit
-    {794, {21, 462}},  // Life Tree grown (seedling planted, fruit to pick) -> the same dragon step
+    {794, {21, 462}},  // Life Tree grown cutscene (after planting; fruit to pick) -> the same dragon step
 };
 static uint8_t quest_hold_on; // bit per quest_holds row; zero (off) by default
 static uint8_t quest_held;    // bit per quest_holds row waiting for completion now; guarded by mu
@@ -57,6 +57,8 @@ static unsigned quest_hold_parse(const char *list) {
         if (!*p) break;
         if (*p++ != ',') return 0;
     }
+    // Rows 3 and 4 (Life Tree 750, 794) go together: 750 alone would send 794 while 750 waits.
+    if (!(next & (1u << 3)) != !(next & (1u << 4))) return 0;
     quest_hold_on = next;
     return count;
 }

@@ -365,7 +365,7 @@ the pickups' scene flags, so no item is granted on a receiver. Two groups:
 | 324, then 325/661 | 324 = Scrapper picked the propeller up. Scrapper carries it, not the player. | Probably the same state as a vanilla save after the pickup. Unproven. | Hold exists; use only if recipe 2 fails. |
 | 677, then 187 | 677 = basin collected; Scrapper carries it (escort flags 743/744 are shared). The TSV row says 677 selects layer 3 of Eldin Volcano, Digging Mitts Cave, FS Entrance and Volcano Summit Waterfall. | Probably the same state as a vanilla reload mid-escort. Unproven. | Hold exists; use only if recipe 3 fails. |
 | 64, then 65/85 | 64 = the Water Dragon asks. It is the quest start; no flag marks the scoop, and the water is personal bottle content. | No lock from flags: a teammate is in the vanilla "asked" state. A hold would hide the quest. | None. |
-| 750, 794, then 21/462 | 750 = robot text after the dig, 794 = tree-grown cutscene (seedling planted, fruit to pick). Seedling and fruit are personal items. | The most serious. Hold off: a holder who quits after the dig or the planting leaves teammates with 750 (and 794) and no seedling or fruit; whether they can dig or pick their own depends on scene switches (recipe 5). | Hold, opt-in: `750,794`, both released by 21 or 462 (2026-12-16). |
+| 750, 794, then 21/462 | 750 = robot text after the dig, 794 = tree-grown cutscene (after the planting by order; when it fires is noted in recipe 5). Seedling and fruit are personal items. | The most serious. Hold off: a holder who quits after the dig or the planting leaves teammates with 750 (and 794) and no seedling or fruit; whether they can dig or pick their own depends on scene switches (recipe 5). | Hold, opt-in: `750,794`, both released by 21 or 462 (2026-12-16). |
 
 **The hold (`SST_QUEST_HOLD`, engine 0118, off by default).** `SST_QUEST_HOLD=476`, a list such
 as `324,677` or `750,794`, or `all`. A held "collected" flag is neither sent nor written until one of its
@@ -391,7 +391,8 @@ area. Enable `324` or `677` (or `all`) only after that case's hold-off recipe ha
 teammate before the Thunder Dragon step (21/462), so a holder who quits leaves teammates on the
 undug state, and they walk the chain themselves. When 21 arrives, 21 and 462 are written first,
 then 750 and 794 on the same pass (`world_test` pins this). Use it only if recipe 5 fails with the
-hold off and the seedling is still there for the joiner. Enable both IDs together.
+hold off and the seedling is still there for the joiner. The two go together: a list with only one
+of them holds nothing, since 750 alone would send 794 while 750 waits.
 
 Live checks (two clients, `SST_TRACE=1`, copies of saves). Run each twice: hold off, then on.
 
@@ -421,22 +422,27 @@ Live checks (two clients, `SST_TRACE=1`, copies of saves). Run each twice: hold 
    `[sst-world] applied kind=2 id=N table=T bit=B wrote=1` for the same N, the dig spot is a
    shared scene switch. (b) Host quits. Joiner goes to the dig spot. Pass: the seedling can be
    dug up. Fail: the spot is empty (expected exactly when (a) showed the joiner applying N). (c)
-   Host rejoins, plants and gets the tree grown: joiner logs `applied kind=0 id=794`. Host picks
+   Host saves (on the copy) right after the dig, so the seedling is still in its pouch when it
+   rejoins; then it plants and gets the tree grown. Note at which moment (planting, or the grown
+   cutscene) the joiner logs `applied kind=0 id=794`. Host picks
    the fruit (note `sent kind=2` lines again), quits. Joiner goes to the tree. Pass: a fruit can
    be picked. Verdicts: (b) and (c) pass, no fix. (b) or (c) fails with no `applied kind=2` for
    the noted N: the item flag is the problem; run again with `SST_QUEST_HOLD=750,794` on both
    from fresh copies. Expect at start-up `[sst-world] SST_QUEST_HOLD=750,794: 2 quest-item flags
    held until completion`, on the host after the dig `[sst-world] SST_QUEST_HOLD: story flag 750
-   held until completion flag 21`, and on the joiner no `applied kind=0 id=750` or `id=794` until
-   someone heals the Thunder Dragon; then `applied kind=0 id=21`, `id=462`, `id=750`, `id=794` in
-   that order. Pass: the joiner digs, plants and heals the dragon itself. (b) fails with the
+   held until completion flag 21`, and on the joiner no `applied kind=0 id=750` or `id=794`. Host
+   quits. The joiner digs (it logs the same `held until completion flag 21` line for its own 750),
+   plants and heals the dragon itself, so it never logs `applied` for 750/794; the rejoining host
+   logs `applied kind=0 id=21`, `id=462`, `id=750`, `id=794` in that order. (Had the host healed
+   the dragon instead, the joiner would log those four.) Pass: the joiner digs and finishes. (b) fails with the
    joiner applying N: the hold cannot help; that scene switch must be excluded from sharing
    (report N, the stage and the room), and until then the "one player does the whole chain" rule
    stays.
 
-**Tadtones recipe.** No story hold applies here: 18 (all collected) is the completion and is
-shared, so a player with a low count who receives 18 is done, not stuck. The only lock is a
-split collection through scene switches. One run, both clients `SST_TRACE=1`, in flooded Faron
+**Tadtones recipe.** No hold is added: 18 (all collected) is shared and there is no carried item
+to wait for. Whether the Water Dragon checks 18 or the personal count is not in the tree, so a
+low-count player who received 18 is not proven safe; the last step below checks it. The other lock
+is a split collection through scene switches. One run, both clients `SST_TRACE=1`, in flooded Faron
 Woods. Host collects one group: note each `[sst-world] sent kind=2 id=N table=T bit=B` on the
 host at the pickup, and whether the joiner logs `[sst-world] received kind=2 id=N ...` and then
 `[sst-world] applied kind=2 id=N table=T bit=B wrote=1` (or `held kind=2 id=N ... reason=R`) for
@@ -445,7 +451,10 @@ score sheet. Pass: no group-pickup N reaches the other client, and each can stil
 other's group (the count rises). Fail: the other client applied N and that group is gone while
 its count did not rise; report N, the stage and the layer so the switch can be excluded from
 scene sharing. Neither client should log `applied kind=0 id=18` until one of them has the full
-count. Keep the "one collector" rule until this passes.
+count. Last step: after one player completes and the other logs `applied kind=0 id=18` with a
+lower count, that player talks to the Water Dragon. Pass: she teaches the song part, and the
+first player logs `applied kind=0 id=16`. Fail: she asks for the notes again; the fix is then an
+opt-in hold row 18 -> 16 (not added). Keep the "one collector" rule until this passes.
 
 **Skipped boss recipe.** One client, copy of a save from before Ghirahim in Skyview. Run
 `storyflag 52 1`, `storyflag 69 1`, `storyflag 64 1`, `storyflag 65 1`, then walk to the boss

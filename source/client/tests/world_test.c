@@ -533,11 +533,15 @@ int main(void) {
     assert(sst_world_quest_hold("750,794") == 2 && !sst_world_quest_release(476, 0) && sst_world_quest_release(794, 1) == 462);
     assert(sst_world_quest_hold("476") == 1 && sst_world_quest_release(476, 0) == 477 && !sst_world_quest_release(324, 0));
     assert(sst_world_quest_hold("677,324") == 2 && !sst_world_quest_release(476, 0) && sst_world_quest_release(677, 0));
-    for (unsigned i = 0; i < 9; i++) {
-        const char *bad = (const char *[]){"64", "476,", ",476", "476,476", "476;324", "47x", "ALL", "477", "99999999999"}[i];
+    // The Life Tree pair is all or nothing: 750 alone would send 794 (the later step) while 750 waits.
+    for (unsigned i = 0; i < 13; i++) {
+        const char *bad = (const char *[]){"64", "476,", ",476", "476,476", "476;324", "47x", "ALL", "477", "99999999999",
+                                           "750", "794", "476,750", "794,677"}[i];
         assert(sst_world_quest_hold("all") == 5 && sst_world_quest_hold(bad) == 0);
         assert(!sst_world_quest_release(476, 0) && !sst_world_quest_release(324, 0) && !sst_world_quest_release(677, 0));
+        assert(!sst_world_quest_release(750, 0) && !sst_world_quest_release(794, 0));
     }
+    assert(sst_world_quest_hold("794,476,750") == 3 && sst_world_quest_release(750, 0) && sst_world_quest_release(794, 0));
     {   // The bridge loop's order (gate before learn and apply), two players. The collector picks
         // up the cage (476) and leaves before 477: nothing was sent, the teammate stays uncollected.
         // With the hold off the same step sends 476 at once (today's behaviour).
@@ -610,8 +614,8 @@ int main(void) {
         assert(sst_world_quest_hold(NULL) == 0);
     }
     {   // Life Tree (docs/co-op-playthrough.md segment 8, world-sync.md recipe 5), same bridge order.
-        // The collector digs the seedling (750), plants it (794, the seedling leaves the pouch and
-        // the fruit grows) and leaves before taking the fruit to the Thunder Dragon (21/462). Hold
+        // The collector digs the seedling (750), plants it and sees the tree grown (794, by its TSV
+        // name; the fruit is then to pick) and leaves before taking the fruit to the Thunder Dragon (21/462). Hold
         // off: the teammate has 750 and 794 with no seedling and no fruit (today's state). Hold on:
         // nothing of the chain reaches the teammate before 21/462, so it is left on the undug state
         // and walks the chain itself. The returning collector then gets 21/462 first and only
