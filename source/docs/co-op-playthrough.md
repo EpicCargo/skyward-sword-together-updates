@@ -251,8 +251,9 @@ story_gate_22; client/src/sst_chest.c sst_chest_key_table (table 20). -->
 - Shared, held until the gate (engine 0147): 342 moves the Sealed Temple to its last layer (7,
   Groose present, side door to the statue map) and 345 is "Ghirahim attacks the Sealed Temple after
   Sky Keep". Static evidence (2026-12-16): one event sets both, in F407 (the temple cutscene
-  stage), room 0 EVNT 2 and 3 (story 345/342). The only ways into F407 layer 14 are the exits of
-  the 484 statue scenes (F000 room 0 EVNT 28, F401 room 1 EVNT 15, F406 room 1 EVNT 1). So 342
+  stage), room 0 EVNT 2 and 3 (story 345/342). In the stages read (F000, F400-F407, D003_0-8),
+  the only exits into F407 layer 14 follow the 484 statue scenes (F000 room 0 EVNT 28, F401 room 1
+  EVNT 15, F406 room 1 EVNT 1). So 342
   rises at the end of one cutscene chain after the third Triforce piece: statue falls (484), then
   Ghirahim's attack (345/342), then the temple, where the Groose talk (798) follows on layer 7. It is
   not the Groose talk, and the F402 layer 6 objects have no event trigger for the attack scene.
@@ -261,13 +262,18 @@ story_gate_22; client/src/sst_chest.c sst_chest_key_table (table 20). -->
 - A finished save (completion mark, Hero Mode) is per player: the mod never copies save files,
   only shared story flags, the item list, scene switches and reward receipts.
 - Risk (real, static): a teammate who gets 17, 728-730 and 484 by sharing never plays that chain,
-  so before 0147 they never got 342: their temple stayed on layer 6 (Zelda's crystal, Impa),
+  so before 0147 they never got 342: their temple stayed on layer 4-6 (6 with 133: Zelda's crystal, Impa),
   Hylia's Temple (F404) on layer 1 instead of 2, and the statue map and Horde scene need 342.
   Holding 484/798 until 342 is set locally would wait forever, since the chain cannot start once
   17 has arrived. Fix: 342 and 345 travel like 484/798, and a teammate's copy is written only once
   341 (gate opened) is set in the receiver's own save, so a player who has not reached the gate
   keeps layers 2-4 (harp, closed gate, strike). Waiting for 133 (third Imprisoned) instead would
-  also keep that fight; owner call, not done. Not seen live.
+  also keep that fight; owner call, not done. Not seen live. A held copy lives in session memory;
+  after a restart it comes back with the host's or relay's catch-up, so a pre-gate receiver needs
+  a teammate (or the relay cache) with 342 when they open the gate. Released on the tick 341 is
+  set, so their first trip to Hylia's Temple loads layer 2, not 1 (F404 LYSE 342→2, 341→1); the
+  only F404 EVNT story flag is 350 (shared), so nothing required is lost as far as read
+  statically.
 - Note: **Sync and catch up** to a teammate in the past Temple of Hylia (F404) is allowed and
   loads their layer. Do not catch up to someone who is further ahead in this segment.
 - Checked: *code* for the list above. Nothing in this segment has been seen in a live run.
@@ -279,10 +285,10 @@ Live check (copies of saves, `SST_TRACE=1`, debug data on for `storyflag` and `s
    after the capture scene. Note the step at which 342 (and 345) first appear.
 2. Quick, one client: a save with the gate open in your own game (132, 341) but before Sky
    Keep. `storyflag 17 1`, `728 1`, `729 1`, `730 1`, `484 1`, `798 1`, then warp to the Sealed
-   Temple (F402 room 2). Note `game selected story layer N`. Pass: Zelda's awakening and capture
-   scene plays, the layer is 7 afterwards, `storydump` shows 342, and the gate leads to the
-   past. If the scene does not play: `storyflag 342 1`, reload the area, try again, and record
-   which case it was.
+   Temple (F402 room 2). Note `game selected story layer N`. Expected from the static read: no
+   capture scene (it plays in F407, after the statue scene) and layer 4-6. Then `storyflag 342 1`
+   and `345 1`, reload: pass if the layer is 7, Groose stands there and the gate leads to the
+   past (Hylia's Temple layer 2). Record any difference.
 3. Two clients: the receiver is inside a dungeon before Sky Keep. The host takes the third
    Triforce piece and talks to Groose. Pass: the receiver logs `applied kind=0 id=` 17, 728-730,
    484 and 798, and never 132, 340 or 341; 342 and 345 only if their own gate is open (341),
