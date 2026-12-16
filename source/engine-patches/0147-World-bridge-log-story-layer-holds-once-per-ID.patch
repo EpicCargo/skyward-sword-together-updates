@@ -1,0 +1,43 @@
+From 1650343f93602b1017a1685a1657bb43f1e61e26 Mon Sep 17 00:00:00 2001
+From: SST continuation <sst-continuation@localhost>
+Date: Wed, 16 Dec 2026 06:00:00 -0500
+Subject: [PATCH] World bridge: log story layer holds once per ID
+
+A teammate's 36 waits for the receiver's own 39 (and 368 for 200) with no log line, so a
+live check could not see it held. Log `story <id> held until <need> is set here` once per
+ID per run for any held story ID whose local prerequisite is not the opt-in gate (132) and
+that has no dedicated line (342/345, 200).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/hle/sst_world.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/runtime/hle/sst_world.c b/runtime/hle/sst_world.c
+index 49f5866..c9a43cb 100644
+--- a/runtime/hle/sst_world.c
++++ b/runtime/hle/sst_world.c
+@@ -295,6 +295,7 @@ static bool tool_owned(Flags f, uint16_t item) {
+ static bool story_hold; // log edge only
+ static bool temple_hold; // log once per run: a teammate's 342/345 wait for 341 here
+ static bool levias_hold; // log once per run: a teammate's 200 waits for 341, 132 and 19/369 here
++static uint8_t layer_held[(1202 + 7) / 8]; // log once per ID: a teammate's 36 (and 368) wait for the local prerequisite
+ static void logical_flags(Cpu *c, Flags f, unsigned k, bool apply, uint64_t fm) {
+     if (!f.mgr) return;
+     // Temporary inventory (items taken away, as in the Bokoblin Base): a teammate's story flag
+@@ -352,6 +353,12 @@ static void logical_flags(Cpu *c, Flags f, unsigned k, bool apply, uint64_t fm)
+             bool temple = k == SST_WORLD_STORY && (id == 342 || id == 345), levias = k == SST_WORLD_STORY && id == 200;
+             if (temple && !temple_hold) LOG("[sst-world] story %u held until the gate is open (341)\n", id);
+             if (levias && !levias_hold) LOG("[sst-world] story 200 held until 341, 132 and 19 or 369 are set here\n");
++            // Generic local-prerequisite holds (layer holds such as 36 until 39, and 368 until 200);
++            // 340/341 (need 132) are the opt-in gate, which also waits for 340 to be known.
++            bool layer = k == SST_WORLD_STORY && need && need != 132 && !temple && !levias && id < 1202;
++            if (layer && !(layer_held[id / 8] & (1u << (id % 8))))
++                LOG("[sst-world] story %u held until %u is set here\n", id, need);
++            if (layer) layer_held[id / 8] |= (uint8_t)(1u << (id % 8));
+             temple_hold |= temple;
+             levias_hold |= levias;
+             continue;
+-- 
+2.43.0
+
