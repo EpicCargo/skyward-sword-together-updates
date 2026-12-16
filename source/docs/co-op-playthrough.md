@@ -270,7 +270,7 @@ is played twice or a per-player reward may be lost.
 | --- | --- | --- | --- | --- |
 | 1 | Fresh save joining a far-ahead team | b | block? | [Late joiner](world-sync.md#late-joiner-story-application-audit-2026-12-11) check 1 |
 | 2, 3, 4, 6 | Skipped boss, later dungeon layer | b | heart container | [Skipped boss recipe](world-sync.md#carried-quest-items-per-case) (owner session E1) |
-| 4 | Lanayru light pillar (48 unconfirmed) | b | repeat | `storyflag 48 1` on a save without the pillar ([risk 6](world-sync.md#main-quest-walk-risks)) |
+| 4 | Lanayru light pillar (48 unconfirmed) | b | repeat | `storyflag 48 1` on a save without the pillar ([risk 6](world-sync.md#main-quest-walk-risks)). Live queue 26 (2026-12-15): the guest applies 48; F300_1 then reloads on layer 1 instead of 0 and Link arrives by sailcloth from the sky (pillar landing) instead of at the save statue, so 48 acts as the opened pillar. Left: a receiver who never opened it lands from the sky without repeating the step (hand check) |
 | 5 | Propeller: hold off (Jakamar with 324 only), then hold on (pickup still there) | b | block? | [Carried quest items](world-sync.md#carried-quest-items-per-case) recipe 2, both halves (E4) |
 | 5, 7, 10 | Gate of Time: raise, fight, open for each player | b, then c | block? | [Gate live check](world-sync.md#gate-of-time-what-is-known) first live-check list, steps 1-4 (E3); then the owner picks: keep local or `SST_SHARE_GATE=1` |
 | 7 | Teammate's harp pedestal after a shared raise switch | b | block? | Gate live check, first live-check list, step 4 |
@@ -283,7 +283,7 @@ is played twice or a per-player reward may be lost.
 | 8 | Bokoblin Base hold | b | block? | [Risk 2](world-sync.md#main-quest-walk-risks) |
 | 8 | Soup for the rainbow island after the song arrived | b | repeat | Save copy; joiner who received 369 but never delivered the soup flies to that island. Pass: nothing later in the sky needs the delivery. |
 | 8 | Hylian Shield via the Lightning Round | b | side | Host finishes it; joiner logs the shield receipt and keeps its own heart piece (511 local). |
-| 9 | 696 (Fire Sanctuary room marker) | b | none | Host with debug data: `storydump`, walk into that Sky Keep room, `storydump` again; note which room ID rises, and whether `storydump defs` lists 696 as a plain bit. |
+| 9 | 696 (Fire Sanctuary room marker) | b | none | Partly done (live queue 27, 2026-12-15): `storydump defs` lists 696 as a plain bit (word 37 bit 2); a dev-warp into D003_2 plus a walk does not set it. Left: find what sets it in normal play (walking in from the Sky Keep map, not a warp). |
 | 9 | Triforce pieces and moving rooms with two players | b | block? | Two players in Sky Keep: A moves rooms, B checks its own layout still works; each piece: B logs `applied kind=0` for 728/729/730, then 17, and can still reach the ending. |
 | 10 | Ending and credits for each player | b | block? | After the gate, each player plays the final fights and reaches the credits in their own game; note 484/798 on the receiver. |
 | Side | Beedle's cage; Pumm 292/294 | b | side | Recipe 1; [held flags](world-sync.md#the-held-flags) |
