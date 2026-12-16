@@ -27,13 +27,20 @@
 //   cannot raise it under the default policy and only SST_SHARE_GATE=1 opens its gate.
 // - A4 The receiver can reach and beat its own Fire Sanctuary boss (13); dungeon layers after shared
 //   post-boss flags are the separate "skipped boss" risk 5.
-// - A5 Late joiners get the personal transactions: Hylia trial grant (209 + item 180, releases 22),
-//   key pieces (releases 120), the 477 crystal pack (releases 476 under SST_QUEST_HOLD). Harp and
-//   Ballad (items 16, 186) arrive as items.
+// - A5 Late joiners get the personal transactions: Hylia trial grant (209 + item 180, releases 22;
+//   grant_trial) and the 477 crystal pack (releases 476 under SST_QUEST_HOLD). The key-piece counter
+//   (releases 120) is taken as full: pieces are shared by receipt, but whether a late joiner's
+//   counter reaches five is not shown in the docs. Harp and Ballad (items 16, 186) arrive as items.
+//   So this test does not show 120, 22 or 476 releasing on their own.
 // - A6 175 (Goron hint, set and cleared by flows) is not set on a fresh save.
 // - A7 Story order of the team: past Fire Sanctuary = 340 raised, before Imprisoned 2 and the Song
 //   of the Hero; past Sky Keep = 17/22 set, before the statue falls (484/342/345). Shared IDs not
 //   named in the cut lists are sent as well; only the IDs above pick a modelled layer.
+// - A8 Not modelled: F400 (Behind the Temple; an unheld 16 puts a fresh save on 7), Imprisoned 1
+//   (131, personal, optional here), Skyview/Earth Temple and the other dungeons. The Instructor and
+//   ceremony actors are read from F000 room 0 only.
+// Cost of the fix this test pins: a joiner to a team with 17 or 22 never plays its own Wing
+// Ceremony; 39 stays clear in that save.
 #include "../src/sst_world.h"
 #include <assert.h>
 #include <stdio.h>

@@ -220,7 +220,9 @@ so 36 never landed, the Sky stayed on 3 and the receiver could never dive (8 of 
 a 22 still waiting for its trial grant does not count). Every other hold (342/345, 200, 368, the
 quest holds, the opt-in gate group) releases in all 12. The test's header lists its assumptions
 (A1-A7): flying needs only 27, the pedestal raise works for a receiver of 141, the receiver can
-beat its own Fire Sanctuary boss, the trial grant, key pieces and 477 pack reach a late joiner.
+beat its own Fire Sanctuary boss, the trial grant and 477 pack reach a late joiner, the key-piece
+counter is full. Cost: a joiner to a team with 17 or 22 never plays its own Wing Ceremony (39
+stays clear in that save), like the Zelda-flight skip below.
 
 Live checks. Host: a late-game save. Joiner: a fresh file. Run with `SST_TRACE=1` and look for
 `[sst-world] applied kind=0 id=N`.
@@ -633,8 +635,9 @@ Live check for 36 (save copies, `SST_TRACE=1`, debug data): a receiver after its
 but before the statue; the host pulls the sword. Pass: the receiver logs `applied kind=0 id=` 3,
 38 and 36, and on reload Skyloft shows the shops (layer 4) and the Sky its island NPCs (layer 2).
 Then the receiver flies to the Faron pillar: Fi's 107_50 talk plays and the jump off the Loftwing works (198).
-A receiver before its ceremony: 36 stays pending (no trace line; the engine logs only the 341
-hold) until the ceremony ends, and the race still runs.
+A receiver before its ceremony: 36 stays pending (engine 0147 logs `story 36 held until 39 is set
+here`) until the ceremony ends, and the race still runs, unless 17 or 22 is set in that save (then
+36 lands at once; see the late-joiner deadlock audit).
 
 <!-- Sources: lepelog/skywardsword-tools 3567e74 StageHD stage.bzs LYSE, room.bzs EVNT/SCEN/LAY
 (F008r r00 EVNT 0-2, SCEN 8; F000 r00 EVNT 13, SCEN 43; F300_4 r00 EVNT 20; F401 r01 EVNT 2, 7;
