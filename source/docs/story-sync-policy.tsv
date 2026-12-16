@@ -99,6 +99,7 @@ id	description	policy	reason
 196	Fledge stops you after talking to him after Zelda	shared	
 197	Box Cutscene during Remlit Quest	shared	
 199	Sword Instructor talks to Link before he attempts to leave the Sparring Hall	shared	
+200	Levias explains SotH quest (Thunderhead layer 2 / Lanayru Gorge layer 1 with the Thunder Dragon / Sealed Grounds layer 4 with Imprisoned 3 / Sealed Temple layer 5); set only by Levias' first talk; a receiver writes it once 341 and 132 are set locally and 19 or 369 is known	shared	
 203	Cutscene showing Fi in Academy Staircase	shared	
 204	Skyloft Introductory Cutscene	shared	
 227	First Goddess Cube (Unlocks ability to skyward strike Goddess Cubes)	shared	
@@ -173,7 +174,7 @@ id	description	policy	reason
 363	Prof Owlan explains Spiral Charge on Skyloft	shared	
 364	Spiral Charge Ability	shared	
 367	conected to a disapearence of a npc in lumpy pumpkin	shared	
-368	Pumpkin Soup delivered on Rainbow Island	local	local: Levias' soup delivered, the Bilocyte fight start (decomp LEVIAS_FIGHT_STARTED, 120-Nushi node 23 with 288); the island fights while 368 is set and 200 clear, and 200 is unreviewed, so never share 368 without 200
+368	Pumpkin Soup delivered on Rainbow Island (decomp LEVIAS_FIGHT_STARTED, 120-Nushi node 23 with 288); the island fights while 368 is set and 200 clear, so a receiver writes it only once 200 is set locally	shared	
 369	Learn Song of the Hero (Waterfall Cave layer 1)	shared	
 370	Talking to past Impa after meeting Batreaux or Meeting Batreaux after talking to past Impa  (Bazaar layer 2)	shared	
 371	Accepting the Fortune Teller Crystal Sidequest	shared	

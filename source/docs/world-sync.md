@@ -239,7 +239,6 @@ Policy `local` (reason must start with `local:`; `scripts/update-story-policy.py
 | --- | --- | --- |
 | 511 | a | Thunder Dragon Lightning Round heart piece proof; no reward transaction. |
 | 292, 293, 294, 296 | a | Pumm/Kina completion steps may own personal NPC payouts; held until checked live. 293 (job 2 taken) stays local with them so the chain keeps its order. |
-| 368 | b | Levias' soup delivered (decompilation name `LEVIAS_FIGHT_STARTED`); not part of Pumm's 292 chain. Sharing it without 200 would put a receiver's island into the Bilocyte fight state. See "Quest flows read 2026-12-16". |
 | 688 | b | After-completion chandelier state of Pumm's 3rd quest; 296 is local. |
 | 399 | a | One-time free diving-game attempt. |
 | 581 | a | Mallara's 20-rupee step; her 575 pack shares the crystals, the rupees stay with the collector. |
@@ -281,7 +280,7 @@ flags were never shared.
 Live 2026-12-11/12 (`validation/windows-live-20261211.json`, `windows-live-20261212.json`): Sky
 Keep room flags 694, 695, 697, 698, 699 and 701 reached a joiner when the host entered those
 rooms; 696 did not arrive. 30 shared story IDs reached a guest within about 5 s. Local IDs
-292/293/294/296/368/688/511/399/581 and reward-reserved IDs never applied on the guest. The
+292/293/294/296/368/688/511/399/581 (368 is shared since 2026-12-16) and reward-reserved IDs never applied on the guest. The
 Triforce/ending checks still need the test-only `storyflag` dev command (engine 0106) or a human.
 
 ## Campaign soft-lock audit (2026-12-12)
@@ -495,7 +494,7 @@ here is identical in en_US); zeldaret/ss e272dd7 `src/toBeSorted/salvage_mgr.cpp
 `src/d/a/d_a_salbage_obj.cpp`, `src/REL/d/a/obj/d_a_obj_island_nusi.cpp`, `src/d/d_message.cpp`,
 `include/d/flag/storyflag_map.h`; ssrando 6ccbac7 `asm/patches/ss_necessary.asm`,
 `eventpatches.yaml`, `logic/requirements/Skyview.yaml`. Story-flag sync is set-only and IDs without
-a TSV row (186, 200, 169, 365, 366, 781 below) are never sent (`sst_world_flag_allowed`,
+a TSV row (186, 169, 365, 366, 781 below; 200 had none until the Levias pair below) are never sent (`sst_world_flag_allowed`,
 `sst_world_receive`).
 
 - **Water basin (recipe 3).** Scrapper's cargo is a table in `salvage_mgr.cpp` (quest started,
@@ -532,23 +531,34 @@ a TSV row (186, 200, 169, 365, 366, 781 below) are never sent (`sst_world_flag_a
   node says locks the normal Lumpy Pumpkin quest; what selects 117_11 is NPC code, not read), 117_20
   nodes 489 and 491, Fi's hints (006-2KenseiNormal 56, 006-9KenseiNormal 39) and Scrapper's soup
   cargo. The song and trial path does not read it: with 369 Levias points to the trial (node 16).
-  So a receiver with 369 is not blocked on the main path, but without its own delivery it may lose
-  Pumm's chain (292-296, his heart piece). 200 (never sent) keeps some layers early: Thunderhead
-  F023 on 1 (2 with 200), Lanayru Gorge F302 on 0 (1 with 200, where the Thunder Dragon can
-  appear), Bokoblin Base F202/F202_1 on 0; in Sealed Grounds F401 and Sealed Temple F402/F407 only
-  personal or unreviewed flags rank above 200 (part of the open Gate of Time item). Its flow readers
-  are dialogue branches (Impa 501_09 node 216 and 501_24 node 385, 502_01 node 27, Skyloft and
-  Lanayru NPCs). Predicted, not seen: a player who delivers the soup after 19 or 369 arrived gets
-  368 and the fight, but Levias' talk can no longer reach node 22, so 200 stays clear and the
-  island stays in its fight state. Rule: each player who wants Pumm's chain delivers the soup and
-  hears Levias out before the Fire Dragon's part (19) arrives; nobody delivers after. 368 stays
-  local; sharing it needs 200 with it (and a look at 169), never alone (`test_story_policy.py`
-  pins this). If the live check confirms the stuck fight, the candidate fix is a local marking:
-  write 368 and 200 on a player who lacks them when 19 or 369 is applied (not implemented).
-  Live check (save copy, debug data): `storyflag 19 1` on a save with neither 368 nor 200,
-  collect the soup at Lumpy Pumpkin, deliver it, win the fight, talk to Levias, `storydump`
-  (is 200 set?), leave and re-enter the Thunderhead, then talk to Pumm. Pass: 200 set, or no
-  fight on re-entry and Pumm back to his normal talk.
+  The song itself does not need 368, but Pumm's chain (292-296, his heart piece) does.
+- **Levias' first talk (200), shared since 2026-12-16.** 200 is the decompilation's "Levias explains
+  SotH quest" and picks these layers (LYSE, first match): Thunderhead F023 1->2 (layer 1 adds
+  Scrapper and the soup pot; `NusiB` is on both), Lanayru Gorge F302 0->1 (the Thunder Dragon
+  `NpcTdrB` and the gorge course), Sealed Grounds F401 3->4 (Imprisoned 2 `BBigBo2` -> Imprisoned 3
+  `BBigBo3`; 175 still ranks above it), Sealed Temple F402/F407 and Behind the Temple F400 to 5
+  (F402 layer 5 has `TDoor` only; the closed gate `TDoorB` is on 2-4), and F102_2, F103/F103_1,
+  F202/F202_1, F303. The Water Dragon's song talk (203_81 node 323) and Goron hints (400_15, 402)
+  branch on it; Impa, Skyloft and Faron readers only pick text. The Tadtones (`Clef`, F103 layer
+  2) hang on 80, not 200; that the dragon's 200 talk starts that quest is inferred. So a receiver of
+  19/369 who never met Levias could not reach the Thunder Dragon's layer (Lanayru part) or
+  Imprisoned 3's, most likely not the Water Dragon's song request (Faron part), and could no longer
+  set 200 (Levias' talk needs 17, 22, 369 and 19 clear). Fix (`sst_world_held_until`,
+  `sst_world_held_also`, `sst_world_gate_held`, engine 0146): 200 and 368 are shared. A
+  teammate's 200 is written once 341 (gate opened) and 132 (Imprisoned 2 beaten) are set in this
+  save, since 200 ranks above both and would skip the closed gate or the Imprisoned 2 fight, and
+  once 19 or 369 is known here (set locally or received), so a player who can still meet Levias
+  plays the Bilocyte fight and talk. 368 is written only after 200 is set here (ascending order:
+  one pass), so the island is never in its fight state (368 set, 200 clear) and Pumm's normal talk
+  opens as in vanilla, where 200 implies 368. A late delivery is no longer a problem: 200 lands
+  with 19. Accepted: a receiver who wants a dragon part before 19 or 369 arrives meets Levias
+  themselves; a carried soup is dropped when 368 lands (Scrapper's cargo); 169 (Eldin eruption
+  ready, set by Levias and by Fi's 006_004 while 19 is clear) stays local; 288 stays an encounter
+  flag. Tests: world_test "Levias pair", `test_levias_pair_is_shared_with_its_hold`. The engine
+  patch was syntax-checked and imports cleanly; not built or run in game. Live check (save copies):
+  A with 200/368/19, B with 341 and 132 and neither; B logs `story 200 held` until 19 arrives, then
+  gets 200 and 368: no fight on the Thunderhead, Pumm's normal talk, the Thunder Dragon in the Gorge,
+  Imprisoned 3 at the Sealed Grounds.
 - **Trial gates.** The overworld gate is a `WarpObj` (F100 room 0 layers 3 and 4, F000 room 0
   layers 4 and 5, F200 room 2 layer 2, F300 room 0 layer 0). F100 layer 4 is 206 (16->5, 206->4,
   71->3), so a receiver granted 206 still loads it. Its code is not decompiled; ssrando makes trials
@@ -732,7 +742,8 @@ what the files say; the gate's own runtime test is in code and was not read.
   138→1, else 0. The table is listed in this order. That the first match wins is inferred: it fits
   342 alone giving layer 7. The slot meaning is calibrated against the TSV in other stages: F401
   has 141→2 ("Sealed Grounds layer 2"), and F400 has 87→2 and 16→7 ("Behind The Temple layer 2/7").
-  140 is shared. 13 is a boss flag (personal). 132, 133, 138, 175 and 200 are unreviewed. The
+  140 is shared. 13 is a boss flag (personal). 132, 133, 138 and 175 are unreviewed; 200 is shared
+  with a hold (Levias' first talk, "Quest flows read 2026-12-16"). The
   boss-rush flow (`460-RairyuMinigame`) sets and clears 13, 132, 133 and 136 together, so
   13/132/133 are most likely the three Imprisoned results.
 - **Gate actors exist only on layers 2 and up.** Room 2 places `TDoorB` (decomp name
