@@ -1,6 +1,7 @@
-// Engine start-up paths (engine/runtime/paths.c, engine 0135) with a data folder whose name holds spaces and
+// Engine start-up paths (engine/runtime/paths.c, engines 0135 and 0148) with a data folder whose name holds spaces and
 // non-ASCII text ("Zelda Ü 日本"): LARECOMP_DATA_ROOT (as the launcher passes it), the dev/portable start folder,
-// XDG_DATA_HOME, shipped resources next to the executable, and the guarded game-file removal under that root.
+// XDG_DATA_HOME, shipped resources next to the executable, and the guarded game-file removal under that root; data
+// folder paths over 1023 bytes are refused (engine 0148), not cut short.
 // POSIX branch only: the Windows branch (wide calls, plat_narrow_path) needs Windows to run (CHANGES-2026-12-12.md).
 // No game files, SDL (tests/stubs) or GPU. Run by scripts/test-engine.sh.
 #define _GNU_SOURCE
@@ -126,15 +127,11 @@ static void exe_resource(void) {
     rt_window_icon(NULL);  // (stub SDL: only that the lookup runs)
 }
 
-// A data root that cannot be created ends start-up with the message naming the non-ASCII folder, exit status 1.
-static void unwritable_root(void) {
-    char blocker[PATH_MAX], root[PATH_MAX];
-    snprintf(blocker, sizeof blocker, "%s/" NAME " file", g_base);
-    touch(blocker);  // a file where a folder is needed: fails even for root
-    snprintf(root, sizeof root, "%s/Saves", blocker);
-    setenv("LARECOMP_DATA_ROOT", root, 1);
+// Runs rt_paths_init in a child with stderr captured; true when start-up ended with exit status 1.
+static bool start_fails(char *text, size_t size) {
     int pipefd[2];
     CHECK(pipe(pipefd) == 0);
+    fflush(NULL);
     pid_t pid = fork();
     CHECK(pid >= 0);
     if (!pid) {
@@ -143,15 +140,93 @@ static void unwritable_root(void) {
         _exit(0);  // not reached when it fails as it should
     }
     close(pipefd[1]);
-    char text[4096] = {0};
+    memset(text, 0, size);
     size_t n = 0;
     ssize_t r;
-    while (n < sizeof text - 1 && (r = read(pipefd[0], text + n, sizeof text - 1 - n)) > 0) n += (size_t)r;
+    while (n < size - 1 && (r = read(pipefd[0], text + n, size - 1 - n)) > 0) n += (size_t)r;
+    close(pipefd[0]);
     int status = 0;
     waitpid(pid, &status, 0);
-    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 1);
+    return WIFEXITED(status) && WEXITSTATUS(status) == 1;
+}
+
+// A data root that cannot be created ends start-up with the message naming the non-ASCII folder, exit status 1.
+static void unwritable_root(void) {
+    char blocker[PATH_MAX], root[PATH_MAX];
+    snprintf(blocker, sizeof blocker, "%s/" NAME " file", g_base);
+    touch(blocker);  // a file where a folder is needed: fails even for root
+    snprintf(root, sizeof root, "%s/Saves", blocker);
+    setenv("LARECOMP_DATA_ROOT", root, 1);
+    char text[4096];
+    CHECK(start_fails(text, sizeof text));
     CHECK(strstr(text, "can't write to its data folder"));
     CHECK(strstr(text, NAME " file/Saves"));
+}
+
+// "<prefix>/Zelda Ü 日本 deep/.../xxx", exactly total bytes; every folder name well under NAME_MAX.
+static void long_path(char *out, size_t size, const char *prefix, size_t total) {
+    CHECK(total < size && strlen(prefix) + 40 < total);
+    size_t n = (size_t)snprintf(out, size, "%s", prefix);
+    while (total - n >= 40) n += (size_t)snprintf(out + n, size - n, "/" NAME " deep");
+    out[n++] = '/';
+    while (n < total) out[n++] = 'x';
+    out[n] = 0;
+    CHECK(strlen(out) == total);
+}
+
+// Over 1023 bytes: start-up refuses with exit status 1 instead of creating and using a shortened folder.
+static void expect_too_long(const char *first) {
+    char text[4096];
+    CHECK(start_fails(text, sizeof text));
+    CHECK(strstr(text, "can't write to its data folder"));
+    CHECK(strstr(text, "path is too long"));
+    CHECK(!exists(first));  // nothing of the long path was made
+}
+
+static void long_env_root(void) {
+    char first[PATH_MAX], root[PATH_MAX];
+    snprintf(first, sizeof first, "%s/" NAME " long env", g_base);
+    long_path(root, sizeof root, first, 1500);
+    setenv("LARECOMP_DATA_ROOT", root, 1);
+    expect_too_long(first);
+}
+
+// Exactly 1023 bytes still fits (the limit is not off by one).
+static void longest_env_root(void) {
+    char root[PATH_MAX];
+    long_path(root, sizeof root, g_base, 1023);
+    setenv("LARECOMP_DATA_ROOT", root, 1);
+    rt_paths_init();
+    CHECK(is_dir(root) && same_dir(rt_data_root(), root));
+    CHECK(!strcmp(rt_data_root(), root));
+}
+
+// XDG_DATA_HOME fits alone, "/skyrecomp" after it does not.
+static void long_xdg_root(void) {
+    char first[PATH_MAX], xdg[PATH_MAX];
+    snprintf(first, sizeof first, "%s/" NAME " long xdg", g_base);
+    long_path(xdg, sizeof xdg, first, 1018);
+    setenv("XDG_DATA_HOME", xdg, 1);
+    expect_too_long(first);
+}
+
+// HOME fits alone, "/.local/share/skyrecomp" after it does not.
+static void long_home_root(void) {
+    char first[PATH_MAX], home[PATH_MAX];
+    snprintf(first, sizeof first, "%s/" NAME " long home", g_base);
+    long_path(home, sizeof home, first, 1010);
+    setenv("HOME", home, 1);
+    expect_too_long(first);
+}
+
+// Portable start folder deeper than 1023 bytes (made folder by folder): refused with the same message.
+static void long_portable_root(void) {
+    for (int i = 0; i < 60; i++) CHECK(mkdir(NAME " portable deep", 0755) == 0 && chdir(NAME " portable deep") == 0);
+    CHECK(mkdir("extracted", 0755) == 0);
+    char text[4096];
+    CHECK(start_fails(text, sizeof text));
+    CHECK(strstr(text, "can't write to its data folder"));
+    CHECK(strstr(text, "path is too long"));
 }
 
 int main(int argc, char **argv) {
@@ -165,6 +240,11 @@ int main(int argc, char **argv) {
     run("XDG_DATA_HOME with non-ASCII", xdg_root);
     run("resource beside a non-ASCII executable folder", exe_resource);
     run("unwritable non-ASCII data folder message", unwritable_root);
+    run("LARECOMP_DATA_ROOT over 1023 bytes refused", long_env_root);
+    run("LARECOMP_DATA_ROOT of exactly 1023 bytes kept", longest_env_root);
+    run("XDG_DATA_HOME/skyrecomp over 1023 bytes refused", long_xdg_root);
+    run("HOME/.local/share/skyrecomp over 1023 bytes refused", long_home_root);
+    run("portable start folder over 1023 bytes refused", long_portable_root);
     plat_remove_tree(g_base);
     printf("%s\n", failures ? "paths_nonascii_test: FAILED" : "paths_nonascii_test: all passed");
     return failures != 0;
