@@ -639,7 +639,9 @@ const regressions = [
   { name: 'a teammate that stops reading is released and the others keep playing', async run(relay) {
     // Not a bug: the TX_MAX release and the drain-resumed replay, which random cases rarely reach
     // because loopback socket buffers hold several MiB. A released socket closes once its queue
-    // reaches the kernel (or after the 30 s idle timeout), so the reader resumes before LEAVE.
+    // reaches the kernel (or after the 30 s idle timeout), so the reader resumes to get the LEAVE.
+    // Under load the kernel can take the whole queue before the resume, closing it at once: the
+    // LEAVE watch starts before the flood so that early LEAVE is not missed (a CI flake).
     const slow = await joined('S', 'slow', 't', Buffer.alloc(16, 0x61)), fast = await joined('Q', 'slow', 't', Buffer.alloc(16, 0x62));
     try {
       for (const c of [slow, fast]) { write(c, frame(T.SCENE, scene())); write(c, frame(T.POSE, pose())); }
@@ -649,12 +651,12 @@ const regressions = [
       write(slow, frame(T.WORLD_REQUEST, u32(1)));
       assert.ok(await until(slow, f => f.type === T.WORLD_DONE, 5000), 'the replay never completed'); // paced through drains
       slow.sock.pause();
+      const left = until(fast, f => f.type === T.PLAYER_LEAVE && f.body.readUInt16LE(0) === slow.id, 60000);
       const relaySide = () => relay.rooms.get('slow')?.players.get(slow.id)?.sock;
       const one = frame(T.POSE, pose({ tick: 300 })), flood = Buffer.concat(Array.from({ length: 20000 }, () => one));
       for (let i = 0; i < 200 && relaySide() && !relaySide().writableEnded; i++) { write(fast, flood); await ping(fast, 5000); }
       assert.ok(!relaySide() || relaySide().writableEnded, 'the stalled reader was never released');
       assert.ok(await ping(fast, 5000), 'the flooding teammate stopped being served');
-      const left = until(fast, f => f.type === T.PLAYER_LEAVE && f.body.readUInt16LE(0) === slow.id, 20000);
       slow.sock.resume();
       assert.ok(await left, 'no LEAVE once the released reader drained');
     } finally { for (const c of [slow, fast]) c.sock.destroy(); }

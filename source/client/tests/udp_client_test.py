@@ -114,6 +114,27 @@ class Server:
         assert not self.thread.is_alive() and not self.errors, self.errors
 
 
+def deliver(server, client, tick):
+    """A valid pose must arrive. UDP is lossy by design and the fixture may renew its own scene
+    epoch right after the handshake (its first SCENE can follow WELCOME under load), so resend
+    with a fresh sequence and the current epochs until the tick shows; rejections stay one-shot."""
+    end = time.monotonic() + 7
+    while True:
+        wire = server.inject(tick)
+        try:
+            wait_for([client], lambda s: s[0]["tick"] == tick, timeout=.25)
+            return wire
+        except AssertionError:
+            if time.monotonic() > end:
+                raise
+
+
+def source_scene(server, client, room, epoch):
+    """Barrier: the client has applied the teammate's SCENE and scene context (TCP order)."""
+    server.source_scene(room, epoch)
+    wait_for([client], lambda s: s[0]["source_epoch"] == epoch)
+
+
 def main():
     server = Server()
     command = json.loads(os.environ.get("SST_UDP_CLIENT_COMMAND", "null")) or [str(ROOT / "client/build/udp_fixture")]
@@ -121,8 +142,7 @@ def main():
     try:
         assert client.line() == "ready"
         wait_for([client], lambda s: s[0]["udp"] and s[0]["players"] == 1)
-        wire = server.inject(10)
-        wait_for([client], lambda s: s[0]["tick"] == 10)
+        wire = deliver(server, client, 10)
         server.udp.sendto(wire, server.address)  # duplicate
         server.inject(901, source=499)
         server.inject(902, target=server.epoch-1)
@@ -133,19 +153,16 @@ def main():
         server.udp.sendto(datagram(b"x"*16, 9998, 0x11, body), server.address)
         time.sleep(.1)
         assert client.stats()["tick"] == 10
-        server.inject(11)
-        wait_for([client], lambda s: s[0]["tick"] == 11)
+        deliver(server, client, 11)
         # A source changes scene and returns. Its old area's valid-checksum datagrams stay stale.
-        server.source_scene(1, 501)
+        source_scene(server, client, 1, 501)
         server.inject(903)
         time.sleep(.1)
-        server.source_scene(0, 502)
-        time.sleep(.1)
+        source_scene(server, client, 0, 502)
         server.inject(904, source=500)
         time.sleep(.1)
         assert not client.stats()["poses"]
-        server.inject(12)
-        wait_for([client], lambda s: s[0]["tick"] == 12)
+        deliver(server, client, 12)
         # Own scene is pending on TCP: even a valid packet with the previous target epoch drops.
         old_target = server.epoch
         server.context_waiting.clear()
@@ -156,20 +173,20 @@ def main():
         time.sleep(.1)
         assert client.stats()["tick"] == 12
         server.hold.clear()
-        server.source_scene(1, 503)
-        time.sleep(.15)
+        source_scene(server, client, 1, 503)
         server.inject(906, target=old_target)
         time.sleep(.1)
         assert not client.stats()["poses"]
-        server.inject(13)
-        wait_for([client], lambda s: s[0]["tick"] == 13)
+        deliver(server, client, 13)
         server.block_tcp.set()
         client.command("backlog")
         wait_for([client], lambda s: s[0]["queued"] > 65536)
         before = server.movements
-        server.inject(14)
-        wait_for([client], lambda s: s[0]["tick"] == 14)
-        time.sleep(.3)
+        deliver(server, client, 14)
+        # Movement keeps flowing over UDP while TCP is backlogged (bounded wait, not a fixed sleep).
+        end = time.monotonic() + 7
+        while server.movements <= before+3 and time.monotonic() < end:
+            time.sleep(.05)
         assert server.movements > before+3, (before, server.movements)
         print("UDP client PASS: duplicate/checksum/source-scene/target-scene rejection, pending scene acknowledgement, return to same area")
     finally:

@@ -59,12 +59,12 @@ int main(int argc, char **argv) {
             sst_net_poll_enemies(enemy,NULL);
             SstConnectionStats s=sst_net_stats(); SstPlayer peers[SST_MAX_PLAYERS];
             int count=sst_net_players(peers,SST_MAX_PLAYERS); uint32_t tick=0; unsigned poses=0;
-            unsigned unique=0; for (unsigned i=0;i<SST_ENEMIES;i++) unique+=motion_keys[i];
+            unsigned unique=0; uint32_t source_epoch=count>0 ? peers[0].udp_scene : 0; for (unsigned i=0;i<SST_ENEMIES;i++) unique+=motion_keys[i];
             for (int i=0;i<count;i++) if (peers[i].has_pose) { poses++; if (peers[i].pose.tick>tick) tick=peers[i].pose.tick; }
             printf("{\"online\":%d,\"id\":%u,\"udp\":%d,\"available\":%d,\"sent\":%u,\"received\":%u,"
                 "\"fallbacks\":%u,\"players\":%d,\"poses\":%u,\"tick\":%u,\"motions\":%u,"
-                "\"motion_sequence\":%u,\"flag\":%u,\"rewards\":%u,\"damage_events\":%u,\"motion_unique\":%u,\"queued\":%llu,\"generation\":%u}\n",s.online,sst_net_my_id(),s.udp_active,
-                s.udp_available,s.udp_sent,s.udp_received,s.udp_fallbacks,count,poses,tick,motions,motion_sequence,flag_value,rewards,damage_events,unique,(unsigned long long)s.queued_bytes,sst_net_generation());
+                "\"motion_sequence\":%u,\"flag\":%u,\"rewards\":%u,\"damage_events\":%u,\"motion_unique\":%u,\"queued\":%llu,\"generation\":%u,\"source_epoch\":%u}\n",s.online,sst_net_my_id(),s.udp_active,
+                s.udp_available,s.udp_sent,s.udp_received,s.udp_fallbacks,count,poses,tick,motions,motion_sequence,flag_value,rewards,damage_events,unique,(unsigned long long)s.queued_bytes,sst_net_generation(),source_epoch);
         } else if (!strncmp(command,"scene ",6)) { wanted_room=atoi(command+6); puts("ok"); }
         else if (!strncmp(command,"flag ",5)) { sst_net_send_flag(1,321,(uint8_t)atoi(command+5)); puts("ok"); }
         else if (!strncmp(command,"reward",6)) { SstChestReward r={.index=831,.item=176}; sst_net_send_chest(&r); puts("ok"); }
