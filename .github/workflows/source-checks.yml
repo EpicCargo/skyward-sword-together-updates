@@ -521,6 +521,7 @@ jobs:
           make -C client -j2 CC=clang \
             build/four_player build/host_fixture build/udp_fixture build/net_e2e build/network_check
       - name: Install Wine on the runner
+        id: wine
         timeout-minutes: 10
         env:
           DEBIAN_FRONTEND: noninteractive
@@ -543,6 +544,17 @@ jobs:
           python3 scripts/test-windows-network.py --wine "$loader" --prefix "$RUNNER_TEMP/wine-network-test" \
             --timeout 240 --init-timeout 600
           python3 scripts/verify-source.py
+      # Engine start-up paths (engine 0135 Windows branch: wide calls, plat_narrow_path, UTF-8 manifest) with the
+      # real Windows platform layer; runs even when the network tests failed, so each failure reads on its own.
+      - name: Run the Windows start-up paths test under Wine (non-ASCII data folder, over-long path refused)
+        if: ${{ !cancelled() && steps.wine.outcome == 'success' }}
+        timeout-minutes: 15
+        run: |
+          loader=/usr/lib/wine/wine64
+          [ -x "$loader" ] || loader=$(command -v wine)
+          python3 scripts/test-windows-paths.py \
+            --cc build/windows-runtime-ci/tools/llvm-mingw-20261020-ucrt-ubuntu-22.04-x86_64/bin/x86_64-w64-mingw32-clang \
+            --wine "$loader" --prefix "$RUNNER_TEMP/wine-paths-test" --timeout 120 --init-timeout 600
       - name: Preserve Wine network test logs on failure
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -552,5 +564,7 @@ jobs:
             source/build/windows-network/*.log
             source/build/windows-network/summary.json
             source/build/windows-network/*-udp-results/
+            source/build/windows-paths/*.log
+            source/build/windows-paths/summary.json
           if-no-files-found: warn
           retention-days: 7

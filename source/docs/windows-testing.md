@@ -175,6 +175,16 @@ rerun once; any other failure fails at once. Game UDP sockets already ignore ICM
 prints the tests and required binaries without running Wine; `--prefix`, `--wine`, `--out` and
 `--native` override paths. CI runs it in the `windows-runtime` job after cross-compiling.
 
+`python3 scripts/test-windows-paths.py --cc /path/to/x86_64-w64-mingw32-clang` is the Windows twin of
+`tests/paths_nonascii_test.c`: it builds `tests/paths_windows_test.c` with engine `runtime/paths.c`, the real
+`runtime/platform/windows.c` and the engine's `windows.rc` (UTF-8 code page manifest), then runs each case in
+`build/wine-paths-test`: `LARECOMP_DATA_ROOT` set to a new "Zelda Ü 日本" folder with `SetEnvironmentVariableW`
+(created, made the working folder, a save written there, guarded game-file removal), a portable start folder, the
+.exe's own non-ASCII folder with `icon.png`, an unwritable folder and a 1500-unit path (both exit 1, nothing
+created). Each case logs the process code page; under a non-UTF-8 code page the root text is the 8.3 short name.
+`--build-only` compiles only; logs in `build/windows-paths`. CI runs it as its own `windows-runtime` step after
+the network tests. Wine only: not run on a Windows PC.
+
 `python3 scripts/build-windows.py` builds the full runtime with one job in `engine/build/windows`
 and packages the ZIP separately from Linux objects. It needs the cached LLVM-MinGW toolchain,
 Vulkan headers/VMA from `build-engine.sh`, and compatible public SDL3/FFmpeg/shaderc C headers.
