@@ -375,8 +375,9 @@ gear by receipt, Triforces. The 120 and 22 gates hold. Open risks, most serious 
    484). A player who never beat that boss may find the dungeon on its later layer and lose the
    personal heart container (item 93, which has no reward transaction: `docs/protocol.md`).
    Holding the post-boss flags behind the personal boss flag is refused: it would turn a lost
-   heart container into a progress block for that player. Progress itself continues. See the
-   recipe below.
+   heart container into a progress block for that player. Progress itself continues. Per-boss
+   results: "Boss-skip audit (2026-12-16)" (206 before a player's own Skyview spring can also cost
+   Scaldera's container).
 6. **Lanayru pillar (c, minor).** 46 and 47 are shared; the Lanayru pillar has no reviewed ID
    (48 by position, unconfirmed). Each player owns the Amber Tablet (item 179) and can place it,
    so this is a repeat step, not a lock. Check: `storyflag 48 1` on a save without the pillar.
@@ -593,7 +594,8 @@ a TSV row (186, 169, 365, 366, 781 below; 200 had none until the Levias pair bel
 `storyflag 52 1`, `storyflag 69 1`, `storyflag 64 1`, `storyflag 65 1`, then walk to the boss
 door. Note: which layer loads, whether the boss fight starts, and whether the heart container
 appears after a win. If the fight is gone, the heart container is lost for that player; the fix
-is then a heart-container transaction, not a flag hold.
+is then a heart-container transaction, not a flag hold. Superseded by the live checks in "Boss-skip
+audit (2026-12-16)" (the trigger is 206, not 52/69/64/65).
 
 ### Layer-selecting flags audit (2026-12-16)
 
@@ -644,6 +646,60 @@ here`) until the ceremony ends, and the race still runs, unless 17 or 22 is set 
 F101 r00 EVNT 3; B100/B100_1 r00 EVNT; NpcTke entry points 0x29fe/0x29ff in F020/F000 r00), en_US_hd
 flows 003 (003_011), 107 (107_50/51 set 198), 108, 400, 402, 404, 500, 204; zeldaret/ss e272dd7
 d_a_obj_seat_sword.cpp checkPlayerHasSword/create, d_lyt_save_mgr.cpp (36 on Hero Mode). -->
+
+### Boss-skip audit (2026-12-16)
+
+Question: when a teammate beats a boss, what reaches a receiver who has not fought it, and can the
+receiver lose the fight, its heart container (item 93, no transaction), its item, the spring or
+flame scene, or the way out? Method, read-only, nothing copied into the tree: LYSE of every
+StageHD `stage.bzs`, per-layer objects, EVNT and SCEN of the boss, spring and dungeon rooms, and
+the en_US_hd flows, all lepelog/skywardsword-tools 3567e74; zeldaret/ss e272dd7
+`include/d/flag/storyflag_map.h`, `include/d/d_bzs_types.h` (EVNT), `src/toBeSorted/actor_info.cpp`;
+ssrando 6ccbac7 `patches.yaml` (B200, B301, D301) and `gamepatches.py` (`patch_heart_co`).
+"Read" is static data; "inferred" is not in the decomp (the heart container actor and the EVNT
+reader are stubs or absent).
+
+Code facts (read): every `B*` stage is a boss stage (`sst_world_boss_stage`), so no scene switch
+rises from a boss room or spring (heart container pickups, boss doors, spring doors stay
+personal). Story flags set there still travel if shared. Boss flags 5, 7, 11, 13, 15 are encounter
+IDs. Flame swords travel as checked sword tiers, tablets as items. 206 reaches every player
+through the trial grant (engine), not the story table, so no `sst_world_held_until` row can hold it.
+
+| Boss | Receivable flags in its boss/spring LYSE | Fight, heart container, scene | Result |
+| --- | --- | --- | --- |
+| Ghirahim 1 (B100, spring B100_1) | 206 (trial grant): B100 3, B100_1 3. 65 (shared): B100_1 4. | `BGh` only on B100 1 (83) and 5 (boss rush). The first fight is forced: B100 EVNT 0 (sets 466, local) exits by SCEN 2 to B100 layer 1, whatever LYSE says; whether EVNT 0 still fires with 206 is not readable (inferred: yes, it hangs on 466). The heart container is also on B100 layer 3 (the Skyview 2 Stalfos) with p1 `66df`: same high byte 0x66 as layers 1/2/4 (`6665`), low byte = that layer's `DieTag` flag 0xdf, so it is most likely re-offered after the Stalfos (inferred). Spring: EVNT 1 sets 5; its trigger is not on layer 3/4 (read for the tags, inferred for the trigger). | Fight probably kept, container probably kept. 5 (Ruby Tablet scene) can be lost once 206 lands. Live check below. |
+| Scaldera (B200, spring B210) | none. LYSE is `7->1 5->2`, no default, so without 5 the room loads layer 0 only. | Layer 0 (read): `RkDrgn`, bomb flowers, boss door; no `RolRock`/`EvntTag` (the boulder that becomes Scaldera, EVNT 0), no `HeartCo`, no `SldDoor` to the spring. ssrando replaces this table with default layer 2 so the temple works before Skyview (read). | **Lost if 5 is lost.** A player without 5 gets no fight, no heart container, no spring (7, 463 scene) until they set 5. Before 206 they can (beat Ghirahim 1 first); after 206 likely never. 7 is read only by Skyloft NPC flows, but Pumm (117 node 78) offers job 2 only with 7, so his heart piece (296) goes too. No main-quest block: Amber Tablet 179 is an item. |
+| Koloktos (B101, flame B101_1) | none (648 personal) | Kept (read). Flame EVNT 1 sets 582 (local) and 11. | No risk. |
+| Moldarach (B300) | none (812 personal) | Kept (read). | No risk. |
+| Tentalus (B301) | none | Kept (read). The same `HeartCo` (p1 `5552`) is also on Sandship D301 room 0 layers 9/10 (entered from the Sand Sea; ssrando moves it to layer 1). D301 is not a boss stage: a teammate who skips the container in B301 and picks it up on the deck would share its collected switch (inferred: table 18 bit 0x55), and the receiver's container would not appear. Nayru's flame EVNT 1 sets 583 (shared) and 15. | Edge case, live check. |
+| Ghirahim 2 (B201, flame B201_1) | none (84, 13 personal) | Kept (read). FS entrance F201_3 picks 13 (personal). | No risk. The deadlock test already assumes each player beats this one. |
+| Imprisoned 1-3 (F401) | 141 (shared) selects layer 2, where `BBigBos` stands; 13 (3, `BBigBo2`) and 200 (4, `BBigBo3`, held until 132+341) rank above it. | No heart container or item (read). 131/133/134 personal. Skipping Imprisoned 1 (receiver beats G2 before it) costs nothing; Imprisoned 2/3 are covered by "Gate of Time" and the Levias pair. | No new risk. |
+
+Root: 206 (trial grant) before the receiver's own 5. A hold is not a clean fix here: 206 travels
+in the engine trial path (out of scope), and holding Faron's trial behind Skyview is the
+progress-block trade risk item 5 already refused. Policy unchanged; `test_story_policy.py`
+`test_boss_layer_and_event_flags_are_never_shared` pins the boss-layer and boss-event flags local.
+Accepted cost, worst case: one heart container (Scaldera) and Pumm's heart piece for a player who
+did neither Skyview nor the Earth Temple before a teammate finished the Faron trial (any late
+joiner to such a team). Advice for players: beat Ghirahim 1 before the Faron trial is finished.
+
+Open (EVNT reader not decompiled): if a room event skips itself when its first story flag is
+already set, two shared flags would suppress a receiver's own scene: 463 (B210 EVNT 1, Earth Temple
+spring; its only flow reader is a Fi hint) and 583 (B301 EVNT 1, Nayru's flame, which also sets 15).
+ssrando treats those fields as setters (B301 patch), so this is unproven.
+
+Live checks (save copies, `SST_TRACE=1`, `storyflag` test command):
+
+1. **206 before Ghirahim 1.** Save before the Skyview boss door, no 5. `storyflag 206 1`, open the
+   boss door. Note the layer (Ghirahim or three Stalfos), whether a heart container is gained, then
+   whether the spring sets 5 (`storyflag` read or Eldin's Mogmas). Pass: fight, container and 5.
+   Fail on 5 only: Scaldera loss above is confirmed.
+2. **Earth Temple without 5.** Save at the Earth Temple boss door with 5 clear. Pass expected to
+   fail: empty room, no exit to the spring. Confirms the B200 row.
+3. **463/583 pre-set.** Before Scaldera: `storyflag 463 1`, win. Before Tentalus: `storyflag 583 1`,
+   win. Pass: the spring scene plays and 7 is set; Nayru's flame plays and 15 is set.
+4. **Tentalus container on the deck.** A beats Tentalus, leaves the container, takes it on the
+   deck; note any `sent kind=2` line. B then beats Tentalus. Pass: B's container appears.
 
 ### Gate of Time: what is known
 
